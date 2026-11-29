@@ -1,6 +1,5 @@
 //! Shared display helpers for turn-metrics UI surfaces.
 
-use crate::utils;
 use shared::AgentType;
 
 /// Compact integer for `"2.1k in / 547 out"` chips.
@@ -23,9 +22,7 @@ pub(crate) fn compact_labeled(n: i64, unit: &str) -> String {
     format!("{} {unit}", compact_count(n))
 }
 
-pub(crate) fn is_displayable_model(model: &str) -> bool {
-    utils::is_non_blank(model) && model != "<synthetic>"
-}
+pub(crate) use shared::api::is_displayable_model;
 
 /// Build the full settings-panel label for an agent/model/tier group.
 pub(crate) fn format_agent_model_tier_label(
