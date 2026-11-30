@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200" viewBox="0 0 2000 1200">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="52" font-family="monospace" font-size="24" fill="#a9b1d6">PR #2551 · Sortable session history</text>
+<text x="55" y="103" font-family="monospace" font-size="34" fill="#e6e9f5">Click a column to order the full filtered history.</text>
+<text x="55" y="146" font-family="monospace" font-size="34" fill="#e6e9f5">The backend sorts before selecting a page.</text>
+<path d="M55 175H1945 M1000 190V1140" stroke="#565f89" stroke-dasharray="8 8"/>
+<text x="55" y="230" font-family="monospace" font-size="22" fill="#f7768e">BEFORE</text>
+<rect x="55" y="300" width="890" height="200" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="79" y="345" font-family="monospace" font-size="26" fill="#7aa2f7">History headers</text>
+<text x="79" y="399" font-family="monospace" font-size="23" fill="#c0caf5">Column headings are static.</text>
+<path d="M500 500v70" stroke="#565f89" stroke-width="3"/>
+<rect x="55" y="570" width="890" height="200" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="79" y="615" font-family="monospace" font-size="26" fill="#7aa2f7">List endpoint</text>
+<text x="79" y="669" font-family="monospace" font-size="23" fill="#c0caf5">Order by last activity, newest first.</text>
+<path d="M500 770v70" stroke="#565f89" stroke-width="3"/>
+<rect x="55" y="840" width="890" height="200" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="79" y="885" font-family="monospace" font-size="26" fill="#7aa2f7">Page navigation</text>
+<text x="79" y="939" font-family="monospace" font-size="23" fill="#c0caf5">Show one slice of the same fixed order.</text>
+<text x="1055" y="230" font-family="monospace" font-size="22" fill="#9ece6a">AFTER</text>
+<rect x="1055" y="300" width="890" height="200" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="1079" y="345" font-family="monospace" font-size="26" fill="#7aa2f7">History headers</text>
+<text x="1079" y="399" font-family="monospace" font-size="23" fill="#c0caf5">Click a column and return to page one.</text>
+<text x="1079" y="441" font-family="monospace" font-size="23" fill="#c0caf5">Click it again to reverse the order.</text>
+<path d="M1500 500v70" stroke="#565f89" stroke-width="3"/>
+<rect x="1055" y="570" width="890" height="200" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="1079" y="615" font-family="monospace" font-size="26" fill="#7aa2f7">List endpoint</text>
+<text x="1079" y="669" font-family="monospace" font-size="23" fill="#c0caf5">Apply the sort to every filtered row.</text>
+<path d="M1500 770v70" stroke="#565f89" stroke-width="3"/>
+<rect x="1055" y="840" width="890" height="200" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="1079" y="885" font-family="monospace" font-size="26" fill="#7aa2f7">Page navigation</text>
+<text x="1079" y="939" font-family="monospace" font-size="23" fill="#c0caf5">Read the next slice of that same order.</text>
+<text x="55" y="1172" font-family="monospace" font-size="22" fill="#a9b1d6">Last activity descending remains the default. Ties use the archive identity.</text>
+</svg>

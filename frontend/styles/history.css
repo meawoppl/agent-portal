@@ -133,6 +133,23 @@
     text-align: right;
 }
 
+.history-root .history-sort-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3em;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+.history-root .history-sort-button:hover,
+.history-root th[aria-sort] .history-sort-button {
+    color: var(--accent, #7aa2f7);
+}
+
 .history-root .history-row {
     cursor: pointer;
 }

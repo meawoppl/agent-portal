@@ -339,6 +339,44 @@ async fn history_visibility_owner_shared_live_admin_outsider() {
 }
 
 #[tokio::test]
+async fn history_sorts_the_filtered_set_before_paging() {
+    let Some(pool) = test_pool() else { return };
+    let f = build_fixture(pool);
+
+    for (query, expected) in [
+        ("sort=name&direction=asc&offset=0", f.live_shared_session),
+        ("sort=name&direction=asc&offset=1", f.own_session),
+        ("sort=name&direction=desc&offset=0", f.shared_session),
+        ("sort=messages&direction=desc&offset=0", f.own_session),
+    ] {
+        let path = format!("/api/history/sessions?limit=1&{query}");
+        let response = get(&f, Some(&f.owner_auth), &path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let page: HistorySessionsResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(ids(&page), vec![expected.to_string()], "{query}");
+        assert_eq!(page.total, 3, "{query}");
+        assert_eq!(page.totals.session_count, 3, "{query}");
+    }
+
+    let filtered = get(
+        &f,
+        Some(&f.owner_auth),
+        "/api/history/sessions?agent=claude&sort=name&direction=desc&limit=1",
+    )
+    .await;
+    assert_eq!(filtered.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(filtered.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let page: HistorySessionsResponse = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(ids(&page), vec![f.shared_session.to_string()]);
+    assert_eq!(page.total, 2);
+}
+
+#[tokio::test]
 async fn history_per_session_endpoints_enforce_visibility() {
     let Some(pool) = test_pool() else { return };
     let f = build_fixture(pool);

@@ -1,12 +1,16 @@
 //! History browser (`/history`): stats strip, filter controls, session table.
 
 use gloo::timers::callback::Timeout;
+use std::{cell::Cell, rc::Rc};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{HtmlInputElement, HtmlSelectElement};
 use yew::prelude::*;
 use yew_router::prelude::*;
 
-use shared::api::{HistorySessionSummary, HistorySessionsResponse, DEFAULT_HISTORY_PAGE_SIZE};
+use shared::api::{
+    HistorySessionSummary, HistorySessionsResponse, HistorySortColumn, HistorySortDirection,
+    DEFAULT_HISTORY_PAGE_SIZE,
+};
 
 use super::fetch::{fetch_json, Load};
 use super::filters::SessionFilter;
@@ -41,28 +45,44 @@ pub fn history_browser_page(props: &HistoryBrowserProps) -> Html {
     let response = use_state(|| None as Load<HistorySessionsResponse>);
     let filter = use_state(SessionFilter::default);
     let page = use_state(|| 0usize);
+    let sort = use_state_eq(|| (HistorySortColumn::LastActivity, HistorySortDirection::Desc));
 
-    // One effect, keyed on both inputs, is the whole data path. Filter changes
-    // reset the page inside the control callbacks rather than in a second
+    // Filter and sort changes reset the page inside their control callbacks
+    // rather than in a second
     // effect — an effect would observe the new filter with the old page, fetch,
     // then reset the page and fetch again, doubling every request.
     {
         let response = response.clone();
-        use_effect_with(((*filter).clone(), *page), move |(filter, page)| {
-            let query = filter.to_query(page * PAGE_SIZE, PAGE_SIZE);
-            let timeout = Timeout::new(FETCH_DEBOUNCE_MS, move || {
-                spawn_local(async move {
-                    let url = format!("/api/history/sessions?{query}");
-                    // Deliberately not cleared to `None` first: a refetch keeps
-                    // the current page on screen instead of flashing the loading
-                    // state on every keystroke.
-                    response.set(Some(fetch_json::<HistorySessionsResponse>(&url).await));
+        use_effect_with(
+            ((*filter).clone(), *page, *sort),
+            move |(filter, page, (column, direction))| {
+                let query = format!(
+                    "{}&sort={}&direction={}",
+                    filter.to_query(page * PAGE_SIZE, PAGE_SIZE),
+                    column.as_str(),
+                    direction.as_str(),
+                );
+                let active = Rc::new(Cell::new(true));
+                let current = active.clone();
+                let timeout = Timeout::new(FETCH_DEBOUNCE_MS, move || {
+                    spawn_local(async move {
+                        let url = format!("/api/history/sessions?{query}");
+                        // Deliberately not cleared to `None` first: a refetch keeps
+                        // the current page on screen instead of flashing the loading
+                        // state on every keystroke.
+                        let result = fetch_json::<HistorySessionsResponse>(&url).await;
+                        if current.get() {
+                            response.set(Some(result));
+                        }
+                    });
                 });
-            });
-            // Dropping the timeout cancels it, so a superseded keystroke never
-            // reaches the network.
-            move || drop(timeout)
-        });
+                // Cancel the debounce and ignore any already-in-flight result.
+                move || {
+                    active.set(false);
+                    drop(timeout);
+                }
+            },
+        );
     }
 
     // Filter edits reset to page 0 together with the filter itself. Without it,
@@ -74,6 +94,20 @@ pub fn history_browser_page(props: &HistoryBrowserProps) -> Html {
         let page = page.clone();
         Callback::from(move |next: SessionFilter| {
             filter.set(next);
+            page.set(0);
+        })
+    };
+
+    let on_sort = {
+        let sort = sort.clone();
+        let page = page.clone();
+        Callback::from(move |column: HistorySortColumn| {
+            let direction = if column == sort.0 {
+                sort.1.reversed()
+            } else {
+                column.initial_direction()
+            };
+            sort.set((column, direction));
             page.set(0);
         })
     };
@@ -104,7 +138,7 @@ pub fn history_browser_page(props: &HistoryBrowserProps) -> Html {
                     // would silently describe this page instead.
                     { stats_strip(resp, &filter) }
                     { filter_controls(resp, &filter, &on_filter) }
-                    { session_table(&resp.sessions, resp.is_admin, &props.on_open_session, &on_filter_user) }
+                    { session_table(&resp.sessions, resp.is_admin, &props.on_open_session, &on_filter_user, *sort, &on_sort) }
                     { pagination_controls(&window, resp.sessions.len(), &page) }
                 </>
             }
@@ -367,28 +401,51 @@ fn session_table(
     is_admin: bool,
     on_open_session: &Option<Callback<(String, String)>>,
     on_filter_user: &Callback<String>,
+    sort: (HistorySortColumn, HistorySortDirection),
+    on_sort: &Callback<HistorySortColumn>,
 ) -> Html {
     if rows.is_empty() {
         return html! {
             <div class="history-empty">{ "No archived sessions match these filters." }</div>
         };
     }
+    use HistorySortColumn::*;
+
+    let header = |column: HistorySortColumn, label: &'static str, title: Option<&'static str>| {
+        let numeric = matches!(column, Messages | UserMessages | Cost);
+        let active = (sort.0 == column).then_some(sort.1);
+        let (aria_sort, arrow) = match active {
+            Some(HistorySortDirection::Asc) => (Some("ascending"), "↑"),
+            Some(HistorySortDirection::Desc) => (Some("descending"), "↓"),
+            None => (None, ""),
+        };
+        let on_sort = on_sort.clone();
+        let onclick = Callback::from(move |_| on_sort.emit(column));
+        html! {
+            <th scope="col" class={classes!(numeric.then_some("num"))} aria-sort={aria_sort} {title}>
+                <button type="button" class="history-sort-button" {onclick}>
+                    { label }
+                    <span aria-hidden="true">{ arrow }</span>
+                </button>
+            </th>
+        }
+    };
     html! {
         <table class="history-table">
             <thead>
                 <tr>
-                    <th>{ "Name" }</th>
-                    <th>{ "Agent" }</th>
-                    { if is_admin { html! { <th>{ "User" }</th> } } else { Html::default() } }
-                    <th>{ "Host" }</th>
-                    <th>{ "Created" }</th>
-                    <th>{ "Last activity" }</th>
-                    <th class="num">{ "Msgs" }</th>
-                    <th class="num" title="Messages the user actually typed — tool results and reinjected notices excluded">
-                        { "User msgs" }
-                    </th>
-                    <th class="num">{ "Cost" }</th>
-                    <th>{ "Models" }</th>
+                    { header(Name, "Name", None) }
+                    { header(Agent, "Agent", None) }
+                    if is_admin {
+                        { header(User, "User", None) }
+                    }
+                    { header(Host, "Host", None) }
+                    { header(Created, "Created", None) }
+                    { header(LastActivity, "Last activity", None) }
+                    { header(Messages, "Msgs", None) }
+                    { header(UserMessages, "User msgs", Some("Messages the user actually typed — tool results and reinjected notices excluded")) }
+                    { header(Cost, "Cost", None) }
+                    { header(Models, "Models", None) }
                 </tr>
             </thead>
             <tbody>
