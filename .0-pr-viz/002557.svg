@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200"
+     font-family="'Segoe UI', 'Noto Sans', 'DejaVu Sans', ui-sans-serif, system-ui, sans-serif">
+  <rect x="0" y="0" width="2000" height="1200" fill="#16161e"/>
+
+  <defs>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#f7768e"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#9ece6a"/>
+    </marker>
+  </defs>
+
+  <text x="55" y="52" font-size="24" letter-spacing="1" fill="#565f89">PR #2557 · Show Antigravity provider errors once, without Go dumps</text>
+
+  <text x="55" y="100" font-size="34" fill="#e6e9f5">A Gemini 429 showed twice in the failure notice, once full of literal \n, both with a map[...] dump;</text>
+  <text x="55" y="140" font-size="34" fill="#e6e9f5">the quoted copy is unescaped so the two de-duplicate, and the dump is dropped.</text>
+  <line x1="55" y1="165" x2="1945" y2="165" stroke="#3d4666" stroke-width="1"/>
+
+  <text x="55" y="212" font-size="22" font-weight="700" letter-spacing="4" fill="#f7768e">BEFORE</text>
+  <text x="1040" y="212" font-size="22" font-weight="700" letter-spacing="4" fill="#9ece6a">AFTER</text>
+  <line x1="1000" y1="190" x2="1000" y2="1135" stroke="#3d4666" stroke-width="1.5" stroke-dasharray="2 6"/>
+
+  <!-- BEFORE -->
+  <g>
+    <rect x="80" y="240" width="840" height="150" fill="#1e202e" stroke="#3d4666" stroke-width="1.5"/>
+    <text x="104" y="282" font-size="26" fill="#7aa2f7">two copies of one error</text>
+    <text x="104" y="322" font-size="23" fill="#a9b1d6">step text: ("agent executor error: ...\n...")</text>
+    <text x="104" y="358" font-size="23" fill="#a9b1d6">trajectory error: same text, real newlines</text>
+  </g>
+  <line x1="500" y1="390" x2="500" y2="436" stroke="#f7768e" stroke-width="1.5" marker-end="url(#arr-red)"/>
+  <g>
+    <rect x="80" y="440" width="840" height="120" fill="#1e202e" stroke="#f7768e" stroke-width="2"/>
+    <text x="104" y="482" font-size="26" fill="#7aa2f7">diagnostic_text</text>
+    <text x="104" y="522" font-size="23" fill="#f7768e">strips the wrapper, keeps the \n escapes</text>
+  </g>
+  <line x1="500" y1="560" x2="500" y2="606" stroke="#f7768e" stroke-width="1.5" marker-end="url(#arr-red)"/>
+  <g>
+    <rect x="80" y="610" width="840" height="150" fill="#1e202e" stroke="#f7768e" stroke-width="2"/>
+    <text x="104" y="652" font-size="26" fill="#f7768e">texts differ, so both details are kept</text>
+    <text x="104" y="692" font-size="23" fill="#a9b1d6">one run-on line with literal \n, then a repeat</text>
+    <text x="104" y="728" font-size="23" fill="#a9b1d6">each ending in Details: [map[@type:...]]</text>
+  </g>
+
+  <!-- AFTER -->
+  <g>
+    <rect x="1040" y="240" width="880" height="150" fill="#1e202e" stroke="#3d4666" stroke-width="1.5"/>
+    <text x="1064" y="282" font-size="26" fill="#7aa2f7">two copies of one error</text>
+    <text x="1064" y="322" font-size="23" fill="#a9b1d6">step text: ("agent executor error: ...\n...")</text>
+    <text x="1064" y="358" font-size="23" fill="#a9b1d6">trajectory error: same text, real newlines</text>
+  </g>
+  <line x1="1480" y1="390" x2="1480" y2="436" stroke="#9ece6a" stroke-width="1.5" marker-end="url(#arr-green)"/>
+  <g>
+    <rect x="1040" y="440" width="880" height="120" fill="#1e202e" stroke="#9ece6a" stroke-width="2"/>
+    <text x="1064" y="482" font-size="26" fill="#9ece6a">diagnostic_text + unescape_go_quoted</text>
+    <text x="1064" y="522" font-size="23" fill="#a9b1d6">unescape, then cut ", Details: [" tail</text>
+  </g>
+  <line x1="1480" y1="560" x2="1480" y2="606" stroke="#9ece6a" stroke-width="1.5" marker-end="url(#arr-green)"/>
+  <g>
+    <rect x="1040" y="610" width="880" height="150" fill="#1e202e" stroke="#9ece6a" stroke-width="2"/>
+    <text x="1064" y="652" font-size="26" fill="#9ece6a">one detail, real line breaks</text>
+    <text x="1064" y="692" font-size="23" fill="#a9b1d6">Error 429, Message: ... quota ...</text>
+    <text x="1064" y="728" font-size="23" fill="#a9b1d6">* Quota exceeded ... / Status: RESOURCE_EXHAUSTED</text>
+  </g>
+
+  <text x="55" y="1172" font-size="22" fill="#565f89">Checked against the frames of the session that hit the 429: the step and trajectory copies fold into one detail.</text>
+</svg>
