@@ -112,25 +112,67 @@ fn diagnostic(value: &Value) -> Option<Diagnostic<'_>> {
 
 /// The executor can wrap a provider error and repeat the exact same error
 /// on both sides of a colon. Strip that transport noise before comparing.
-fn diagnostic_text(raw: &str) -> &str {
+///
+/// The step copy arrives Go-quoted (`("…")`, newlines as `\n`) while the
+/// trajectory copy carries real newlines, so the quoted form is unescaped or
+/// the two would never compare equal. A Google API error's trailing
+/// `, Details: [map[…]]` is Go's dump of the structured detail, which repeats
+/// the message; it is dropped.
+fn diagnostic_text(raw: &str) -> String {
     const HEADLINE: &str = "Agent execution terminated due to error.";
     let trimmed = raw.trim();
     let mut text = trimmed
         .strip_prefix(RETRYABLE_PREFIX)
         .map_or(trimmed, str::trim_start);
+    let mut quoted = false;
     if let Some(rest) = text.strip_prefix(HEADLINE) {
         text = rest.trim();
         if let Some(wrapped) = text.strip_prefix("(\"").and_then(|s| s.strip_suffix("\")")) {
             text = wrapped;
+            quoted = true;
         }
+    }
+    let unescaped;
+    if quoted {
+        unescaped = unescape_go_quoted(text);
+        text = &unescaped;
     }
     text = text.strip_prefix("agent executor error: ").unwrap_or(text);
     if let Some((first, second)) = text.split_once(": Error ") {
         if first.strip_prefix("Error ") == Some(second) {
-            return first;
+            text = first;
         }
     }
-    text
+    if text.starts_with("Error ") {
+        if let Some((head, _)) = text.split_once(", Details: [") {
+            text = head;
+        }
+    }
+    text.trim().to_string()
+}
+
+/// Undo Go's `%q` escaping for the characters it uses in error text.
+fn unescape_go_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some(other @ ('"' | '\\' | '\'')) => out.push(other),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 impl TurnFailure {
@@ -144,8 +186,8 @@ impl TurnFailure {
         for raw in diagnostic.messages.into_iter().flatten() {
             self.provider_retryable |= raw.trim_start().starts_with(RETRYABLE_PREFIX);
             let detail = diagnostic_text(raw);
-            if !detail.is_empty() && !self.details.iter().any(|existing| existing == detail) {
-                self.details.push(detail.into());
+            if !detail.is_empty() && !self.details.contains(&detail) {
+                self.details.push(detail);
             }
         }
     }
@@ -425,6 +467,45 @@ mod typed_activity_tests {
             render_antigravity_turn_parts([step, trajectory, terminal.clone(), terminal]).len(),
             2,
             "each failed turn gets one notice"
+        );
+    }
+
+    /// The shapes a Gemini 429 arrives in: the step copy Go-quoted with `\n`
+    /// escapes, the trajectory copy with real newlines, both ending in Go's
+    /// `Details: [map[…]]` dump.
+    #[test]
+    fn quoted_and_plain_copies_of_a_provider_error_fold_into_one_readable_detail() {
+        let message = "Error 429, Message: You exceeded your current quota.\n\
+                       * Quota exceeded for metric: requests, limit: 0\n\
+                       Please retry in 11h4m37s., Status: RESOURCE_EXHAUSTED";
+        let dump =
+            ", Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:39877s]]";
+        let quoted = format!("{message}{dump}").replace('\n', "\\n");
+        let step = serde_json::json!({
+            "type": "antigravity_event",
+            "event": "step_update",
+            "step_kind": "Error",
+            "text": format!("Agent execution terminated due to error. (\"agent executor error: {quoted}\")"),
+            "error_message": "Agent execution terminated due to error."
+        });
+        let trajectory = serde_json::json!({
+            "type": "antigravity_event",
+            "event": "trajectory_state_update",
+            "error_code": "RESOURCE_EXHAUSTED",
+            "error": format!("{message}{dump}")
+        });
+
+        let mut failure = TurnFailure::default();
+        failure.record(diagnostic(&step).unwrap());
+        failure.record(diagnostic(&trajectory).unwrap());
+        assert_eq!(failure.details, [message]);
+    }
+
+    #[test]
+    fn go_unquoting_keeps_unknown_escapes() {
+        assert_eq!(
+            unescape_go_quoted(r#"a\nb \"c\" \\ \x"#),
+            "a\nb \"c\" \\ \\x"
         );
     }
 
