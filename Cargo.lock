@@ -238,9 +238,9 @@ dependencies = [
 
 [[package]]
 name = "antigravity-codes"
-version = "0.1.23"
+version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03b138ffac6ece6551f18e3dd9e9d892aa607502d1d8c88dcb3bfdde4155f896"
+checksum = "9c014810fc36531dab87394c06a9d0a7ac80a46b51d296f7091af5274a71bb3c"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
