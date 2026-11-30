@@ -56,7 +56,7 @@ fn reply_step_key(frame: &Value) -> Option<(String, u64)> {
         || text(frame, "step_kind") != Some("Message")
         || text(frame, "source") != Some("SOURCE_MODEL")
         || text(frame, "target") != Some("TARGET_USER")
-        || !text(frame, "text").is_some_and(|s| !s.is_empty())
+        || text(frame, "text").is_none_or(str::is_empty)
         || diagnostic(frame).is_some()
     {
         return None;
