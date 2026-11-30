@@ -39,8 +39,8 @@ credentials. Configure credentials on the machine running the launcher.
 
 Portal enables the harness's built-in file editing, file creation, and shell
 command tools by default. It enables workspace containment and requests the
-harness's shell sandbox. The harness enforces these settings on the launcher
-host. Portal denies tool calls that would require Portal-side execution.
+harness's shell sandbox. If the launcher harness cannot confirm sandbox
+availability, Portal starts the turn with file tools only. Portal denies tool calls that would require Portal-side execution.
 
 ## Verification
 

@@ -17,11 +17,12 @@
 <rect x="1055" y="300" width="890" height="200" rx="14" fill="#1e202e" stroke="#565f89"/>
 <text x="1079" y="345" font-family="monospace" font-size="26" fill="#7aa2f7">HarnessOptions</text>
 <text x="1079" y="399" font-family="monospace" font-size="23" fill="#c0caf5">Workspace containment enabled</text>
-<text x="1079" y="441" font-family="monospace" font-size="23" fill="#c0caf5">Shell sandbox enabled</text>
+<text x="1079" y="441" font-family="monospace" font-size="23" fill="#c0caf5">Shell sandbox requested</text>
 <path d="M1500 500v70" stroke="#565f89" stroke-width="3"/>
 <rect x="1055" y="570" width="890" height="200" rx="14" fill="#1e202e" stroke="#565f89"/>
 <text x="1079" y="615" font-family="monospace" font-size="26" fill="#7aa2f7">Built-in tools</text>
-<text x="1079" y="669" font-family="monospace" font-size="23" fill="#c0caf5">Existing read tools plus file edits, file creation, and shell</text>
+<text x="1079" y="669" font-family="monospace" font-size="23" fill="#c0caf5">Read tools plus file edits and file creation</text>
+<text x="1079" y="711" font-family="monospace" font-size="23" fill="#c0caf5">Shell enabled when the sandbox is available</text>
 <path d="M1500 770v70" stroke="#565f89" stroke-width="3"/>
-<text x="55" y="1172" font-family="monospace" font-size="22" fill="#a9b1d6">The configuration takes effect when Portal starts the harness for a turn.</text>
+<text x="55" y="1172" font-family="monospace" font-size="22" fill="#a9b1d6">If the harness cannot confirm sandbox availability, Portal starts with file tools only.</text>
 </svg>
