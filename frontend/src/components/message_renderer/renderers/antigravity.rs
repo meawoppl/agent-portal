@@ -8,7 +8,7 @@ use yew::prelude::*;
 pub(crate) fn render_antigravity_turn_parts(frames: impl IntoIterator<Item = Value>) -> Vec<Html> {
     let mut parts = Vec::new();
     let mut failure = TurnFailure::default();
-    for frame in coalesce_reply_steps(frames) {
+    for frame in coalesce_steps(frames) {
         if let Some(diagnostic) = diagnostic(&frame) {
             failure.record(diagnostic);
         } else if text(&frame, "type") == Some("antigravity_turn_completed") {
@@ -29,19 +29,22 @@ pub(crate) fn render_antigravity_turn_parts(frames: impl IntoIterator<Item = Val
     parts
 }
 
-/// The adapter emits the accumulated reply on each update, including the
-/// final snapshot. Replace it in place using the harness step identity.
-fn coalesce_reply_steps(frames: impl IntoIterator<Item = Value>) -> Vec<Value> {
-    let mut parts = Vec::new();
-    let mut reply_positions = HashMap::new();
+/// The adapter re-emits a step's full snapshot on every update: a reply as
+/// its text accumulates, a tool call on each state change (active … done).
+/// Merge each step into its first position using the harness step identity
+/// so it shows once, at its latest state. Error steps are left alone; they
+/// fold into the turn's failure notice.
+fn coalesce_steps(frames: impl IntoIterator<Item = Value>) -> Vec<Value> {
+    let mut parts: Vec<Value> = Vec::new();
+    let mut step_positions = HashMap::new();
     for frame in frames {
         if text(&frame, "type") == Some("antigravity_turn_completed") {
-            reply_positions.clear();
+            step_positions.clear();
         }
-        if let Some(key) = reply_step_key(&frame) {
-            let position = reply_positions.entry(key).or_insert(parts.len());
-            if *position < parts.len() {
-                parts[*position] = frame;
+        if let Some(key) = step_key(&frame) {
+            let position = *step_positions.entry(key).or_insert(parts.len());
+            if position < parts.len() {
+                merge_snapshot(&mut parts[position], frame);
                 continue;
             }
         }
@@ -50,13 +53,44 @@ fn coalesce_reply_steps(frames: impl IntoIterator<Item = Value>) -> Vec<Value> {
     parts
 }
 
-fn reply_step_key(frame: &Value) -> Option<(String, u64)> {
+/// Overlay a later snapshot of a step onto an earlier one. A later snapshot
+/// can be sparse: `update` is the raw latest harness update, so a state-only
+/// `STATE_DONE` carries no tool payload, and `step_kind`, recomputed from that
+/// payload, falls back to `Message`. Empty or missing values therefore never
+/// erase earlier content, and a tool kind is not downgraded to `Message`.
+fn merge_snapshot(earlier: &mut Value, later: Value) {
+    let earlier_kind = text(earlier, "step_kind")
+        .filter(|kind| *kind != "Message")
+        .map(str::to_owned);
+    merge_values(earlier, later);
+    if let (Some(kind), Some(map)) = (earlier_kind, earlier.as_object_mut()) {
+        if map.get("step_kind").and_then(Value::as_str) == Some("Message") {
+            map.insert("step_kind".into(), Value::String(kind));
+        }
+    }
+}
+
+fn merge_values(earlier: &mut Value, later: Value) {
+    match (earlier, later) {
+        (Value::Object(into), Value::Object(from)) => {
+            for (key, value) in from {
+                match into.get_mut(&key) {
+                    Some(existing) => merge_values(existing, value),
+                    None => {
+                        into.insert(key, value);
+                    }
+                }
+            }
+        }
+        (_, Value::Null) => {}
+        (_, Value::String(s)) if s.is_empty() => {}
+        (earlier, later) => *earlier = later,
+    }
+}
+
+fn step_key(frame: &Value) -> Option<(String, u64)> {
     if text(frame, "type") != Some("antigravity_event")
         || text(frame, "event") != Some("step_update")
-        || text(frame, "step_kind") != Some("Message")
-        || text(frame, "source") != Some("SOURCE_MODEL")
-        || text(frame, "target") != Some("TARGET_USER")
-        || text(frame, "text").is_none_or(str::is_empty)
         || diagnostic(frame).is_some()
     {
         return None;
@@ -432,7 +466,7 @@ mod typed_activity_tests {
         let distinct = reply("child", 5, "A separate reply");
         let done = serde_json::json!({"type": "antigravity_turn_completed"});
         assert_eq!(
-            coalesce_reply_steps([
+            coalesce_steps([
                 first,
                 distinct.clone(),
                 full.clone(),
@@ -442,6 +476,89 @@ mod typed_activity_tests {
             ]),
             vec![full.clone(), distinct, done, full],
         );
+    }
+
+    /// A tool step arrives once per state change; only its latest state shows.
+    #[test]
+    fn tool_steps_keep_one_snapshot_at_their_latest_state() {
+        let search = |step: u64, state: &str, query: &str| {
+            serde_json::json!({
+                "type": "antigravity_event",
+                "event": "step_update",
+                "step_kind": "SearchDirectory",
+                "source": "SOURCE_MODEL",
+                "target": "TARGET_ENVIRONMENT",
+                "trajectory_id": "main",
+                "step_index": step,
+                "state": state,
+                "text": format!("Search for {query}"),
+                "update": { "searchDirectory": { "query": query } },
+            })
+        };
+        let done_a = search(7, "STATE_DONE", "binocle");
+        let done_b = search(8, "STATE_DONE", "bionicle|ECIQuaternion");
+        let frames = [
+            search(7, "STATE_ACTIVE", "binocle"),
+            search(7, "STATE_ACTIVE", "binocle"),
+            done_a.clone(),
+            search(8, "STATE_ACTIVE", "bionicle|ECIQuaternion"),
+            search(8, "STATE_ACTIVE", "bionicle|ECIQuaternion"),
+            search(8, "STATE_ACTIVE", "bionicle|ECIQuaternion"),
+            done_b.clone(),
+        ];
+        assert_eq!(coalesce_steps(frames.clone()), vec![done_a, done_b]);
+        assert_eq!(render_antigravity_turn_parts(frames).len(), 2);
+    }
+
+    /// A state-only DONE reclassifies as `Message` and carries no payload or
+    /// text; it must not erase what the ACTIVE snapshot showed.
+    #[test]
+    fn sparse_done_snapshot_keeps_the_earlier_payload() {
+        let active = serde_json::json!({
+            "type": "antigravity_event",
+            "event": "step_update",
+            "step_kind": "SearchDirectory",
+            "trajectory_id": "main",
+            "step_index": 7,
+            "state": "STATE_ACTIVE",
+            "is_final": false,
+            "text": "Search .github for binocle",
+            "update": { "searchDirectory": { "query": "binocle" } },
+        });
+        let sparse_done = serde_json::json!({
+            "type": "antigravity_event",
+            "event": "step_update",
+            "step_kind": "Message",
+            "trajectory_id": "main",
+            "step_index": 7,
+            "state": "STATE_DONE",
+            "is_final": true,
+            "text": "",
+            "error_message": null,
+            "update": { "state": "STATE_DONE" },
+        });
+        let merged = coalesce_steps([active, sparse_done]);
+        assert_eq!(merged.len(), 1);
+        let step = &merged[0];
+        assert_eq!(text(step, "step_kind"), Some("SearchDirectory"));
+        assert_eq!(text(step, "state"), Some("STATE_DONE"));
+        assert_eq!(step["is_final"], true);
+        assert_eq!(text(step, "text"), Some("Search .github for binocle"));
+        assert_eq!(action_summary(step).as_deref(), Some("search: binocle"));
+    }
+
+    /// A blank later snapshot of a reply keeps the visible text.
+    #[test]
+    fn blank_reply_snapshot_keeps_the_visible_text() {
+        let reply = |text: &str| {
+            serde_json::json!({
+                "type": "antigravity_event", "event": "step_update",
+                "step_kind": "Message", "source": "SOURCE_MODEL", "target": "TARGET_USER",
+                "trajectory_id": "main", "step_index": 5, "text": text,
+            })
+        };
+        let merged = coalesce_steps([reply("Morning!"), reply("")]);
+        assert_eq!(merged, vec![reply("Morning!")]);
     }
 
     #[test]
