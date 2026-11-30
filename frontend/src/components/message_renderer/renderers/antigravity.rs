@@ -27,9 +27,12 @@ pub(crate) fn render_antigravity_turn_parts(frames: impl IntoIterator<Item = Val
     parts
 }
 
+const RETRYABLE_PREFIX: &str = "Encountered retryable error from model provider:";
+
 #[derive(Default)]
 struct TurnFailure {
     has_error: bool,
+    provider_retryable: bool,
     codes: Vec<String>,
     details: Vec<String>,
 }
@@ -72,7 +75,10 @@ fn diagnostic(value: &Value) -> Option<Diagnostic<'_>> {
 /// on both sides of a colon. Strip that transport noise before comparing.
 fn diagnostic_text(raw: &str) -> &str {
     const HEADLINE: &str = "Agent execution terminated due to error.";
-    let mut text = raw.trim();
+    let trimmed = raw.trim();
+    let mut text = trimmed
+        .strip_prefix(RETRYABLE_PREFIX)
+        .map_or(trimmed, str::trim_start);
     if let Some(rest) = text.strip_prefix(HEADLINE) {
         text = rest.trim();
         if let Some(wrapped) = text.strip_prefix("(\"").and_then(|s| s.strip_suffix("\")")) {
@@ -97,6 +103,7 @@ impl TurnFailure {
             }
         }
         for raw in diagnostic.messages.into_iter().flatten() {
+            self.provider_retryable |= raw.trim_start().starts_with(RETRYABLE_PREFIX);
             let detail = diagnostic_text(raw);
             if !detail.is_empty() && !self.details.iter().any(|existing| existing == detail) {
                 self.details.push(detail.into());
@@ -118,6 +125,9 @@ impl TurnFailure {
                 { for self.codes.iter().map(|code| html! { <code>{ code }</code> }) }
                 if let Some(model) = model {
                     <span>{ model }</span>
+                }
+                if self.provider_retryable {
+                    <span>{ "Reported as retryable" }</span>
                 }
             </>
         };
@@ -341,6 +351,30 @@ mod typed_activity_tests {
             render_antigravity_turn_parts([step, trajectory, terminal.clone(), terminal]).len(),
             2,
             "each failed turn gets one notice"
+        );
+    }
+
+    #[test]
+    fn repeated_retryable_provider_events_fold_before_completion() {
+        let detail = "Error 503, Message: high demand, Status: UNAVAILABLE";
+        let step = serde_json::json!({
+            "type": "antigravity_event",
+            "event": "step_update",
+            "step_kind": "Error",
+            "text": format!(
+                "{RETRYABLE_PREFIX} Agent execution terminated due to error. (\"{detail}: {detail}\")"
+            ),
+            "error_message": format!("{RETRYABLE_PREFIX} Agent execution terminated due to error.")
+        });
+        let mut failure = TurnFailure::default();
+        for _ in 0..4 {
+            failure.record(diagnostic(&step).unwrap());
+        }
+        assert!(failure.provider_retryable);
+        assert_eq!(failure.details, [detail]);
+        assert_eq!(
+            render_antigravity_turn_parts(std::iter::repeat_n(step, 4)).len(),
+            1
         );
     }
 
