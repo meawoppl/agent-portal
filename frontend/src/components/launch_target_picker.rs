@@ -130,7 +130,7 @@ pub fn agent_target_select(props: &AgentTargetSelectProps) -> Html {
             }
             if props.selected == AgentType::Antigravity {
                 <div class="launch-note launch-note-warn">
-                    { "Antigravity support is a read-only preview. It requires GEMINI_API_KEY or Vertex ADC on the launcher host." }
+                    { "Antigravity supports workspace edits and sandboxed shell commands. It requires GEMINI_API_KEY or Vertex ADC on the launcher host." }
                 </div>
             }
         </>

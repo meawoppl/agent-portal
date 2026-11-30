@@ -1,6 +1,6 @@
 # Antigravity support
 
-Antigravity is an experimental, read-only Agent Portal backend. The launcher
+Antigravity is an experimental Agent Portal backend. The launcher
 runs `localharness` through the typed `antigravity-codes` SDK. Agent selection,
 scheduling, installation, model selection, transcript rendering and usage
 metrics are integrated with the existing session machinery.
@@ -37,10 +37,10 @@ credentials. Configure credentials on the machine running the launcher.
 
 ## Safety boundary
 
-The preview keeps the existing read-only policy: write operations and
-client-side tool execution are denied. Portal permission controls do not
-convert this preview into a write-capable agent. Provider-side behavior is
-still subject to the SDK and harness policy implementation.
+Portal enables the harness's built-in file editing, file creation, and shell
+command tools by default. It enables workspace containment and requests the
+harness's shell sandbox. The harness enforces these settings on the launcher
+host. Portal denies tool calls that would require Portal-side execution.
 
 ## Verification
 
