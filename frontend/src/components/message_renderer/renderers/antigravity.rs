@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::Value;
 use yew::prelude::*;
 
@@ -6,7 +8,7 @@ use yew::prelude::*;
 pub(crate) fn render_antigravity_turn_parts(frames: impl IntoIterator<Item = Value>) -> Vec<Html> {
     let mut parts = Vec::new();
     let mut failure = TurnFailure::default();
-    for frame in frames {
+    for frame in coalesce_reply_steps(frames) {
         if let Some(diagnostic) = diagnostic(&frame) {
             failure.record(diagnostic);
         } else if text(&frame, "type") == Some("antigravity_turn_completed") {
@@ -25,6 +27,43 @@ pub(crate) fn render_antigravity_turn_parts(frames: impl IntoIterator<Item = Val
         parts.push(failure.render(false, None));
     }
     parts
+}
+
+/// The adapter emits the accumulated reply on each update, including the
+/// final snapshot. Replace it in place using the harness step identity.
+fn coalesce_reply_steps(frames: impl IntoIterator<Item = Value>) -> Vec<Value> {
+    let mut parts = Vec::new();
+    let mut reply_positions = HashMap::new();
+    for frame in frames {
+        if text(&frame, "type") == Some("antigravity_turn_completed") {
+            reply_positions.clear();
+        }
+        if let Some(key) = reply_step_key(&frame) {
+            let position = reply_positions.entry(key).or_insert(parts.len());
+            if *position < parts.len() {
+                parts[*position] = frame;
+                continue;
+            }
+        }
+        parts.push(frame);
+    }
+    parts
+}
+
+fn reply_step_key(frame: &Value) -> Option<(String, u64)> {
+    if text(frame, "type") != Some("antigravity_event")
+        || text(frame, "event") != Some("step_update")
+        || text(frame, "step_kind") != Some("Message")
+        || text(frame, "source") != Some("SOURCE_MODEL")
+        || text(frame, "target") != Some("TARGET_USER")
+        || !text(frame, "text").is_some_and(|s| !s.is_empty())
+        || diagnostic(frame).is_some()
+    {
+        return None;
+    }
+    let trajectory = text(frame, "trajectory_id").filter(|s| !s.is_empty())?;
+    let step = frame.get("step_index")?.as_u64()?;
+    Some((trajectory.to_owned(), step))
 }
 
 const RETRYABLE_PREFIX: &str = "Encountered retryable error from model provider:";
@@ -319,6 +358,41 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod typed_activity_tests {
     use super::*;
+    #[test]
+    fn cumulative_replies_keep_one_snapshot_per_step_and_turn() {
+        let reply = |trajectory: &str, step: u64, text: &str| {
+            serde_json::json!({
+                "type": "antigravity_event",
+                "event": "step_update",
+                "step_kind": "Message",
+                "source": "SOURCE_MODEL",
+                "target": "TARGET_USER",
+                "trajectory_id": trajectory,
+                "step_index": step,
+                "text": text,
+            })
+        };
+        let first = reply("main", 5, "Why do programmers prefer dark mode?");
+        let full = reply(
+            "main",
+            5,
+            "Why do programmers prefer dark mode?\n\nBecause light attracts bugs.",
+        );
+        let distinct = reply("child", 5, "A separate reply");
+        let done = serde_json::json!({"type": "antigravity_turn_completed"});
+        assert_eq!(
+            coalesce_reply_steps([
+                first,
+                distinct.clone(),
+                full.clone(),
+                full.clone(),
+                done.clone(),
+                full.clone(),
+            ]),
+            vec![full.clone(), distinct, done, full],
+        );
+    }
+
     #[test]
     fn repeated_failure_frames_fold_into_one_notice() {
         let detail = "Error 404, Message: model unavailable, Status: NOT_FOUND";
