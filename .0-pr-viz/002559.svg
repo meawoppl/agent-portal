@@ -58,8 +58,8 @@
   <line x1="1480" y1="560" x2="1480" y2="606" stroke="#9ece6a" stroke-width="1.5" marker-end="url(#arr-green)"/>
   <g>
     <rect x="1040" y="610" width="880" height="150" fill="#1e202e" stroke="#9ece6a" stroke-width="2"/>
-    <text x="1064" y="652" font-size="26" fill="#9ece6a">one card per tool call, latest snapshot</text>
-    <text x="1064" y="692" font-size="23" fill="#a9b1d6">replaced in place: order is unchanged</text>
+    <text x="1064" y="652" font-size="26" fill="#9ece6a">one card per tool call, latest state</text>
+    <text x="1064" y="692" font-size="23" fill="#a9b1d6">merged in place: a sparse DONE keeps the payload</text>
     <text x="1064" y="728" font-size="23" fill="#a9b1d6">error steps still fold into the failure notice</text>
   </g>
 

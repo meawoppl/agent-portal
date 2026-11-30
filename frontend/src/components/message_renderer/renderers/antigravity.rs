@@ -31,26 +31,61 @@ pub(crate) fn render_antigravity_turn_parts(frames: impl IntoIterator<Item = Val
 
 /// The adapter re-emits a step's full snapshot on every update: a reply as
 /// its text accumulates, a tool call on each state change (active … done).
-/// Replace each step in place using the harness step identity so it shows
-/// once, at its latest state. Error steps are left alone; they fold into the
-/// turn's failure notice.
+/// Merge each step into its first position using the harness step identity
+/// so it shows once, at its latest state. Error steps are left alone; they
+/// fold into the turn's failure notice.
 fn coalesce_steps(frames: impl IntoIterator<Item = Value>) -> Vec<Value> {
-    let mut parts = Vec::new();
+    let mut parts: Vec<Value> = Vec::new();
     let mut step_positions = HashMap::new();
     for frame in frames {
         if text(&frame, "type") == Some("antigravity_turn_completed") {
             step_positions.clear();
         }
         if let Some(key) = step_key(&frame) {
-            let position = step_positions.entry(key).or_insert(parts.len());
-            if *position < parts.len() {
-                parts[*position] = frame;
+            let position = *step_positions.entry(key).or_insert(parts.len());
+            if position < parts.len() {
+                merge_snapshot(&mut parts[position], frame);
                 continue;
             }
         }
         parts.push(frame);
     }
     parts
+}
+
+/// Overlay a later snapshot of a step onto an earlier one. A later snapshot
+/// can be sparse: `update` is the raw latest harness update, so a state-only
+/// `STATE_DONE` carries no tool payload, and `step_kind`, recomputed from that
+/// payload, falls back to `Message`. Empty or missing values therefore never
+/// erase earlier content, and a tool kind is not downgraded to `Message`.
+fn merge_snapshot(earlier: &mut Value, later: Value) {
+    let earlier_kind = text(earlier, "step_kind")
+        .filter(|kind| *kind != "Message")
+        .map(str::to_owned);
+    merge_values(earlier, later);
+    if let (Some(kind), Some(map)) = (earlier_kind, earlier.as_object_mut()) {
+        if map.get("step_kind").and_then(Value::as_str) == Some("Message") {
+            map.insert("step_kind".into(), Value::String(kind));
+        }
+    }
+}
+
+fn merge_values(earlier: &mut Value, later: Value) {
+    match (earlier, later) {
+        (Value::Object(into), Value::Object(from)) => {
+            for (key, value) in from {
+                match into.get_mut(&key) {
+                    Some(existing) => merge_values(existing, value),
+                    None => {
+                        into.insert(key, value);
+                    }
+                }
+            }
+        }
+        (_, Value::Null) => {}
+        (_, Value::String(s)) if s.is_empty() => {}
+        (earlier, later) => *earlier = later,
+    }
 }
 
 fn step_key(frame: &Value) -> Option<(String, u64)> {
@@ -473,6 +508,57 @@ mod typed_activity_tests {
         ];
         assert_eq!(coalesce_steps(frames.clone()), vec![done_a, done_b]);
         assert_eq!(render_antigravity_turn_parts(frames).len(), 2);
+    }
+
+    /// A state-only DONE reclassifies as `Message` and carries no payload or
+    /// text; it must not erase what the ACTIVE snapshot showed.
+    #[test]
+    fn sparse_done_snapshot_keeps_the_earlier_payload() {
+        let active = serde_json::json!({
+            "type": "antigravity_event",
+            "event": "step_update",
+            "step_kind": "SearchDirectory",
+            "trajectory_id": "main",
+            "step_index": 7,
+            "state": "STATE_ACTIVE",
+            "is_final": false,
+            "text": "Search .github for binocle",
+            "update": { "searchDirectory": { "query": "binocle" } },
+        });
+        let sparse_done = serde_json::json!({
+            "type": "antigravity_event",
+            "event": "step_update",
+            "step_kind": "Message",
+            "trajectory_id": "main",
+            "step_index": 7,
+            "state": "STATE_DONE",
+            "is_final": true,
+            "text": "",
+            "error_message": null,
+            "update": { "state": "STATE_DONE" },
+        });
+        let merged = coalesce_steps([active, sparse_done]);
+        assert_eq!(merged.len(), 1);
+        let step = &merged[0];
+        assert_eq!(text(step, "step_kind"), Some("SearchDirectory"));
+        assert_eq!(text(step, "state"), Some("STATE_DONE"));
+        assert_eq!(step["is_final"], true);
+        assert_eq!(text(step, "text"), Some("Search .github for binocle"));
+        assert_eq!(action_summary(step).as_deref(), Some("search: binocle"));
+    }
+
+    /// A blank later snapshot of a reply keeps the visible text.
+    #[test]
+    fn blank_reply_snapshot_keeps_the_visible_text() {
+        let reply = |text: &str| {
+            serde_json::json!({
+                "type": "antigravity_event", "event": "step_update",
+                "step_kind": "Message", "source": "SOURCE_MODEL", "target": "TARGET_USER",
+                "trajectory_id": "main", "step_index": 5, "text": text,
+            })
+        };
+        let merged = coalesce_steps([reply("Morning!"), reply("")]);
+        assert_eq!(merged, vec![reply("Morning!")]);
     }
 
     #[test]
