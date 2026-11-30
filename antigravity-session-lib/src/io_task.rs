@@ -115,7 +115,7 @@ async fn run_turn(
 ) -> TurnResult {
     let mut queued = VecDeque::new();
     let model = selected_model(config);
-    let options = match build_harness_options(config, &model, true) {
+    let options = match build_harness_options(config, &model) {
         Ok(options) => options,
         Err(message) => {
             fail_delivery(pending.delivered, &message);
@@ -124,9 +124,10 @@ async fn run_turn(
         }
     };
 
-    let mut client = match launch_harness(options, config, &model, event_tx).await {
+    let mut client = match RawClient::launch(options).await {
         Ok(client) => client,
-        Err(message) => {
+        Err(e) => {
+            let message = format!("Antigravity launch failed: {e}");
             fail_delivery(pending.delivered, &message);
             emit_error(event_tx, message);
             return TurnResult::Complete { queued };
@@ -440,41 +441,7 @@ async fn handle_step_update(
     Some(step)
 }
 
-async fn launch_harness(
-    options: HarnessOptions,
-    config: &SessionConfig,
-    model: &str,
-    event_tx: &mpsc::UnboundedSender<IoEvent>,
-) -> Result<RawClient, String> {
-    let client = RawClient::launch(options)
-        .await
-        .map_err(|e| format!("Antigravity launch failed: {e}"))?;
-    let sandbox = client.initialize_response().sandbox_status.as_ref();
-    if sandbox.and_then(|status| status.available) == Some(true) {
-        return Ok(client);
-    }
-
-    // The harness can silently fall back to unsandboxed command execution.
-    // Check its initialization response before sending any user input.
-    emit_error(
-        event_tx,
-        "Antigravity shell sandbox unavailable on this launcher. Continuing with file tools only."
-            .into(),
-    );
-    if !shutdown_client(client, event_tx).await {
-        return Err("Could not restart Antigravity with shell tools disabled".into());
-    }
-    let options = build_harness_options(config, model, false)?;
-    RawClient::launch(options)
-        .await
-        .map_err(|e| format!("Antigravity launch failed: {e}"))
-}
-
-fn build_harness_options(
-    config: &SessionConfig,
-    model: &str,
-    enable_shell: bool,
-) -> Result<HarnessOptions, String> {
+fn build_harness_options(config: &SessionConfig, model: &str) -> Result<HarnessOptions, String> {
     let storage_dir = storage_dir(config.session_id);
     std::fs::create_dir_all(&storage_dir).map_err(|e| {
         format!(
@@ -496,9 +463,7 @@ fn build_harness_options(
                 enabled: Some(true),
             }),
             run_command: Some(RunCommandToolConfig {
-                enabled: Some(enable_shell),
-                enable_sandbox: Some(enable_shell),
-                enable_daemon_commands: Some(false),
+                enabled: Some(true),
                 ..Default::default()
             }),
             ..HarnessSideTools::read_only()
@@ -892,7 +857,7 @@ mod tests {
     }
 
     #[test]
-    fn harness_enables_workspace_edits_and_sandboxed_commands() {
+    fn harness_enables_workspace_edits_and_shell_commands() {
         let dir = tempfile::tempdir().unwrap();
         let config = SessionConfig {
             session_id: uuid::Uuid::new_v4(),
@@ -901,8 +866,7 @@ mod tests {
             ..Default::default()
         };
         std::env::set_var("GEMINI_API_KEY", "test-key");
-        let options = build_harness_options(&config, DEFAULT_MODEL, true).unwrap();
-        let fallback = build_harness_options(&config, DEFAULT_MODEL, false).unwrap();
+        let options = build_harness_options(&config, DEFAULT_MODEL).unwrap();
         std::env::remove_var("GEMINI_API_KEY");
         let harness_config = options.config();
         assert_eq!(harness_config.workspaces.len(), 1);
@@ -918,17 +882,8 @@ mod tests {
         assert_eq!(tools.write_to_file.take().unwrap().enabled, Some(true));
         let command = tools.run_command.take().unwrap();
         assert_eq!(command.enabled, Some(true));
-        assert_eq!(command.enable_sandbox, Some(true));
+        assert_eq!(command.enable_sandbox, None);
         assert_eq!(tools, HarnessSideTools::read_only());
-        let fallback_tools = fallback.config().harness_side_tools.as_ref().unwrap();
-        assert_eq!(
-            fallback_tools.run_command.as_ref().unwrap().enabled,
-            Some(false)
-        );
-        assert_eq!(
-            fallback_tools.file_edit.as_ref().unwrap().enabled,
-            Some(true)
-        );
     }
 
     #[test]
