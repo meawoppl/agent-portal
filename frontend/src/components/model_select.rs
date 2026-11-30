@@ -7,18 +7,13 @@
 //! must keep recognizing exactly what `model_cli_args` emits, and it only treats
 //! a value as a model when the picker actually offers it as an option.
 
+use antigravity_codes::AntigravityModel;
 use claude_codes::ClaudeModel;
 use codex_codes::CodexModel;
 use muse_codes::MuseModel;
 use shared::AgentType;
 use web_sys::HtmlSelectElement;
 use yew::prelude::*;
-
-const ANTIGRAVITY_MODELS: &[(&str, &str)] = &[
-    ("gemini-flash-latest", "Gemini Flash latest"),
-    ("gemini-2.5-flash", "Gemini 2.5 Flash"),
-    ("gemini-2.5-pro", "Gemini 2.5 Pro"),
-];
 
 /// Build the CLI args that select `model_value` for the given agent. An empty
 /// value means "agent default" and emits no args. Mirrors the mapping used when
@@ -49,9 +44,9 @@ fn model_catalog(agent_type: AgentType) -> Vec<(&'static str, &'static str, bool
             .iter()
             .map(|m| (m.cli_arg(), m.display_name(), false))
             .collect(),
-        AgentType::Antigravity => ANTIGRAVITY_MODELS
+        AgentType::Antigravity => AntigravityModel::known()
             .iter()
-            .map(|(cli, name)| (*cli, *name, false))
+            .map(|m| (m.cli_arg(), m.display_name(), m.is_alias()))
             .collect(),
         AgentType::Codex => CodexModel::known()
             .iter()
@@ -212,7 +207,16 @@ mod tests {
     }
 
     fn a_known_antigravity_model() -> String {
-        ANTIGRAVITY_MODELS[0].0.to_string()
+        AntigravityModel::known()[0].cli_arg().to_string()
+    }
+
+    #[test]
+    fn antigravity_picker_omits_retired_gemini_models() {
+        // Google closed these to new users (404) and shuts them down 2026-12-01.
+        for retired in ["gemini-2.5-pro", "gemini-2.5-flash"] {
+            assert!(!is_known_model(AgentType::Antigravity, retired));
+        }
+        assert!(is_known_model(AgentType::Antigravity, "gemini-3.8-flash"));
     }
 
     #[test]

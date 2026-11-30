@@ -98,7 +98,7 @@ fn args_placeholder(agent_type: shared::AgentType) -> &'static str {
         shared::AgentType::Claude => "ex: --model sonnet --allowedTools \"Bash Edit\"",
         shared::AgentType::Codex => "ex: -c model=gpt-5.5 -c model_reasoning_effort=high",
         shared::AgentType::Muse => "ex: --reasoning-effort high --preset native-basic",
-        shared::AgentType::Antigravity => "ex: --model gemini-2.5-pro",
+        shared::AgentType::Antigravity => "ex: --model gemini-3.8-flash",
     }
 }
 
