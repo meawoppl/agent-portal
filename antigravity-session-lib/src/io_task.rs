@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use antigravity_codes::protocol::{
     CallHookResponse, EmptyResult, InputEvent, OutputEventEvent, PolicyConfig,
     PolicyConfigWorkspaceContainment, PolicyDecisionResponse, PolicyEvaluationOutcome, StepUpdate,
-    ToolConfirmation, ToolResponse, TrajectoryStateUpdateState, UsageMetadata,
+    StepUpdateSource, ToolConfirmation, ToolResponse, TrajectoryStateUpdateState, UsageMetadata,
     UserQuestionsResponse,
 };
 use antigravity_codes::steps::{Step, StepAssembler, StepKind};
@@ -411,6 +411,12 @@ async fn handle_step_update(
                 ..Default::default()
             })
             .await;
+    }
+    // The harness echoes each prompt back as a user-sourced step. The portal
+    // already shows the prompt from its own input frame, so forwarding the
+    // echo would print it twice.
+    if step.source == StepUpdateSource::User {
+        return Some(step);
     }
     let kind = format!("{:?}", step.kind);
     let state = step.state.as_str().to_string();

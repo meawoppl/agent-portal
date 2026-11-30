@@ -42,8 +42,10 @@ pub fn render_antigravity_frame_content(value: &Value) -> Option<Html> {
             })
         }
         Some("antigravity_event") => match value.get("event").and_then(Value::as_str) {
+            // The prompt echo: the user's own input frame already shows it.
+            Some("step_update") if text(value, "source") == Some("SOURCE_USER") => None,
             Some("step_update") => Some(render_step_update(value)),
-            Some("trajectory_state_update") => Some(render_trajectory_update(value)),
+            Some("trajectory_state_update") => render_trajectory_update(value),
             _ => Some(render_unknown_event(value)),
         },
         _ => None,
@@ -55,22 +57,24 @@ fn render_step_update(value: &Value) -> Html {
         .filter(|s| shared::strings::is_non_empty(s))
         .or_else(|| text(value, "text_delta").filter(|s| shared::strings::is_non_empty(s)));
     let thinking = text(value, "thinking").filter(|s| shared::strings::is_non_empty(s));
-    let step_kind = text(value, "step_kind").unwrap_or("Message");
-    let target = text(value, "target").unwrap_or("");
+    // A plain message needs no label; other step kinds (tool calls, errors)
+    // name themselves, and a subagent's steps say so.
+    let step_kind = text(value, "step_kind").filter(|kind| *kind != "Message");
+    let subagent = !value
+        .get("is_main")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let error = text(value, "error_message").filter(|s| shared::strings::is_non_empty(s));
     let action = action_summary(value);
 
     html! {
         <>
-            <div class="antigravity-meta">
-                <span>{ step_kind }</span>
-                if !target.is_empty() {
-                    <span>{ target.replace("STEP_UPDATE_TARGET_", "").to_lowercase() }</span>
-                }
-                if value.get("is_main").and_then(Value::as_bool).unwrap_or(false) {
-                    <span>{ "main" }</span>
-                }
-            </div>
+            if step_kind.is_some() || subagent {
+                <div class="antigravity-meta">
+                    if let Some(step_kind) = step_kind { <span>{ step_kind }</span> }
+                    if subagent { <span>{ "subagent" }</span> }
+                </div>
+            }
             if let Some(text) = frame_text {
                 <div class="antigravity-text">{ crate::components::markdown::render_markdown(text) }</div>
             }
@@ -97,19 +101,29 @@ struct TrajectoryDetails {
     error_code: Option<String>,
 }
 
-fn render_trajectory_update(value: &Value) -> Html {
+/// Routine state changes (running, idle) are already conveyed by the live
+/// status strip and the turn's completion frame; only a cancelled or failed
+/// trajectory earns a line in the transcript.
+fn render_trajectory_update(value: &Value) -> Option<Html> {
     let details: TrajectoryDetails = serde_json::from_value(value.clone()).unwrap_or_default();
-    html! {
+    let state = details.state.as_deref().unwrap_or("");
+    let code = details.error_code.filter(|s| !s.is_empty());
+    let err = details.error.filter(|s| !s.is_empty());
+    let failed = state.contains("ERROR") || state.contains("CANCELLED");
+    if !failed && code.is_none() && err.is_none() {
+        return None;
+    }
+    Some(html! {
         <div class="antigravity-trajectory">
-            <span>{ details.state.as_deref().unwrap_or("STATE_UNSPECIFIED") }</span>
-            if let Some(code) = details.error_code.filter(|s| !s.is_empty()) {
+            if !state.is_empty() { <span>{ compact_state(state) }</span> }
+            if let Some(code) = code {
                 <span class="antigravity-error">{ code }</span>
             }
-            if let Some(err) = details.error.filter(|s| !s.is_empty()) {
+            if let Some(err) = err {
                 <span class="antigravity-error">{ err }</span>
             }
         </div>
-    }
+    })
 }
 
 fn render_unknown_event(value: &Value) -> Html {
@@ -193,6 +207,38 @@ mod typed_activity_tests {
             );
         }
     }
+    #[test]
+    fn prompt_echo_and_routine_states_render_nothing() {
+        let echo = serde_json::json!({
+            "type": "antigravity_event", "event": "step_update",
+            "source": "SOURCE_USER", "target": "TARGET_MODEL",
+            "step_kind": "Message", "is_main": true, "text": "Gmorning"
+        });
+        assert!(render_antigravity_frame_content(&echo).is_none());
+        for state in ["STATE_RUNNING", "STATE_FULLY_IDLE"] {
+            let update = serde_json::json!({
+                "type": "antigravity_event", "event": "trajectory_state_update",
+                "state": state, "is_main": true
+            });
+            assert!(render_antigravity_frame_content(&update).is_none());
+        }
+    }
+
+    #[test]
+    fn model_replies_and_failed_trajectories_still_render() {
+        let reply = serde_json::json!({
+            "type": "antigravity_event", "event": "step_update",
+            "source": "SOURCE_MODEL", "target": "TARGET_USER",
+            "step_kind": "Message", "is_main": true, "text": "Morning!"
+        });
+        assert!(render_antigravity_frame_content(&reply).is_some());
+        let cancelled = serde_json::json!({
+            "type": "antigravity_event", "event": "trajectory_state_update",
+            "state": "STATE_CANCELLED", "is_main": true
+        });
+        assert!(render_antigravity_frame_content(&cancelled).is_some());
+    }
+
     #[test]
     fn trajectory_keeps_machine_error_code_without_human_message() {
         let details: TrajectoryDetails =
