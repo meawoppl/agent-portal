@@ -1555,11 +1555,6 @@ impl Component for SessionView {
             .iter()
             .filter(|item| item.status == "pending")
             .count();
-        let past_work_count = self
-            .edit_stack_items
-            .iter()
-            .filter(|item| item.status != "pending")
-            .count();
         let queue_open = self
             .active_surface
             .as_ref()
@@ -1633,8 +1628,6 @@ impl Component for SessionView {
                         {
                             if pending_work_count > 0 {
                                 format!("Queue {pending_work_count}")
-                            } else if past_work_count > 0 {
-                                format!("Queue · {past_work_count}")
                             } else {
                                 "Queue".to_string()
                             }
