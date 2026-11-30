@@ -63,5 +63,5 @@
     <text x="1064" y="728" font-size="23" fill="#a9b1d6">* Quota exceeded ... / Status: RESOURCE_EXHAUSTED</text>
   </g>
 
-  <text x="55" y="1172" font-size="22" fill="#565f89">Checked against the frames of the session that hit the 429: four diagnostic messages fold into one detail.</text>
+  <text x="55" y="1172" font-size="22" fill="#565f89">Checked against the frames of the session that hit the 429: the step and trajectory copies fold into one detail.</text>
 </svg>
