@@ -310,6 +310,15 @@ async def exercise(browser, base, device, name):
     await page.mouse.click(10, 10)
     await expect(menu).to_have_count(0)
     await expect(dialog).to_be_visible()
+    # Escape closes the sheet and drops its open menu with it: reopening the
+    # sheet must not bring the menu back.
+    await dialog.get_by_role('button', name='Session actions for Alignment Tools', exact=True).click()
+    await expect(menu).to_be_visible()
+    await page.keyboard.press('Escape')
+    await expect(dialog).to_have_count(0)
+    await page.locator('.ready-current').click()
+    await expect(dialog).to_be_visible()
+    await expect(menu).to_have_count(0)
     # Real breakpoint changes still replace the controls in both directions.
     await page.keyboard.press('Escape')
     await page.set_viewport_size(dict(width=769, height=900))

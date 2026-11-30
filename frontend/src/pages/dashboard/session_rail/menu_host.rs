@@ -38,7 +38,12 @@ pub(crate) struct SessionMenu {
     pub toggle: Callback<(SessionKey, MouseEvent)>,
     /// Close the menu. For containers that stop click propagation (the
     /// phone sheet), so clicks inside them never reach the document listener.
+    /// Open dialogs stay: clicks inside a dialog bubble to the container.
     pub close: Callback<()>,
+    /// Drop the menu, its confirmations and any open dialog. For a container
+    /// that is going away (the phone sheet closing), so nothing reappears
+    /// when it reopens.
+    pub dismiss: Callback<()>,
     /// Whether a session's menu is open.
     pub is_open: bool,
     /// The open dropdown and any dialog it started.
@@ -188,10 +193,27 @@ pub(crate) fn use_session_menu(inputs: SessionMenuInputs) -> SessionMenu {
         </>
     };
 
+    let dismiss = {
+        let reset = reset.clone();
+        let dialogs = [
+            share_session,
+            schedule_session,
+            fork_session,
+            rename_session,
+        ];
+        Callback::from(move |()| {
+            reset();
+            copied_id.set(false);
+            for dialog in &dialogs {
+                dialog.set(None);
+            }
+        })
+    };
     let close = Callback::from(move |()| reset());
     SessionMenu {
         toggle,
         close,
+        dismiss,
         is_open: (*menu_session).is_some(),
         view,
     }

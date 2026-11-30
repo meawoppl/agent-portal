@@ -53,7 +53,11 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
     let close = {
         let open = open.clone();
         let trigger = trigger.clone();
+        let dismiss_menu = menu.dismiss.clone();
         Callback::from(move |()| {
+            // The menu and its dialogs live inside the sheet; drop them with
+            // it, or they reappear the next time the sheet opens.
+            dismiss_menu.emit(());
             open.set(false);
             if let Some(el) = trigger.cast::<web_sys::HtmlElement>() {
                 let _ = el.focus();
