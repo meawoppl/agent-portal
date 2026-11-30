@@ -116,8 +116,8 @@ fn diagnostic(value: &Value) -> Option<Diagnostic<'_>> {
 /// The step copy arrives Go-quoted (`("…")`, newlines as `\n`) while the
 /// trajectory copy carries real newlines, so the quoted form is unescaped or
 /// the two would never compare equal. A Google API error's trailing
-/// `, Details: [map[…]]` is Go's dump of the structured detail, which repeats
-/// the message; it is dropped.
+/// `, Details: [map[…]]` dump of its structured details is dropped: the
+/// message, status and retry hint before it are what a reader needs.
 fn diagnostic_text(raw: &str) -> String {
     const HEADLINE: &str = "Agent execution terminated due to error.";
     let trimmed = raw.trim();
@@ -143,12 +143,21 @@ fn diagnostic_text(raw: &str) -> String {
             text = first;
         }
     }
-    if text.starts_with("Error ") {
-        if let Some((head, _)) = text.split_once(", Details: [") {
-            text = head;
-        }
+    strip_go_details(text.trim()).trim().to_string()
+}
+
+/// Cut the structured tail of a Google API error: text that opens with a
+/// numeric `Error NNN,` and ends in Go's `, Details: [map[…]]` dump. Anything
+/// else is returned whole, so ordinary diagnostics are never truncated.
+fn strip_go_details(text: &str) -> &str {
+    let numeric_error = text
+        .strip_prefix("Error ")
+        .and_then(|rest| rest.split_once(','))
+        .is_some_and(|(code, _)| !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()));
+    if !numeric_error || !text.ends_with("]]") {
+        return text;
     }
-    text.trim().to_string()
+    text.find(", Details: [map[").map_or(text, |at| &text[..at])
 }
 
 /// Undo Go's `%q` escaping for the characters it uses in error text.
@@ -499,6 +508,23 @@ mod typed_activity_tests {
         failure.record(diagnostic(&step).unwrap());
         failure.record(diagnostic(&trajectory).unwrap());
         assert_eq!(failure.details, [message]);
+    }
+
+    #[test]
+    fn details_tail_is_cut_only_from_a_structured_provider_error() {
+        let dump =
+            ", Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:39877s]]";
+        assert_eq!(
+            strip_go_details(&format!("Error 429, Message: quota, Status: X{dump}")),
+            "Error 429, Message: quota, Status: X"
+        );
+        for kept in [
+            "Error reading config, Details: [map[a:b]]".to_string(),
+            format!("tool failed{dump}"),
+            "Error 500, Message: see Details: [map[x]] above".to_string(),
+        ] {
+            assert_eq!(strip_go_details(&kept), kept);
+        }
     }
 
     #[test]
