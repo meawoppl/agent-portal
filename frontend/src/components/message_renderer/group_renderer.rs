@@ -171,25 +171,10 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
             }
 
             if *category == GroupCategory::Antigravity {
-                let parts: Vec<Html> = messages
+                let frames = messages
                     .iter()
-                    .enumerate()
-                    .filter_map(|(i, message)| {
-                        let content = dispatch::render_identity_group_part(
-                            message,
-                            props.agent_type,
-                            props.session_id,
-                            &props.continuation_statuses,
-                            props.on_schedule_continuation.clone(),
-                            props.on_claude_login.clone(),
-                        )?;
-                        let key = message
-                            .raw_iso()
-                            .map(|iso| format!("a-{iso}"))
-                            .unwrap_or_else(|| format!("a{i}"));
-                        Some(html! { <div {key} class="grouped-message-part">{ content }</div> })
-                    })
-                    .collect();
+                    .filter_map(|message| serde_json::from_str(message.content()).ok());
+                let parts = super::renderers::render_antigravity_turn_parts(frames);
                 if parts.is_empty() {
                     return html! {};
                 }
@@ -199,13 +184,15 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                         <div class="message-header">
                             <span class={classes!("message-type-badge", badge_class.clone())}>{ label }</span>
                             if visible_count > 1 {
-                                <span class="message-count" title={format!("{} consecutive events", visible_count)}>
+                                <span class="message-count" title={format!("{} visible updates", visible_count)}>
                                     { format!("× {}", visible_count) }
                                 </span>
                             }
                         </div>
                         <div class="message-body grouped-message-body">
-                            { for parts.into_iter() }
+                            { for parts.into_iter().map(|content| html! {
+                                <div class="grouped-message-part">{ content }</div>
+                            }) }
                         </div>
                     </div>
                 };

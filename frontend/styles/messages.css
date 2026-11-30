@@ -82,6 +82,57 @@
     color: var(--accent);
 }
 
+.message-type-badge.system.warning {
+    background: rgba(224, 175, 104, 0.2);
+    color: var(--warning);
+}
+
+.message-type-badge.system.error {
+    background: rgba(247, 118, 142, 0.2);
+    color: var(--error);
+}
+
+/* Informational notices from the agent CLI: a headline, then its detail. */
+.system-notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+}
+
+.system-notice.warning {
+    border-left: 3px solid var(--warning);
+}
+
+.system-notice.error {
+    border-left: 3px solid var(--error);
+}
+
+.system-notice-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.system-notice-headline {
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.system-notice.warning .system-notice-headline {
+    color: var(--warning);
+}
+
+.system-notice.error .system-notice-headline {
+    color: var(--error);
+}
+
+.system-notice-detail {
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+}
+
 .message-type-badge.assistant {
     background: rgba(158, 206, 106, 0.2);
     color: var(--success);
@@ -237,31 +288,38 @@
     border-left: 3px solid #bb9af7;
 }
 
-.antigravity-kind,
-.antigravity-status {
-    color: var(--text-secondary);
-    font-size: 0.78rem;
-}
-
-.antigravity-status {
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 0.1rem 0.45rem;
-}
-
-.antigravity-status.active {
-    border-color: rgba(122, 162, 247, 0.42);
-    color: var(--accent);
-}
-
-.antigravity-status.done {
-    border-color: rgba(158, 206, 106, 0.42);
-    color: var(--success);
-}
-
-.antigravity-status.error,
 .antigravity-error {
     color: var(--error);
+}
+
+.antigravity-failure {
+    border-left: 3px solid var(--error);
+    background: var(--bg-highlight);
+    border-radius: 0.25rem;
+    padding: 0.45rem 0.65rem;
+    overflow-wrap: anywhere;
+}
+
+.antigravity-failure summary {
+    cursor: pointer;
+}
+
+.antigravity-failure strong {
+    color: var(--error);
+}
+
+.antigravity-failure code,
+.antigravity-failure summary > span {
+    margin-inline-start: 0.65rem;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
+.antigravity-failure-details {
+    display: grid;
+    gap: 0.35rem;
+    margin-top: 0.5rem;
+    white-space: pre-wrap;
 }
 
 .antigravity-meta,

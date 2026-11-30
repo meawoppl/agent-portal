@@ -35,7 +35,7 @@ pub fn skip_permissions_label(agent_type: AgentType) -> &'static str {
         AgentType::Claude => "--dangerously-skip-permissions",
         AgentType::Codex => "-c approval_policy=never -c sandbox_mode=danger-full-access",
         AgentType::Muse => "YOLO mode (--yolo: disables approval and sandbox)",
-        AgentType::Antigravity => "read-only preview (no permission widening)",
+        AgentType::Antigravity => "Permission bypass unavailable",
     }
 }
 

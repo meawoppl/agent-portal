@@ -15,6 +15,79 @@ pub const DEFAULT_HISTORY_PAGE_SIZE: usize = 50;
 /// Upper bound on `limit`, so a caller can't ask for the whole archive again.
 pub const MAX_HISTORY_PAGE_SIZE: usize = 200;
 
+/// Sortable columns of the archived session table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistorySortColumn {
+    Name,
+    Agent,
+    User,
+    Host,
+    Created,
+    #[default]
+    LastActivity,
+    Messages,
+    UserMessages,
+    Cost,
+    Models,
+}
+
+impl HistorySortColumn {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Agent => "agent",
+            Self::User => "user",
+            Self::Host => "host",
+            Self::Created => "created",
+            Self::LastActivity => "last_activity",
+            Self::Messages => "messages",
+            Self::UserMessages => "user_messages",
+            Self::Cost => "cost",
+            Self::Models => "models",
+        }
+    }
+
+    pub fn initial_direction(self) -> HistorySortDirection {
+        match self {
+            Self::Created
+            | Self::LastActivity
+            | Self::Messages
+            | Self::UserMessages
+            | Self::Cost => HistorySortDirection::Desc,
+            _ => HistorySortDirection::Asc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistorySortDirection {
+    Asc,
+    Desc,
+}
+
+impl HistorySortDirection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Asc => "asc",
+            Self::Desc => "desc",
+        }
+    }
+
+    pub fn reversed(self) -> Self {
+        match self {
+            Self::Asc => Self::Desc,
+            Self::Desc => Self::Asc,
+        }
+    }
+}
+
+/// Model identifiers surfaced in the history table and metrics UI.
+pub fn is_displayable_model(model: &str) -> bool {
+    crate::strings::is_non_blank(model) && model != "<synthetic>"
+}
+
 /// `GET /api/history/sessions` response — **one page** of rows plus the
 /// whole-result-set facts the UI needs alongside it.
 ///
@@ -24,7 +97,7 @@ pub const MAX_HISTORY_PAGE_SIZE: usize = 200;
 /// computed server-side over all matching rows and returned here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistorySessionsResponse {
-    /// This page of archived sessions, most recently active first.
+    /// This page of archived sessions in the requested order.
     pub sessions: Vec<HistorySessionSummary>,
     /// Whether the caller is an admin (drives the all-users filter UI).
     pub is_admin: bool,

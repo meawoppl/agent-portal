@@ -299,8 +299,7 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                 max_runtime_minutes: 30,
                 // Preserve the established auto-enabled setting for agents
                 // that have a permission bypass. Muse's broader YOLO mode must
-                // be opt-in, and Antigravity is a read-only preview with no
-                // permission-widening flag at all.
+                // be opt-in, and Antigravity has no permission bypass.
                 skip_permissions: !matches!(
                     session_agent_type,
                     shared::AgentType::Muse | shared::AgentType::Antigravity

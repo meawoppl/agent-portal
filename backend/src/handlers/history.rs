@@ -20,6 +20,7 @@
 //! List requests share the [`ArchiveRuntime::scan_rows`] cache; per-session
 //! reads always hit the store for the freshest bytes.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -34,8 +35,9 @@ use tower_cookies::Cookies;
 use uuid::Uuid;
 
 use shared::api::{
-    HistoryOwnerRollup, HistorySessionSummary, HistorySessionsResponse, HistoryTotals,
-    DEFAULT_HISTORY_PAGE_SIZE, MAX_HISTORY_PAGE_SIZE,
+    is_displayable_model, HistoryOwnerRollup, HistorySessionSummary, HistorySessionsResponse,
+    HistorySortColumn, HistorySortDirection, HistoryTotals, DEFAULT_HISTORY_PAGE_SIZE,
+    MAX_HISTORY_PAGE_SIZE,
 };
 
 use crate::archive::{manifest_key, scan, ArchiveRuntime, SessionArchiveManifest};
@@ -145,10 +147,12 @@ pub struct HistoryListQuery {
     pub limit: Option<usize>,
     /// Row offset into the filtered, sorted result set.
     pub offset: Option<usize>,
+    pub sort: Option<HistorySortColumn>,
+    pub direction: Option<HistorySortDirection>,
 }
 
 /// GET /api/history/sessions — archived sessions visible to the caller,
-/// filtered and sorted most-recently-active first.
+/// filtered and sorted before selecting a page.
 pub async fn list_history_sessions(
     State(app_state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -200,15 +204,12 @@ pub async fn list_history_sessions(
 
     let mut kept: Vec<&scan::FlatRow> =
         visible.into_iter().filter(|r| filters.matches(r)).collect();
-    // Tie-break on name so equal timestamps don't reorder between page fetches —
-    // an unstable sort here would let a row repeat on one page and vanish from
-    // the next.
-    kept.sort_by(|a, b| {
-        b.manifest
-            .last_activity
-            .cmp(&a.manifest.last_activity)
-            .then_with(|| a.manifest.session_name.cmp(&b.manifest.session_name))
-    });
+    let column = match q.sort {
+        Some(HistorySortColumn::User) if !user.is_admin => HistorySortColumn::default(),
+        column => column.unwrap_or_default(),
+    };
+    let direction = q.direction.unwrap_or_else(|| column.initial_direction());
+    sort_history(&mut kept, column, direction);
 
     let totals = HistoryTotals {
         session_count: kept.len() as i64,
@@ -238,6 +239,94 @@ pub async fn list_history_sessions(
         totals,
         owners,
     }))
+}
+
+fn sort_history(
+    rows: &mut [&scan::FlatRow],
+    column: HistorySortColumn,
+    direction: HistorySortDirection,
+) {
+    use HistorySortColumn::*;
+
+    match column {
+        Name => sort_history_by(rows, direction, |row| {
+            let m = &row.manifest;
+            Some(if m.session_name.is_empty() {
+                m.session_id.to_string()
+            } else {
+                m.session_name.to_lowercase()
+            })
+        }),
+        Agent => sort_history_by(rows, direction, |row| {
+            Some(row.manifest.agent_type.to_lowercase())
+        }),
+        User => sort_history_by(rows, direction, |row| {
+            Some(owner_label(&row.manifest).to_lowercase())
+        }),
+        Host => sort_history_by(rows, direction, |row| {
+            Some(row.manifest.hostname.to_lowercase())
+        }),
+        Created => sort_history_by(rows, direction, |row| Some(row.manifest.created_at)),
+        LastActivity => rows.sort_by(|a, b| {
+            let activity = a.manifest.last_activity.cmp(&b.manifest.last_activity);
+            let activity = if direction == HistorySortDirection::Desc {
+                activity.reverse()
+            } else {
+                activity
+            };
+            activity
+                .then_with(|| a.manifest.session_name.cmp(&b.manifest.session_name))
+                .then_with(|| history_row_id(a).cmp(&history_row_id(b)))
+        }),
+        Messages => sort_history_by(rows, direction, |row| Some(row.message_count())),
+        UserMessages => sort_history_by(rows, direction, |row| row.manifest.user_message_count),
+        Cost => rows.sort_by(|a, b| {
+            let cost = a
+                .manifest
+                .total_cost_usd
+                .total_cmp(&b.manifest.total_cost_usd);
+            let cost = if direction == HistorySortDirection::Desc {
+                cost.reverse()
+            } else {
+                cost
+            };
+            cost.then_with(|| history_row_id(a).cmp(&history_row_id(b)))
+        }),
+        Models => sort_history_by(rows, direction, |row| {
+            let models = row
+                .manifest
+                .turns
+                .models
+                .iter()
+                .filter(|model| is_displayable_model(model))
+                .map(|model| model.to_lowercase())
+                .collect::<Vec<_>>();
+            (!models.is_empty()).then_some(models)
+        }),
+    }
+}
+
+fn history_row_id(row: &scan::FlatRow) -> (Uuid, Uuid) {
+    (row.manifest.user_id, row.manifest.session_id)
+}
+
+/// Cache derived sort keys once per row. Keep missing values last in either
+/// direction and use the archive identity to break ties across page fetches.
+fn sort_history_by<K: Ord>(
+    rows: &mut [&scan::FlatRow],
+    direction: HistorySortDirection,
+    key: impl Fn(&scan::FlatRow) -> Option<K>,
+) {
+    match direction {
+        HistorySortDirection::Asc => rows.sort_by_cached_key(|row| {
+            let value = key(row);
+            (value.is_none(), value, history_row_id(row))
+        }),
+        HistorySortDirection::Desc => rows.sort_by_cached_key(|row| {
+            let value = key(row);
+            (value.is_none(), Reverse(value), history_row_id(row))
+        }),
+    }
 }
 
 /// Per-owner session count and spend, ordered by spend descending so the admin
