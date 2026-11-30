@@ -3,10 +3,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use antigravity_codes::protocol::{
-    CallHookResponse, EmptyResult, InputEvent, OutputEventEvent, PolicyConfig,
-    PolicyConfigWorkspaceContainment, PolicyDecisionResponse, PolicyEvaluationOutcome, StepUpdate,
-    ToolConfirmation, ToolResponse, TrajectoryStateUpdateState, UsageMetadata,
-    UserQuestionsResponse,
+    CallHookResponse, EmptyResult, FileEditToolConfig, HarnessSideTools, InputEvent,
+    OutputEventEvent, PolicyConfig, PolicyConfigWorkspaceContainment, PolicyDecisionResponse,
+    PolicyEvaluationOutcome, RunCommandToolConfig, StepUpdate, ToolConfirmation, ToolResponse,
+    TrajectoryStateUpdateState, UsageMetadata, UserQuestionsResponse, WriteToFileToolConfig,
 };
 use antigravity_codes::steps::{Step, StepAssembler, StepKind};
 use antigravity_codes::{HarnessOptions, ModelBuilder, RawClient};
@@ -255,7 +255,7 @@ async fn run_turn(
                                     request_id: request.request_id,
                                     outcome: Some(PolicyEvaluationOutcome::Deny),
                                     deny_reason: Some(
-                                        "Agent Portal Antigravity preview is read-only".to_string(),
+                                        "Agent Portal has no approval for this Antigravity policy request".to_string(),
                                     ),
                                 };
                                 let _ = client.send(&InputEvent::policy_response(response)).await;
@@ -455,6 +455,19 @@ fn build_harness_options(config: &SessionConfig, model: &str) -> Result<HarnessO
         .app_data_dir(storage_dir.join("app-data"))
         .workspace(&config.working_directory)
         .cascade_id(config.session_id.to_string())
+        .harness_side_tools(HarnessSideTools {
+            file_edit: Some(FileEditToolConfig {
+                enabled: Some(true),
+            }),
+            write_to_file: Some(WriteToFileToolConfig {
+                enabled: Some(true),
+            }),
+            run_command: Some(RunCommandToolConfig {
+                enabled: Some(true),
+                ..Default::default()
+            }),
+            ..HarnessSideTools::read_only()
+        })
         .policy(PolicyConfig {
             workspace_containment: Some(PolicyConfigWorkspaceContainment::Enabled),
             ..Default::default()
@@ -844,7 +857,7 @@ mod tests {
     }
 
     #[test]
-    fn read_only_policy_is_part_of_harness_options() {
+    fn harness_enables_workspace_edits_and_shell_commands() {
         let dir = tempfile::tempdir().unwrap();
         let config = SessionConfig {
             session_id: uuid::Uuid::new_v4(),
@@ -864,7 +877,13 @@ mod tests {
                 .and_then(|p| p.workspace_containment.clone()),
             Some(PolicyConfigWorkspaceContainment::Enabled)
         );
-        assert!(harness_config.harness_side_tools.is_some());
+        let mut tools = harness_config.harness_side_tools.clone().unwrap();
+        assert_eq!(tools.file_edit.take().unwrap().enabled, Some(true));
+        assert_eq!(tools.write_to_file.take().unwrap().enabled, Some(true));
+        let command = tools.run_command.take().unwrap();
+        assert_eq!(command.enabled, Some(true));
+        assert_eq!(command.enable_sandbox, None);
+        assert_eq!(tools, HarnessSideTools::read_only());
     }
 
     #[test]
