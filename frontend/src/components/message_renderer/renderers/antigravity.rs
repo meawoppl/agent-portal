@@ -340,11 +340,24 @@ fn render_step_update(value: &Value) -> Html {
     let thinking = text(value, "thinking").filter(|s| shared::strings::is_non_empty(s));
     let step_kind = text(value, "step_kind").unwrap_or("Message");
     let error = text(value, "error_message").filter(|s| shared::strings::is_non_empty(s));
-    let action = action_summary(value);
+    let mut update = parse_step_details(value);
+    let command = update.as_mut().and_then(|update| update.run_command.take());
+    let action = update.and_then(action_summary);
 
     html! {
         <>
-            if step_kind != "Message" {
+            if let Some(command) = command.filter(|command| command.command_line.is_some()) {
+                <crate::components::tool_renderers::CommandResultCard
+                    command={AttrValue::from(command.command_line.unwrap_or_default())}
+                    output={command.combined_output.map(AttrValue::from)}
+                    exit_code={command.exit_code.map(i64::from)}
+                />
+            } else if let Some(action) = action {
+                <div class="tool-use">
+                    <div class="tool-use-header"><span class="tool-name">{ step_kind }</span></div>
+                    <pre class="tool-input-content">{ action }</pre>
+                </div>
+            } else if step_kind != "Message" {
                 <div class="antigravity-meta">{ step_kind }</div>
             }
             if let Some(text) = frame_text {
@@ -355,9 +368,6 @@ fn render_step_update(value: &Value) -> Html {
                     <summary>{ "thinking" }</summary>
                     <pre>{ thinking }</pre>
                 </details>
-            }
-            if let Some(action) = action {
-                <pre class="antigravity-action">{ action }</pre>
             }
             if let Some(error) = error {
                 <div class="antigravity-error">{ error }</div>
@@ -393,16 +403,17 @@ fn render_unknown_event(value: &Value) -> Html {
     html! { <pre class="antigravity-action">{ display }</pre> }
 }
 
-fn action_summary(value: &Value) -> Option<String> {
+fn parse_step_details(value: &Value) -> Option<antigravity_codes::protocol::StepUpdate> {
     #[derive(serde::Deserialize)]
     struct StepDetails {
         update: antigravity_codes::protocol::StepUpdate,
     }
-    let details: StepDetails = serde_json::from_value(value.clone()).ok()?;
-    let update = details.update;
-    if let Some(command) = update.run_command.and_then(|action| action.command_line) {
-        return Some(format!("$ {command}"));
-    }
+    serde_json::from_value::<StepDetails>(value.clone())
+        .ok()
+        .map(|details| details.update)
+}
+
+fn action_summary(update: antigravity_codes::protocol::StepUpdate) -> Option<String> {
     if let Some(action) = update.read_url_content {
         return match (
             action.title.filter(|s| !s.is_empty()),
@@ -544,7 +555,10 @@ mod typed_activity_tests {
         assert_eq!(text(step, "state"), Some("STATE_DONE"));
         assert_eq!(step["is_final"], true);
         assert_eq!(text(step, "text"), Some("Search .github for binocle"));
-        assert_eq!(action_summary(step).as_deref(), Some("search: binocle"));
+        assert_eq!(
+            parse_step_details(step).and_then(action_summary).as_deref(),
+            Some("search: binocle")
+        );
     }
 
     /// A blank later snapshot of a reply keeps the visible text.
@@ -707,7 +721,9 @@ mod typed_activity_tests {
             r#"{"update":{"read_url_content":{"url":"https://example.com","title":"Reference"}}}"#,
         ] {
             assert_eq!(
-                action_summary(&serde_json::from_str(wire).unwrap()).as_deref(),
+                parse_step_details(&serde_json::from_str(wire).unwrap())
+                    .and_then(action_summary)
+                    .as_deref(),
                 Some("fetch: Reference (https://example.com)")
             );
         }

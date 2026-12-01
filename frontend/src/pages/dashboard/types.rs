@@ -352,11 +352,11 @@ pub fn save_pill_width(width: u16) {
     );
 }
 
-/// Load rail position preference from localStorage (default: top).
+/// Load rail position preference from localStorage (default: left).
 pub fn load_rail_position() -> RailPosition {
     storage_get(RAIL_ORIENTATION_STORAGE_KEY)
         .and_then(|v| RailPosition::from_str(&v))
-        .unwrap_or(RailPosition::Top)
+        .unwrap_or(RailPosition::Left)
 }
 
 /// Save rail position preference to localStorage.
