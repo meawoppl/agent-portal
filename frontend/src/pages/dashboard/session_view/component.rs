@@ -1707,7 +1707,7 @@ impl Component for SessionView {
                                 if let Some(tree) = unmatched_muse_tree {
                                     <div class="claude-message assistant-message muse-task-card muse-live-card">
                                         <div class="message-header">
-                                            <span class="message-type-badge muse">{ "Muse" }</span>
+                                            <span class="message-type-badge assistant">{ "Muse" }</span>
                                         </div>
                                         <div class="message-body">
                                             { crate::components::muse_renderer::render_task_tree(&tree) }

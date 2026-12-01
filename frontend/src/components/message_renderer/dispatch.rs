@@ -121,7 +121,7 @@ pub(crate) fn render_frame(ctx: FrameRenderContext<'_>) -> Html {
                 html! {
                     <div class="claude-message assistant-message muse-task-card">
                         <div class="message-header">
-                            <span class="message-type-badge muse">{ "Muse" }</span>
+                            <span class="message-type-badge assistant">{ "Muse" }</span>
                         </div>
                         <div class="message-body">
                             { crate::components::muse_renderer::render_task_tree(&tree) }
