@@ -1,4 +1,3 @@
-use super::super::shorten_model_name;
 use crate::components::markdown::render_markdown;
 use crate::components::turn_metrics_display::compact_labeled;
 use shared::fmt::format_duration;
@@ -29,10 +28,6 @@ pub fn render_system_message(msg: &shared::SystemMessage, timestamp: Option<&str
 
     if subtype == "task_notification" {
         return render_task_notification(msg, timestamp);
-    }
-
-    if subtype == "init" {
-        return render_init_bar(msg, timestamp);
     }
 
     if subtype == "status" {
@@ -110,81 +105,6 @@ fn is_compaction_beginning(msg: &shared::SystemMessage) -> bool {
     msg.as_status()
         .and_then(|status| status.status)
         .is_some_and(|status| status.as_str() == "compacting")
-}
-
-fn render_init_bar(msg: &shared::SystemMessage, timestamp: Option<&str>) -> Html {
-    let init = msg.as_init();
-    let model_short = init
-        .as_ref()
-        .and_then(|m| m.model.as_deref())
-        .and_then(shorten_model_name)
-        .unwrap_or_default();
-    let version = init
-        .as_ref()
-        .and_then(|m| m.claude_code_version.as_deref())
-        .unwrap_or("");
-    let tool_count = init.as_ref().map_or(0, |m| m.tools.len());
-    let mcp_count = init.as_ref().map_or(0, |m| m.mcp_servers.len());
-    let fast_mode = init
-        .as_ref()
-        .and_then(|m| m.fast_mode_state.as_deref())
-        .unwrap_or("off");
-    // Reason fast mode couldn't serve, when requested-but-disabled (#1475).
-    let fast_off_label = init
-        .as_ref()
-        .and_then(|m| m.fast_mode_disabled_reason.as_ref())
-        .map(super::result::fast_mode_disabled_label);
-
-    html! {
-        <div class="claude-message system-message compact" title={timestamp.unwrap_or_default().to_string()}>
-            <span class="message-type-badge system">{ "Session" }</span>
-            if !model_short.is_empty() {
-                <span class="init-badge">{ &model_short }</span>
-            }
-            if !version.is_empty() {
-                <span class="init-badge">{ format!("v{}", version) }</span>
-            }
-            if fast_mode == "on" {
-                <span class="init-badge fast">{ "Fast" }</span>
-            } else if let Some(label) = &fast_off_label {
-                <span class="init-badge fast-off" title={format!("Fast mode unavailable: {label}")}>
-                    { "Fast off" }
-                </span>
-            }
-            if mcp_count > 0 {
-                <span class="init-badge">{ format!("{} MCP", mcp_count) }</span>
-            }
-            if tool_count > 0 {
-                <span class="init-badge">{ format!("{} tools", tool_count) }</span>
-            }
-            { render_init_directories(init.as_ref()) }
-        </div>
-    }
-}
-
-fn render_init_directories(init: Option<&claude_codes::io::InitMessage>) -> Html {
-    let Some(init) = init else { return html! {} };
-    if init.original_cwd.is_none() && init.additional_directories.is_none() {
-        return html! {};
-    }
-    html! {
-        <details class="init-directories">
-            <summary class="init-badge">{ "Folders" }</summary>
-            <div class="init-directory-list">
-                if let Some(folder) = &init.original_cwd {
-                    <div>{ "Base folder: " }<code>{ folder }</code></div>
-                }
-                if let Some(folders) = &init.additional_directories {
-                    if folders.is_empty() {
-                        <div>{ "No additional folders" }</div>
-                    } else {
-                        <div>{ "Additional folders (permission checks still apply):" }</div>
-                        { for folders.iter().map(|folder| html! { <div><code>{ folder }</code></div> }) }
-                    }
-                }
-            </div>
-        </details>
-    }
 }
 
 fn render_compaction_beginning() -> Html {
@@ -537,20 +457,5 @@ mod tests {
         }));
 
         assert!(!is_compaction_beginning(&msg));
-    }
-    #[test]
-    fn transcript_metadata_folders_distinguish_unknown_from_an_empty_grant_list() {
-        let mut init: claude_codes::io::InitMessage = serde_json::from_str(r#"{"session_id":"session","original_cwd":"/workspace","additional_directories":["/shared/notes"]}"#).unwrap();
-        let text = super::super::visible_text(&render_init_directories(Some(&init)));
-        assert!(text.contains("/workspace"));
-        assert!(text.contains("/shared/notes"));
-        init.original_cwd = None;
-        init.additional_directories = Some(vec![]);
-        assert!(
-            super::super::visible_text(&render_init_directories(Some(&init)))
-                .contains("No additional folders")
-        );
-        init.additional_directories = None;
-        assert!(super::super::visible_text(&render_init_directories(Some(&init))).is_empty());
     }
 }
