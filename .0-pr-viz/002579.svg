@@ -31,5 +31,5 @@
 <rect x="1055" y="840" width="890" height="200" rx="14" fill="#1e202e" stroke="#565f89"/>
 <text x="1079" y="885" font-family="monospace" font-size="26" fill="#7aa2f7">Reply continues</text>
 <text x="1079" y="939" font-family="monospace" font-size="23" fill="#c0caf5">Summarize the result</text>
-<text x="55" y="1172" font-family="monospace" font-size="22" fill="#a9b1d6">Consecutive token markers still collapse into one counter per burst.</text>
+<text x="55" y="1172" font-family="monospace" font-size="22" fill="#a9b1d6">History shows totals immediately. New live estimates animate in place.</text>
 </svg>

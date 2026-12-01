@@ -34,12 +34,6 @@ pub struct MessageGroupRendererProps {
     /// so this is what turns the plain `Codex` name tag into `Codex - Sol 5.6`.
     #[prop_or_default]
     pub model: Option<String>,
-    /// Odometer seed for the first thinking burst in an assistant group: the running thinking-token max
-    /// across earlier bursts in the same turn (see
-    /// `grouping::thinking_chip_starts`). Keeps the count continuous when a
-    /// tool call splits a thinking run instead of re-racing each chip from 0.
-    #[prop_or(0)]
-    pub thinking_start: i64,
     /// Ephemeral records for this Muse turn. Replayed after persisted records
     /// so the one card advances live without writing token deltas to history.
     /// Shared with `MuseLiveTurn` (and `Value` is `Eq`), so a render that
@@ -178,7 +172,6 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                 GroupCategory::Muse | GroupCategory::Antigravity => "assistant-message",
             };
             let visible = visible_group_indices(*category, messages);
-            let mut thinking_start = props.thinking_start;
             let mut thinking_chip_count = 0;
             let mut thinking_burst: Option<(usize, i64)> = None;
             // Render each member first, dropping the ones that produce nothing
@@ -204,8 +197,6 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                             }
                             thinking_burst = None;
                         thinking_chip_count += 1;
-                            let start = thinking_start.min(peak);
-                            thinking_start = thinking_start.max(peak);
                             let key = messages[first].raw_iso()
                                 .map(|iso| format!("thinking-{iso}"))
                                 .unwrap_or_else(|| format!("thinking-{first}"));
@@ -214,7 +205,7 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                                     <span class="message-type-badge thinking">{ "thinking" }</span>
                                     if peak > 0 {
                                         <span class="message-count" title={format!("~{peak} thinking tokens")}>
-                                            <crate::components::CountUp target={peak} {start} suffix={" tokens"} compact={true} />
+                                            <crate::components::CountUp target={peak} start={peak} animate={message.is_live()} suffix={" tokens"} compact={true} />
                                         </span>
                                     }
                                 </div>

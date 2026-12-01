@@ -1,10 +1,9 @@
 //! Thinking-family grouping: `thinking_tokens` markers collapse into one
-//! counted chip, and the odometer seeds carry across visible group boundaries.
+//! counted chip without breaking the reply.
 
-use super::super::grouping::{self, GroupCategory, MessageGroup};
+use super::super::grouping::{GroupCategory, MessageGroup};
 use super::fixtures::{
-    group_for_tests, read_tool_result_user_message, rendered_vec, result_message,
-    thinking_tokens_message,
+    group_for_tests, read_tool_result_user_message, rendered, thinking_tokens_message,
 };
 
 /// A run of `thinking_tokens` markers must collapse into a single
@@ -33,27 +32,6 @@ fn serial_thinking_tokens_collapse_into_one_group() {
     }
 }
 
-/// The condensed chip shows a token estimate, not a pulse count: each
-/// marker reports the cumulative `estimated_tokens`, so the run's peak
-/// (last) value is the burst total.
-#[test]
-fn thinking_tokens_estimate_returns_peak() {
-    let messages = vec![
-        thinking_tokens_message(50),
-        thinking_tokens_message(150),
-        thinking_tokens_message(250),
-    ];
-    assert_eq!(
-        grouping::thinking_tokens_estimate(&rendered_vec(&messages), shared::AgentType::Claude),
-        250
-    );
-    // No markers / unparseable input yields 0 (chip hides).
-    assert_eq!(
-        grouping::thinking_tokens_estimate(&[], shared::AgentType::Claude),
-        0
-    );
-}
-
 /// Thinking counters remain inside the same reply around intervening tools.
 #[test]
 fn thinking_bursts_do_not_split_assistant_messages() {
@@ -70,16 +48,13 @@ fn thinking_bursts_do_not_split_assistant_messages() {
 }
 
 #[test]
-fn thinking_seed_carries_across_visible_splits_and_resets_on_terminator() {
-    let groups = group_for_tests(&[
-        thinking_tokens_message(150),
-        super::fixtures::portal_text_message("A separate visible activity"),
-        thinking_tokens_message(400),
-        result_message(),
-        thinking_tokens_message(60),
-    ]);
-    assert_eq!(
-        grouping::thinking_chip_starts(&groups, shared::AgentType::Claude),
-        vec![0, 0, 150, 0, 0]
+fn replay_and_live_updates_have_distinct_presentation_provenance() {
+    let replay = rendered(thinking_tokens_message(150));
+    let live = replay.clone().into_live();
+    assert!(!replay.is_live());
+    assert!(live.is_live());
+    assert_ne!(
+        live, replay,
+        "the group cache must not retain the live flag on replay"
     );
 }

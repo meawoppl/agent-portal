@@ -12,8 +12,7 @@ use crate::components::message_renderer::{
     reuse_unchanged_groups, MessageGroup, MessageRenderer, RenderedMessage,
 };
 use crate::components::{
-    group_is_turn_terminator, group_messages, thinking_chip_starts, ForkDialog,
-    MessageGroupRenderer,
+    group_is_turn_terminator, group_messages, ForkDialog, MessageGroupRenderer,
 };
 use crate::portal_client::{PortalClient, SessionKey};
 use crate::utils::{self, On401};
@@ -1700,9 +1699,8 @@ impl Component for SessionView {
                                         let metrics = presentation.metric_indices[i]
                                             .and_then(|index| self.turn_metrics.get(index))
                                             .cloned();
-                                        let thinking_start = presentation.thinking_starts[i];
                                         let muse_live_events = (live_muse_group == Some(i)).then(|| self.muse_live_turn.events.clone());
-                                        html! { <MessageGroupRenderer {key} group={group} session_id={ctx.props().session.id} agent_type={ctx.props().session.agent_type} model={ctx.props().session.last_model.clone()} current_user_id={ctx.props().current_user_id.clone()} turn_metrics={metrics} {thinking_start} {muse_live_events} continuation_statuses={self.continuation_statuses.clone()} on_schedule_continuation={on_schedule_continuation.clone()} on_claude_login={on_claude_login.clone()} /> }
+                                        html! { <MessageGroupRenderer {key} group={group} session_id={ctx.props().session.id} agent_type={ctx.props().session.agent_type} model={ctx.props().session.last_model.clone()} current_user_id={ctx.props().current_user_id.clone()} turn_metrics={metrics} {muse_live_events} continuation_statuses={self.continuation_statuses.clone()} on_schedule_continuation={on_schedule_continuation.clone()} on_claude_login={on_claude_login.clone()} /> }
                                     }).collect::<Html>()
                                 }
                                 { for self.pending_sends.iter().enumerate().map(|(i, message)| {
@@ -1872,7 +1870,7 @@ impl SessionView {
                 // heal it.
                 advance_replay_watermark(&mut self.last_message_timestamp, message.raw_iso());
                 ctx.link()
-                    .send_message(SessionViewMsg::ReceivedOutput(message));
+                    .send_message(SessionViewMsg::ReceivedOutput(message.into_live()));
                 false
             }
             WsEvent::HistoryBatch(messages, last_created_at, truncated) => {
@@ -3047,7 +3045,6 @@ struct GroupingCache {
 
 struct GroupPresentation {
     groups: Vec<Rc<MessageGroup>>,
-    thinking_starts: Vec<i64>,
     // The Nth terminator is paired with the Nth metric in the current list.
     // Cache positions so a metrics update can use the same group derivation.
     metric_indices: Vec<Option<usize>>,
@@ -3077,7 +3074,6 @@ impl SessionView {
             previous,
             group_messages(&self.messages, agent_type, current_user_id),
         );
-        let thinking_starts = thinking_chip_starts(&groups, agent_type);
         let mut metric_positions = 0..;
         let metric_indices = groups
             .iter()
@@ -3091,7 +3087,6 @@ impl SessionView {
             .collect();
         let presentation = Rc::new(GroupPresentation {
             groups,
-            thinking_starts,
             metric_indices,
         });
         *cache = Some(GroupingCache {

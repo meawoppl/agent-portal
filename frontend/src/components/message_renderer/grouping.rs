@@ -560,24 +560,6 @@ fn identity_rule(frame: &AgentFrame, agent_type: shared::AgentType) -> IdentityR
     }
 }
 
-/// Peak `estimated_tokens` across a run of `thinking_tokens` markers — the
-/// burst's running thinking-token total. Each marker reports the *cumulative*
-/// estimate so far (`50` → `150` → `250` …), so the maximum (last) value is the
-/// total for the run; returns `0` when none parse.
-///
-/// Reads through `claude-codes`' typed `ThinkingTokensMessage` accessor so the
-/// portal follows the SDK's schema instead of poking at flattened JSON fields.
-pub(super) fn thinking_tokens_estimate(
-    messages: &[RenderedMessage],
-    agent_type: shared::AgentType,
-) -> i64 {
-    messages
-        .iter()
-        .filter_map(|message| message.facts(agent_type).thinking_tokens)
-        .max()
-        .unwrap_or(0)
-}
-
 fn group_label(
     identity: &MessageIdentity,
     messages: &[RenderedMessage],
@@ -616,34 +598,6 @@ pub fn group_is_turn_terminator(group: &MessageGroup, agent_type: shared::AgentT
         MessageGroup::Single(json) => is_turn_terminator(json, agent_type),
         MessageGroup::IdentityGroup { .. } => false,
     }
-}
-
-/// The largest thinking estimate from earlier assistant groups in this turn.
-pub fn thinking_chip_starts<G: std::borrow::Borrow<MessageGroup>>(
-    groups: &[G],
-    agent_type: shared::AgentType,
-) -> Vec<i64> {
-    let mut running_max = 0i64;
-    groups
-        .iter()
-        .map(|group| match group.borrow() {
-            MessageGroup::IdentityGroup {
-                category: GroupCategory::Assistant,
-                messages,
-                ..
-            } => {
-                let start = running_max;
-                running_max = running_max.max(thinking_tokens_estimate(messages, agent_type));
-                start
-            }
-            _ => {
-                if group_is_turn_terminator(group.borrow(), agent_type) {
-                    running_max = 0;
-                }
-                0
-            }
-        })
-        .collect()
 }
 
 fn is_transcript_noise(frame: &AgentFrame) -> bool {

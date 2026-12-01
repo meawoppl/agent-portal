@@ -1,4 +1,4 @@
-use crate::components::{group_messages, thinking_chip_starts, MessageGroupRenderer};
+use crate::components::{group_messages, MessageGroupRenderer};
 use crate::pages::dashboard::session_rail::{ActivityRef, BroadcastRef, SessionRail};
 use crate::pages::dashboard::{PortalSession, RailPosition};
 use crate::portal_client::{use_portal, SessionKey};
@@ -163,7 +163,6 @@ pub fn demo_page() -> Html {
         scenario.session.agent_type,
         Some(current_user_id.as_str()),
     );
-    let thinking_starts = thinking_chip_starts(&groups, scenario.session.agent_type);
 
     html! {
         <main class="focus-flow-container demo-portal-page">
@@ -233,7 +232,6 @@ pub fn demo_page() -> Html {
                                 <div class="session-view-messages" ref={messages_ref}>
                                     { for groups.into_iter().enumerate().map(|(i, group)| {
                                         let key = group.key(i);
-                                        let thinking_start = thinking_starts.get(i).copied().unwrap_or(0);
                                         html! {
                                             <MessageGroupRenderer
                                                 {key}
@@ -244,7 +242,6 @@ pub fn demo_page() -> Html {
                                                 current_user_id={Some(current_user_id.clone())}
                                                 continuation_statuses={std::rc::Rc::new(HashMap::<Uuid, String>::new())}
                                                 on_schedule_continuation={Callback::from(|_: Uuid| {})}
-                                                {thinking_start}
                                             />
                                         }
                                     })}
