@@ -15,6 +15,7 @@ pub mod errors;
 pub mod handlers;
 pub mod heap_profile;
 pub mod jwt;
+pub mod lifecycle;
 pub mod log_context;
 mod log_format;
 pub mod markers;
@@ -380,17 +381,25 @@ pub async fn run() -> anyhow::Result<()> {
     let addr = format!("{}:{}", config.host, config.port);
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    tracing::info!("Listening on {}", listener.local_addr()?);
+    lifecycle::log_startup(&app_state, listener.local_addr()?);
 
-    // Create graceful shutdown handler
+    // Serve until a signal, then drain in-flight responses for at most
+    // `lifecycle::DRAIN_TIMEOUT`; the runtime stop in `main` bounds the rest.
     let shutdown_state = app_state.clone();
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal(shutdown_state))
-    .await?;
-
+    let server = std::future::IntoFuture::into_future(
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown_signal(shutdown_state)),
+    );
+    tokio::select! {
+        result = server => {
+            result?;
+            tracing::info!(after_s = lifecycle::since_signal(), "shutdown: HTTP connections drained");
+        }
+        () = lifecycle::drain_deadline() => {}
+    }
     Ok(())
 }
 
@@ -416,27 +425,22 @@ async fn shutdown_signal(app_state: Arc<AppState>) {
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
 
-    tokio::select! {
-        _ = ctrl_c => {
-            tracing::info!("Received Ctrl+C, initiating graceful shutdown...");
-        },
-        _ = terminate => {
-            tracing::info!("Received SIGTERM, initiating graceful shutdown...");
-        },
-    }
-
+    let signal = tokio::select! {
+        _ = ctrl_c => "SIGINT",
+        _ = terminate => "SIGTERM",
+    };
+    lifecycle::signal_received(signal);
     operational_metrics::begin_shutdown();
 
-    // Broadcast shutdown message to all connected clients
-    tracing::info!("Broadcasting shutdown notification to all clients...");
     app_state
         .session_manager
         .broadcast_shutdown("Server is restarting".to_string(), 1000);
-
-    // Give clients a moment to receive the message
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    operational_metrics::flush_disconnects();
-    tracing::info!("Shutdown complete");
+    // Give clients a moment to receive the notice before connections drain.
+    tokio::time::sleep(lifecycle::CLIENT_NOTICE_GRACE).await;
+    tracing::info!(
+        after_s = lifecycle::since_signal(),
+        "shutdown: clients notified; draining HTTP connections"
+    );
 }
 
 /// Identity of this compiled artifact, independent of reusable libraries.

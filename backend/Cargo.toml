@@ -110,6 +110,7 @@ tempfile = "3"
 zstd = "0.14.3"
 object_store = { version = "0.14.0", features = ["aws"] }
 portal-stt = { version = "2.13.11", path = "../portal-stt" }
+http-body = "1"
 
 [build-dependencies]
 memory-serve = "2.1"
@@ -133,6 +134,7 @@ ws-bridge = { workspace = true, features = ["native-client"] }
 uuid = { workspace = true }
 # Exercise real browser-Origin ticket handshakes (ws-bridge's client cannot set headers).
 tokio-tungstenite = "0.28"
+http-body-util = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 jemalloc_pprof = { version = "0.8", features = ["symbolize"] }

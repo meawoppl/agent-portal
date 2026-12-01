@@ -224,6 +224,11 @@ async fn trace_request(forward_domain: Option<&str>, request: Request, next: Nex
         .map(|p| p.as_str().to_owned())
         .unwrap_or_default();
     let span = request_span(&request, forward_domain, &request_id);
+    let in_flight = crate::lifecycle::InFlight::start(if route.is_empty() {
+        "<forwarded or unmatched>"
+    } else {
+        &route
+    });
     let mut response = with_request_peer(
         request_peer(&request),
         next.run(request).instrument(span.clone()),
@@ -233,7 +238,8 @@ async fn trace_request(forward_domain: Option<&str>, request: Request, next: Nex
         response.headers_mut().insert(REQUEST_ID_HEADER, value);
     }
     log_completion(&span, &route, &response, started.elapsed());
-    response
+    // Streams outlive this function; the shutdown drain names them by route.
+    crate::lifecycle::TrackedBody::wrap(response, in_flight)
 }
 
 #[cfg(test)]
