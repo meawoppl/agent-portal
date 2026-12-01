@@ -638,6 +638,14 @@ fn forward_error(err: ForwardError) -> Response {
             .headers_mut()
             .insert("x-portal-forward-error", code);
     }
+    // The request log reads this typed copy, never the header, which a
+    // forwarded app could also set on its own responses.
+    response
+        .extensions_mut()
+        .insert(crate::log_context::FailureReason {
+            code: err.code(),
+            message: err.title(),
+        });
     response
 }
 

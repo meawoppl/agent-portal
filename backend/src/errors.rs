@@ -105,7 +105,32 @@ impl IntoResponse for AppError {
             message: msg.to_string(),
             retryable,
         });
+        response.extensions_mut().insert(self.failure_reason());
         response
+    }
+}
+
+impl AppError {
+    /// What the request log says about this error. Only static strings: a
+    /// dynamic message (an agent CLI's own output, a size) stays out of the
+    /// log even though the client still receives it.
+    fn failure_reason(&self) -> crate::log_context::FailureReason {
+        let (code, message) = match self {
+            AppError::DbPool => ("db_pool", "Database connection failed"),
+            AppError::DbQuery(_) => ("db_query", "Database query failed"),
+            AppError::Unauthorized => ("unauthorized", "Unauthorized"),
+            AppError::Forbidden => ("forbidden", "Forbidden"),
+            AppError::BadRequest(msg) => ("bad_request", *msg),
+            AppError::PayloadTooLarge(_) => ("payload_too_large", "Payload too large"),
+            AppError::Conflict(msg) => ("conflict", *msg),
+            AppError::NotFound(what) => ("not_found", *what),
+            AppError::BadGateway(msg) => ("bad_gateway", *msg),
+            AppError::BadGatewayMessage(_) => ("bad_gateway", "Upstream reported an error"),
+            AppError::GatewayTimeout(msg) => ("gateway_timeout", *msg),
+            AppError::ServiceUnavailable(msg) => ("service_unavailable", *msg),
+            AppError::Internal(_) => ("internal", "Internal server error"),
+        };
+        crate::log_context::FailureReason { code, message }
     }
 }
 
@@ -136,9 +161,6 @@ fn accepts_json(accept: &str) -> bool {
 /// its content headers change; the status and every other header (auth,
 /// cookies, `Retry-After`) are kept. Responses without an `ApiError`
 /// (successes, upgrades, handlers with their own error bodies) pass through.
-///
-/// The `ApiError` stays in the response extensions so the request log, which
-/// sits outside this layer, can name the reason for a 5xx.
 pub async fn negotiate_error_body(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -150,7 +172,7 @@ pub async fn negotiate_error_body(
         .filter_map(|value| value.to_str().ok())
         .any(accepts_json);
     let mut response = next.run(request).await;
-    let Some(error) = response.extensions().get::<ApiError>().cloned() else {
+    let Some(error) = response.extensions_mut().remove::<ApiError>() else {
         return response;
     };
     // The body depends on Accept, so caches must key on it too.

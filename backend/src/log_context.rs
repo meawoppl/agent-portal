@@ -157,19 +157,16 @@ fn is_health_probe(route: &str) -> bool {
     matches!(route, "/api/health" | "/health")
 }
 
-/// Why a 5xx happened: the typed error code and message an [`AppError`]
-/// attached, or the forward proxy's error code.
+/// Why a request failed, attached as a response extension by the code that
+/// chose the status ([`AppError`] and the forward proxy). Both fields are
+/// static, so neither a client, an upstream app, nor an agent's own output
+/// can put text into the log through them.
 ///
 /// [`AppError`]: crate::errors::AppError
-fn failure_reason(response: &Response) -> Option<(String, String)> {
-    if let Some(error) = response.extensions().get::<shared::api::ApiError>() {
-        return Some((format!("{:?}", error.code), error.message.clone()));
-    }
-    response
-        .headers()
-        .get("x-portal-forward-error")
-        .and_then(|code| code.to_str().ok())
-        .map(|code| (code.to_owned(), "forward failed".to_owned()))
+#[derive(Debug, Clone, Copy)]
+pub struct FailureReason {
+    pub code: &'static str,
+    pub message: &'static str,
 }
 
 /// One completion line per request (#2581): status and latency on the request
@@ -183,15 +180,17 @@ fn log_completion(
     elapsed: std::time::Duration,
 ) {
     let status = response.status();
-    let latency_ms = elapsed.as_secs_f64() * 1000.0;
+    let latency_ms = (elapsed.as_secs_f64() * 10_000.0).round() / 10.0;
     span.record("status", status.as_u16());
-    span.record("latency_ms", format!("{latency_ms:.1}").as_str());
+    span.record("latency_ms", latency_ms);
     let _entered = span.enter();
     if status.is_server_error() {
-        match failure_reason(response) {
-            Some((code, message)) => {
-                tracing::warn!(error_code = %code, error = %label(&message), "request failed")
-            }
+        match response.extensions().get::<FailureReason>() {
+            Some(reason) => tracing::warn!(
+                error_code = reason.code,
+                error = reason.message,
+                "request failed"
+            ),
             None => tracing::warn!("request failed"),
         }
     } else if !(is_health_probe(route) && status.is_success()) {
@@ -328,7 +327,10 @@ pub(crate) mod tests {
             forwarded_logs.contains("kind=\"forward\""),
             "{forwarded_logs}"
         );
-        assert!(forwarded_logs.contains("forward=\"demo\""), "{forwarded_logs}");
+        assert!(
+            forwarded_logs.contains("forward=\"demo\""),
+            "{forwarded_logs}"
+        );
         assert!(!forwarded_logs.contains("secret-app-path"));
         for secret in ["secret-query", "secret-bearer", "secret-cookie", "Some("] {
             assert!(!logs.contains(secret), "{logs}");
@@ -461,12 +463,44 @@ pub(crate) mod tests {
         for expected in [
             "WARN",
             "status=503",
-            "error_code=Unavailable",
+            "error_code=\"service_unavailable\"",
             "Archive store is not configured",
             "route=/api/flaky",
         ] {
             assert!(line.contains(expected), "missing {expected}: {line}");
         }
+    }
+
+    /// Dynamic error text (an agent CLI's own output) reaches the client but
+    /// not the log, and a forward error header an upstream app sets on its own
+    /// response is not mistaken for the portal's reason.
+    #[tokio::test]
+    async fn only_static_reasons_reach_the_log() {
+        let (response, logs) = through_middleware(
+            "/api/login",
+            axum::routing::get(|| async {
+                crate::errors::AppError::BadGatewayMessage("token=leaked\nfake line".into())
+            }),
+            get("/api/login"),
+        )
+        .await;
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_GATEWAY);
+        assert!(logs.contains("error_code=\"bad_gateway\""), "{logs}");
+        assert!(!logs.contains("leaked"), "{logs}");
+
+        let (_, logs) = through_middleware(
+            "/api/upstream",
+            axum::routing::get(|| async {
+                (
+                    axum::http::StatusCode::BAD_GATEWAY,
+                    [("x-portal-forward-error", "spoofed_code")],
+                )
+            }),
+            get("/api/upstream"),
+        )
+        .await;
+        assert!(logs.contains("request failed"), "{logs}");
+        assert!(!logs.contains("spoofed_code"), "{logs}");
     }
 
     #[tokio::test]
