@@ -113,19 +113,19 @@ const GROUPS: &[ShortcutGroup] = &[
             },
             Shortcut {
                 keys: Keys::Fixed(&["n"]),
-                description: "New session (open the launch dialog)",
+                description: "New session (open the launch dialog), then edit mode",
             },
             Shortcut {
                 keys: Keys::Fixed(&["d"]),
-                description: "Delete the focused session (with confirmation)",
+                description: "Delete the focused session (with confirmation), then edit mode",
             },
             Shortcut {
                 keys: Keys::Fixed(&["x"]),
-                description: "Interrupt the focused session's agent",
+                description: "Interrupt the focused session's agent, then edit mode",
             },
             Shortcut {
                 keys: Keys::Fixed(&["c"]),
-                description: "Collapse (hide) / expand the focused session",
+                description: "Collapse (hide) / expand the focused session, then edit mode",
             },
             Shortcut {
                 keys: Keys::Fixed(&["Enter"]),
