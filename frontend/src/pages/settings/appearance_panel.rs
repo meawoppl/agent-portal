@@ -1,8 +1,11 @@
 use crate::components::{load_voice_hold_open, save_voice_hold_open};
 use crate::pages::dashboard::{
-    load_group_by_host, load_nav_mode_shortcut, load_pill_width, load_rail_position, load_vim_mode,
-    save_group_by_host, save_nav_mode_shortcut, save_pill_width, save_rail_position, save_vim_mode,
-    NavModeShortcut, RailPosition, COMPACT_PILL_WIDTH, ORIGINAL_PILL_WIDTH,
+    load_group_by_host, load_nav_mode_shortcut, load_pill_width, load_rail_position,
+    load_reading_width, load_side_rail_width, load_vim_mode, save_group_by_host,
+    save_nav_mode_shortcut, save_pill_width, save_rail_position, save_reading_width,
+    save_side_rail_width, save_vim_mode, NavModeShortcut, RailPosition, COMPACT_PILL_WIDTH,
+    FULL_READING_WIDTH, MAX_SIDE_RAIL_WIDTH, MIN_READING_WIDTH, MIN_SIDE_RAIL_WIDTH,
+    ORIGINAL_PILL_WIDTH,
 };
 use yew::prelude::*;
 
@@ -27,6 +30,35 @@ pub fn appearance_panel() -> Html {
                 pill_width.set(width);
             }
         })
+    };
+    let side_rail_width = use_state(load_side_rail_width);
+    let on_side_rail_width = {
+        let side_rail_width = side_rail_width.clone();
+        Callback::from(move |e: InputEvent| {
+            let input: web_sys::HtmlInputElement = e.target_unchecked_into();
+            if let Ok(width) = input.value().parse::<u16>() {
+                let width = width.clamp(MIN_SIDE_RAIL_WIDTH, MAX_SIDE_RAIL_WIDTH);
+                save_side_rail_width(width);
+                side_rail_width.set(width);
+            }
+        })
+    };
+    let reading_width = use_state(load_reading_width);
+    let on_reading_width = {
+        let reading_width = reading_width.clone();
+        Callback::from(move |e: InputEvent| {
+            let input: web_sys::HtmlInputElement = e.target_unchecked_into();
+            if let Ok(width) = input.value().parse::<u16>() {
+                let width = width.clamp(MIN_READING_WIDTH, FULL_READING_WIDTH);
+                save_reading_width(width);
+                reading_width.set(width);
+            }
+        })
+    };
+    let reading_width_label = if *reading_width >= FULL_READING_WIDTH {
+        "Full width".to_string()
+    } else {
+        format!("{} px", *reading_width)
     };
     let vim_enabled = use_state(load_vim_mode);
     let nav_mode_shortcut = use_state(load_nav_mode_shortcut);
@@ -115,7 +147,7 @@ pub fn appearance_panel() -> Html {
             <div class="appearance-setting">
                 <h3><label for="session-pill-width">{ "Session pill size" }</label></h3>
                 <p class="setting-description" id="session-pill-width-help">
-                    { "Choose how small top and bottom tabs can shrink. Compact fits more sessions; original keeps the full width. Side rails keep their existing size." }
+                    { "Choose how small top and bottom tabs can shrink. Compact fits more sessions; original keeps the full width. Side rails use the side rail width below." }
                 </p>
                 <div class="pill-size-control">
                     <input id="session-pill-width" type="range"
@@ -130,6 +162,44 @@ pub fn appearance_panel() -> Html {
                     </div>
                     <div class="pill-size-preview" aria-hidden="true">
                         <span style={format!("width: {}px", *pill_width)}>{ "My session" }</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="appearance-setting">
+                <h3><label for="side-rail-width">{ "Side rail width" }</label></h3>
+                <p class="setting-description" id="side-rail-width-help">
+                    { "How wide the session rail is when it sits on the left or right." }
+                </p>
+                <div class="pill-size-control">
+                    <input id="side-rail-width" type="range"
+                        min={MIN_SIDE_RAIL_WIDTH.to_string()} max={MAX_SIDE_RAIL_WIDTH.to_string()}
+                        step="10" value={side_rail_width.to_string()} oninput={on_side_rail_width}
+                        aria-describedby="side-rail-width-help"
+                        aria-valuetext={format!("{} pixels", *side_rail_width)} />
+                    <div class="pill-size-labels">
+                        <span>{ "Narrow" }</span>
+                        <output for="side-rail-width">{ format!("{} px", *side_rail_width) }</output>
+                        <span>{ "Wide" }</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="appearance-setting">
+                <h3><label for="reading-width">{ "Reading width" }</label></h3>
+                <p class="setting-description" id="reading-width-help">
+                    { "The widest the transcript gets. Narrower is easier to read; full width fits long commands and tool output." }
+                </p>
+                <div class="pill-size-control">
+                    <input id="reading-width" type="range"
+                        min={MIN_READING_WIDTH.to_string()} max={FULL_READING_WIDTH.to_string()}
+                        step="20" value={reading_width.to_string()} oninput={on_reading_width}
+                        aria-describedby="reading-width-help"
+                        aria-valuetext={reading_width_label.clone()} />
+                    <div class="pill-size-labels">
+                        <span>{ "Narrow" }</span>
+                        <output for="reading-width">{ reading_width_label }</output>
+                        <span>{ "Full" }</span>
                     </div>
                 </div>
             </div>

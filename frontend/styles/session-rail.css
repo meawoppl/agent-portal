@@ -40,7 +40,8 @@
     border-top: 1px solid var(--border);
 }
 
-/* Vertical positions (left/right): the rail becomes a 240px-wide column.
+/* Vertical positions (left/right): the rail becomes a column whose width
+   is the Appearance setting `--side-rail-width` (200px by default).
    The actual direct child of `.dashboard-body` is `.session-rail-container`
    (which wraps the rail plus the floating dropdown and dialogs), so the
    column-sized box is applied to that wrapper. The inner `.session-rail` is
@@ -52,8 +53,8 @@
    some browser cascades has shadowed the override. */
 .dashboard-body.rail-left  > .session-rail-container,
 .dashboard-body.rail-right > .session-rail-container {
-    width: 200px;
-    min-width: 200px;
+    width: var(--side-rail-width, 200px);
+    min-width: var(--side-rail-width, 200px);
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
@@ -84,8 +85,9 @@
 
 .dashboard-body.rail-left .session-pill,
 .dashboard-body.rail-right .session-pill {
-    /* Same 200px width as horizontal mode — set by the base `.session-pill`
-       rule above. We only need to allow per-pill text wrapping here. */
+    /* Fill the column, leaving the 20px the default 200px column leaves
+       beside a 180px pill. */
+    width: calc(var(--side-rail-width, 200px) - 20px);
     white-space: normal;
 }
 
