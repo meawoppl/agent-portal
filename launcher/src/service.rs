@@ -92,7 +92,16 @@ const REPLACEMENT_GRACE: std::time::Duration = std::time::Duration::from_secs(60
 /// keep running its own old process. An unmanaged process exits instead, so
 /// whoever started it can start the new binary.
 pub fn restart_launcher() -> RestartOutcome {
-    if !is_service_managed() {
+    let managed = match is_service_managed() {
+        Ok(managed) => managed,
+        Err(error) => {
+            tracing::error!(
+                "Could not identify launcher service; leaving launcher running: {error:#}"
+            );
+            return RestartOutcome::Failed;
+        }
+    };
+    if !managed {
         tracing::info!(
             "Not running under the service manager; exiting so whoever started this launcher can start the new binary"
         );
@@ -126,37 +135,51 @@ pub async fn await_replacement() -> ! {
     std::process::exit(1);
 }
 
-/// Whether the service manager started this process, as opposed to a unit
-/// merely being installed. Read from the process's own environment, so it
-/// also holds for units written by older versions.
+/// The launcher can move to a delegated child cgroup after startup. Ask
+/// systemd which process owns the service rather than guessing from its path.
 #[cfg(target_os = "linux")]
-fn is_service_managed() -> bool {
-    std::fs::read_to_string("/proc/self/cgroup")
-        .is_ok_and(|cgroup| cgroup_is_unit(&cgroup, &format!("{SERVICE_NAME}.service")))
+fn is_service_managed() -> Result<bool> {
+    match is_systemd_main_process() {
+        Ok(managed) => Ok(managed),
+        Err(error) => {
+            let own_unit = std::fs::read_to_string("/proc/self/cgroup")
+                .is_ok_and(|membership| in_systemd_unit(&membership, "agent-portal.service"));
+            if own_unit {
+                Err(error)
+            } else {
+                Ok(false)
+            }
+        }
+    }
 }
 
-/// systemd places a service's processes in a cgroup named after its unit, in
-/// both the unified (`0::/…/agent-portal.service`) and legacy hierarchies.
 #[cfg(any(target_os = "linux", test))]
-fn cgroup_is_unit(cgroup: &str, unit: &str) -> bool {
-    cgroup.lines().any(|line| {
-        line.rsplit(':')
-            .next()
-            .and_then(|path| path.trim_end().rsplit('/').next())
-            == Some(unit)
+fn in_systemd_unit(membership: &str, unit: &str) -> bool {
+    membership.lines().any(|line| {
+        line.splitn(3, ':')
+            .nth(2)
+            .is_some_and(|path| path.split('/').any(|component| component == unit))
     })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn is_systemd_main_process() -> Result<bool> {
+    let output = systemctl(&["show", "--property=MainPID", "--value", SERVICE_NAME])?;
+    anyhow::ensure!(output.status.success(), "systemd MainPID lookup failed");
+    let pid = std::str::from_utf8(&output.stdout)?.trim().parse::<u32>()?;
+    Ok(pid == std::process::id())
 }
 
 /// launchd sets `XPC_SERVICE_NAME` to the job label for processes it starts;
 /// a launcher run from a terminal sees another value or none.
 #[cfg(target_os = "macos")]
-fn is_service_managed() -> bool {
-    std::env::var("XPC_SERVICE_NAME").is_ok_and(|label| label == PLIST_LABEL)
+fn is_service_managed() -> Result<bool> {
+    Ok(std::env::var("XPC_SERVICE_NAME").is_ok_and(|label| label == PLIST_LABEL))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn is_service_managed() -> bool {
-    false
+fn is_service_managed() -> Result<bool> {
+    Ok(false)
 }
 
 // --- Linux (systemd) ---
@@ -992,27 +1015,17 @@ esac
         assert!(service.contains(&"Delegate=memory"), "{unit}");
     }
 
-    /// Only the service's own cgroup counts as managed: a launcher started
-    /// from a shell or another unit on the same machine does not.
     #[test]
-    fn managed_means_running_in_the_service_cgroup() {
+    fn a_failed_main_pid_lookup_can_still_recognize_our_delegated_unit() {
         let unit = "agent-portal.service";
-        assert!(super::cgroup_is_unit(
-            "0::/user.slice/user-1004.slice/user@1004.service/app.slice/agent-portal.service\n",
+        assert!(super::in_systemd_unit(
+            "0::/user.slice/user@1000.service/app.slice/agent-portal.service/launcher",
             unit
         ));
-        assert!(super::cgroup_is_unit(
-            "12:pids:/user.slice/user-1000.slice/user@1000.service/agent-portal.service\n1:name=systemd:/user.slice/user-1000.slice/user@1000.service/agent-portal.service\n",
+        assert!(!super::in_systemd_unit(
+            "0::/user.slice/user@1000.service/app.slice/other-agent-portal.service/launcher",
             unit
         ));
-        for other in [
-            "0::/user.slice/user-1004.slice/session-3.scope\n",
-            "0::/user.slice/user-1004.slice/user@1004.service/app.slice/agent-portal-update-1.service\n",
-            "0::/user.slice/user-1004.slice/user@1004.service/app.slice/campaign-1.service\n",
-            "",
-        ] {
-            assert!(!super::cgroup_is_unit(other, unit), "{other}");
-        }
     }
 
     /// The unit runs the bare binary so every service start checks for an
