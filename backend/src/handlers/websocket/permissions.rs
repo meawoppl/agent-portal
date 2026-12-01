@@ -221,6 +221,33 @@ pub fn handle_permission_response(
     }
 }
 
+/// A scheduled resume uses a new unbound launch token. Its native process
+/// cannot answer a permission request from the process that was stopped.
+/// A reconnect uses the same bound token and keeps its live request.
+pub(super) fn remove_permissions_before_scheduled_launch(
+    conn: &mut diesel::PgConnection,
+    session: Uuid,
+    token: &str,
+) -> QueryResult<Option<String>> {
+    use crate::schema::{pending_permission_requests as pending, proxy_auth_tokens as tokens};
+
+    let newer_launch = diesel::dsl::exists(
+        tokens::table
+            .filter(tokens::token_hash.eq(crate::jwt::hash_token(token)))
+            .filter(tokens::name.eq(crate::handlers::proxy_tokens::LAUNCH_TOKEN_NAME))
+            .filter(tokens::session_id.is_null())
+            .filter(tokens::created_at.gt(pending::created_at)),
+    );
+    diesel::delete(
+        pending::table
+            .filter(pending::session_id.eq(session))
+            .filter(newer_launch),
+    )
+    .returning(pending::request_id)
+    .get_result(conn)
+    .optional()
+}
+
 /// Replay a pending permission request from the database to a newly connected web client.
 pub fn replay_pending_permission(db_pool: &DbPool, session_id: Uuid, tx: &WebClientSender) {
     let mut conn = match db_pool.get() {
@@ -262,6 +289,85 @@ pub fn replay_pending_permission(db_pool: &DbPool, session_id: Uuid, tx: &WebCli
 mod db_tests {
     use super::*;
     use crate::test_support::{insert_session, insert_user, shared_pool};
+
+    #[test]
+    fn fresh_scheduled_resume_removes_only_the_previous_process_approval() {
+        use crate::handlers::proxy_tokens::{
+            issue_proxy_token, link_token_to_session, TokenPersist, LAUNCH_TOKEN_NAME,
+        };
+        use crate::schema::pending_permission_requests as pending;
+
+        let Some(pool) = shared_pool() else { return };
+        let state = crate::test_support::test_app_state(pool);
+        let mut conn = state.conn().unwrap();
+        let user = insert_user(&mut conn, "scheduled-approval");
+        let session = insert_session(&mut conn, user.id, "scheduled reuse");
+        let token = |conn: &mut diesel::PgConnection| {
+            issue_proxy_token(
+                conn,
+                state.jwt_secret.as_bytes(),
+                user.id,
+                TokenPersist::Create {
+                    name: LAUNCH_TOKEN_NAME,
+                },
+                None,
+            )
+            .unwrap()
+            .token
+        };
+        let original = token(&mut conn);
+        link_token_to_session(&mut conn, &original, session.id);
+        let put_pending = |conn: &mut diesel::PgConnection, request_id: &str| {
+            diesel::insert_into(pending::table)
+                .values(crate::models::NewPendingPermissionRequest {
+                    session_id: session.id,
+                    request_id: request_id.into(),
+                    tool_name: "Bash".into(),
+                    input: serde_json::Value::Null,
+                    permission_suggestions: None,
+                })
+                .execute(conn)
+                .unwrap();
+        };
+        put_pending(&mut conn, "before-timeout");
+        diesel::update(pending::table.filter(pending::session_id.eq(session.id)))
+            .set(
+                pending::created_at
+                    .eq(chrono::Utc::now().naive_utc() - chrono::Duration::minutes(1)),
+            )
+            .execute(&mut conn)
+            .unwrap();
+
+        // Reconnecting the existing process must still replay its request.
+        assert_eq!(
+            remove_permissions_before_scheduled_launch(&mut conn, session.id, &original).unwrap(),
+            None
+        );
+        // The process was stopped without sending a cancel. A fresh launch
+        // resumes the same Portal session using a new launcher token.
+        let resumed = token(&mut conn);
+        assert_eq!(
+            remove_permissions_before_scheduled_launch(&mut conn, session.id, &resumed)
+                .unwrap()
+                .as_deref(),
+            Some("before-timeout")
+        );
+        link_token_to_session(&mut conn, &resumed, session.id);
+
+        put_pending(&mut conn, "new-live-request");
+        assert_eq!(
+            remove_permissions_before_scheduled_launch(&mut conn, session.id, &resumed).unwrap(),
+            None
+        );
+        assert_eq!(
+            pending::table
+                .filter(pending::session_id.eq(session.id))
+                .select(pending::request_id)
+                .first::<String>(&mut conn)
+                .unwrap(),
+            "new-live-request"
+        );
+    }
 
     #[test]
     fn cancellation_clears_only_matching_session_and_request_from_replay() {

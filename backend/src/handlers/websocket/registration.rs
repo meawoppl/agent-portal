@@ -282,6 +282,29 @@ pub fn register_or_update_session(
     // this binding is what ties a token's lifetime to its session. See #932.
     if result.success {
         if let (Some(session_id), Some(token)) = (result.session_id, params.auth_token) {
+            if params.scheduled_task_id.is_some() {
+                match super::permissions::remove_permissions_before_scheduled_launch(
+                    &mut conn, session_id, token,
+                ) {
+                    Ok(Some(request_id)) => {
+                        app_state.session_manager.broadcast_to_web_clients(
+                            &super::SessionId::new(params.session_key.to_string()),
+                            shared::ServerToClient::PermissionCancelled { request_id },
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        warn!(%session_id, %error, "Could not clear prior scheduled approval; retrying registration");
+                        return RegistrationResult {
+                            success: false,
+                            session_id: None,
+                            owner_id: None,
+                            error: Some(TRANSIENT_REGISTRATION_ERROR.to_string()),
+                            retryable: true,
+                        };
+                    }
+                }
+            }
             super::super::proxy_tokens::link_token_to_session(&mut conn, token, session_id);
         }
     }
