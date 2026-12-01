@@ -809,11 +809,25 @@ pub fn group_messages(
 /// A Claude run split by a card between a tool call and its result (a
 /// background-task notice, a rate-limit event) resumes with tool results
 /// only, so the continuation group has no assistant frame to name its model.
-/// Give it the last model label seen, so one turn doesn't switch headers
-/// between "Claude - Opus 5.5" and a bare "Claude".
+/// Give it the last model label seen in the same turn, so one turn doesn't
+/// switch headers between "Claude - Opus 5.5" and a bare "Claude". A user
+/// prompt or a turn terminator ends the turn, and the carried label with it.
 fn carry_assistant_labels(groups: &mut [MessageGroup], agent_type: shared::AgentType) {
     let mut last_model_label: Option<String> = None;
     for group in groups {
+        // A user-shaped `Single` is a prompt that never groups (an inter-agent
+        // message); tool-result envelopes join the Assistant group instead.
+        let is_user_prompt = match &*group {
+            MessageGroup::IdentityGroup { category, .. } => *category == GroupCategory::User,
+            MessageGroup::Single(message) => matches!(
+                message.facts(agent_type).kind,
+                AgentFrameKind::ClaudeUser | AgentFrameKind::OptimisticUser
+            ),
+        };
+        if is_user_prompt || group_is_turn_terminator(group, agent_type) {
+            last_model_label = None;
+            continue;
+        }
         let MessageGroup::IdentityGroup {
             category: GroupCategory::Assistant,
             label,

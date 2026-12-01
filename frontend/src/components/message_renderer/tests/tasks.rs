@@ -2,7 +2,10 @@
 //! completion card, the way a Codex item's lifecycle frames collapse.
 
 use super::super::grouping::MessageGroup;
-use super::fixtures::{assistant_with_tool_use, group_for_tests, read_tool_result_user_message};
+use super::fixtures::{
+    assistant_with_tool_use, group_for_tests, read_tool_result_user_message, result_message,
+    user_text_message,
+};
 
 const TEXT: &str = "Check whether the host is reachable";
 
@@ -158,4 +161,23 @@ fn run_split_by_a_task_card_keeps_its_model_header() {
         assistant_labels(&groups),
         vec!["Claude - Sonnet 4.5", "Claude - Sonnet 4.5"]
     );
+}
+
+/// The carried label ends with the turn: a model-less group after a result
+/// or a user prompt is not given the previous turn's model.
+#[test]
+fn model_label_does_not_cross_a_turn_boundary() {
+    for boundary in [result_message(), user_text_message("next task")] {
+        let groups = group_for_tests(&[
+            assistant_with_tool_use("tool-1", "Bash"),
+            boundary,
+            read_tool_result_user_message("tool-2"),
+        ]);
+        let labels = assistant_labels(&groups);
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some("Claude - Sonnet 4.5")
+        );
+        assert_eq!(labels.last().map(String::as_str), Some("Claude"));
+    }
 }
