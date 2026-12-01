@@ -44,7 +44,11 @@ fn command_status_meta(it: &CommandExecutionItem, completed: bool) -> Html {
     }
 }
 
-pub(super) fn render_command_execution(it: &CommandExecutionItem, completed: bool) -> Html {
+pub(super) fn render_command_execution(
+    it: &CommandExecutionItem,
+    completed: bool,
+    duration_ms: Option<i64>,
+) -> Html {
     let cmd = if it.command.is_empty() {
         "(unknown command)"
     } else {
@@ -83,7 +87,14 @@ pub(super) fn render_command_execution(it: &CommandExecutionItem, completed: boo
         </>
     };
 
-    let status = command_status_meta(it, completed);
+    let status = html! {
+        <span class="codex-command-meta">
+            if let Some(duration) = duration_ms {
+                <span class="codex-command-duration">{ super::item_metadata::duration_label(duration) }</span>
+            }
+            { command_status_meta(it, completed) }
+        </span>
+    };
     tool_card("$", "Bash".into(), Some(status), body, completed)
 }
 

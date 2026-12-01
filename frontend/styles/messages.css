@@ -1996,3 +1996,9 @@
     text-align: right;
     padding: 0.2rem 0.75rem;
 }
+
+.codex-command-meta {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.5rem;
+}

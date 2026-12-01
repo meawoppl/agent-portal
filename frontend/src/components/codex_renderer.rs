@@ -140,6 +140,7 @@ fn render_thread_item(
     completed: bool,
     session_id: Uuid,
     bare_agent_message: bool,
+    command_duration_ms: Option<i64>,
 ) -> Option<Html> {
     match item {
         ThreadItem::AgentMessage(it) if bare_agent_message => {
@@ -147,7 +148,9 @@ fn render_thread_item(
         }
         ThreadItem::AgentMessage(it) => render_agent_message(&it.text, completed, session_id),
         ThreadItem::Reasoning(it) => render_reasoning(&it.text, completed),
-        ThreadItem::CommandExecution(it) => Some(render_command_execution(it, completed)),
+        ThreadItem::CommandExecution(it) => {
+            Some(render_command_execution(it, completed, command_duration_ms))
+        }
         ThreadItem::FileChange(it) => Some(render_file_change(it, completed)),
         ThreadItem::McpToolCall(it) => Some(render_mcp_tool_call(it, completed)),
         ThreadItem::WebSearch(it) => Some(render_web_search(&it.query, completed)),
@@ -170,17 +173,20 @@ fn render_item(
     let item = item?;
     match item {
         CodexItem::Thread(item) => {
-            render_thread_item(item, completed, session_id, bare_agent_message)
+            render_thread_item(item, completed, session_id, bare_agent_message, None)
         }
         CodexItem::ThreadWithMetadata { item, metadata } => {
-            let show_duration = matches!(
-                item,
-                ThreadItem::Reasoning(_)
-                    | ThreadItem::CommandExecution(_)
-                    | ThreadItem::McpToolCall(_)
-            );
+            let show_duration =
+                matches!(item, ThreadItem::Reasoning(_) | ThreadItem::McpToolCall(_));
+            let command_duration_ms = completed.then(|| metadata.elapsed_ms()).flatten();
             item_metadata::with_item_metadata(
-                render_thread_item(item, completed, session_id, bare_agent_message),
+                render_thread_item(
+                    item,
+                    completed,
+                    session_id,
+                    bare_agent_message,
+                    command_duration_ms,
+                ),
                 metadata,
                 completed,
                 show_duration,
