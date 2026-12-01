@@ -8,6 +8,7 @@
 //! `helpers.rs`; task-event derivation lives alongside its consumer in
 //! `tasks_panel.rs`.
 
+use crate::components::message_renderer::CredentialPromptHost;
 use crate::components::message_renderer::{
     reuse_unchanged_groups, MessageGroup, MessageRenderer, RenderedMessage,
 };
@@ -535,6 +536,7 @@ pub struct SessionView {
     /// consumed by `handle_upload_prompt`.
     early_upload_results: std::collections::HashMap<String, shared::FileUploadResultFields>,
     messages_ref: NodeRef,
+    credential_prompt_host: NodeRef,
     should_autoscroll: bool,
     #[allow(dead_code)]
     scroll_listener: Option<Closure<dyn Fn()>>,
@@ -735,6 +737,7 @@ impl Component for SessionView {
             pending_secret_drop: None,
             early_upload_results: HashMap::new(),
             messages_ref: NodeRef::default(),
+            credential_prompt_host: NodeRef::default(),
             should_autoscroll: true,
             scroll_listener: None,
             permission_dispatcher: None,
@@ -1668,6 +1671,7 @@ impl Component for SessionView {
                 >
                     <div class="session-view-chat">
                         <div class="session-view-scroll-area">
+                            <ContextProvider<CredentialPromptHost> context={CredentialPromptHost(self.credential_prompt_host.clone())}>
                             <div class="session-view-messages" ref={self.messages_ref.clone()}>
                                 if let Some(source_id) = ctx.props().session.forked_from_session_id {
                                     <div class="fork-lineage-card">
@@ -1725,6 +1729,7 @@ impl Component for SessionView {
                                     on_rendered={self.child_callbacks.live_status_rendered.clone()}
                                 />
                             </div>
+                            </ContextProvider<CredentialPromptHost>>
                             if !is_tailing {
                                 <button
                                     class="jump-to-live-pill"
@@ -1737,6 +1742,7 @@ impl Component for SessionView {
                             { self.render_tasks_panel() }
                         </div>
 
+                        <div class="session-credential-prompts" ref={self.credential_prompt_host.clone()} />
                         { self.render_permission_handler(ctx) }
                         { render_session_failure(ctx.props(), Self::session_key(ctx)) }
                         if self.claude_signin_notice.is_some() {

@@ -15,6 +15,13 @@
     flex-direction: column;
 }
 
+.session-credential-prompts {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 50dvh;
+    overflow-y: auto;
+}
+
 @keyframes permission-slide-in {
     from {
         opacity: 0;

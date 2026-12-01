@@ -18,9 +18,14 @@ pub struct Props {
     pub grouped: bool,
 }
 
+/// The live session's prompt slot, outside its scrollable transcript.
+#[derive(Clone, PartialEq)]
+pub(crate) struct CredentialPromptHost(pub NodeRef);
+
 #[function_component(SecretAccessRequestCard)]
 pub fn secret_access_request_card(props: &Props) -> Html {
     let portal = use_portal();
+    let prompt_host = use_context::<CredentialPromptHost>();
     let location = use_location();
     let archived = location
         .as_ref()
@@ -34,7 +39,7 @@ pub fn secret_access_request_card(props: &Props) -> Html {
         portal.origin(),
         portal.account_id()
     );
-    html! { <RequestCard {key} request_id={props.request_id} session_id={props.session_id} grouped={props.grouped} {eligible}/> }
+    html! { <RequestCard {key} request_id={props.request_id} session_id={props.session_id} grouped={props.grouped} {eligible} {prompt_host}/> }
 }
 
 #[derive(Properties, PartialEq)]
@@ -43,6 +48,7 @@ struct CardProps {
     session_id: Uuid,
     eligible: bool,
     grouped: bool,
+    prompt_host: Option<CredentialPromptHost>,
 }
 struct RequestCard {
     info: Option<SecretAccessGroupInfo>,
@@ -430,7 +436,7 @@ impl Component for RequestCard {
             ) => "is-closed",
             _ => "is-pending",
         };
-        html! { <section class={classes!("permission-prompt", "secret-access-request", state_class)} aria-live="polite" aria-busy={self.action.is_some().to_string()}>
+        let card = html! { <section class={classes!("permission-prompt", "secret-access-request", state_class)} aria-live="polite" aria-busy={self.action.is_some().to_string()}>
             <header class="secret-access-summary"><strong>{"Agent secret access"}</strong>
                 if let Some(info) = &self.info {<span class="secret-access-status">{state_text(info.state)}</span>}
             </header>
@@ -450,7 +456,25 @@ impl Component for RequestCard {
                     </div>
                 }
             }
-        </section> }
+        </section> };
+        // Move only verified pending requests. The same component owns polling
+        // and decisions in either location, and its resolved card stays in history.
+        if eligible
+            && self
+                .info
+                .as_ref()
+                .is_some_and(|i| i.state == SecretAccessState::Pending)
+        {
+            if let Some(host) = ctx
+                .props()
+                .prompt_host
+                .as_ref()
+                .and_then(|host| host.0.cast())
+            {
+                return yew::create_portal(card, host);
+            }
+        }
+        card
     }
 }
 fn verified_group(
