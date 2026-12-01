@@ -94,3 +94,14 @@ body {
         padding-inline: 1rem;
     }
 }
+
+/* Tool activity shares one quiet surface across the harness renderers. */
+:is(.tool-use, .tool-use-section, .command-result, .muse-tool-result) {
+    background: var(--portal-surface);
+    border: 1px solid var(--portal-outline);
+    border-radius: 7px;
+}
+
+:is(.tool-use-header .tool-name, .muse-tool-name) {
+    color: var(--text-primary);
+}
