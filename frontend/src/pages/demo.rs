@@ -96,6 +96,7 @@ pub fn demo_page() -> Html {
     let portal = use_portal();
     let scenarios = use_memo((), |_| demo_scenarios());
     let focused_index = use_state(|| 0usize);
+    let playing = use_state(|| false);
     let playback = use_reducer({
         let lengths: Vec<usize> = scenarios.iter().map(|s| s.messages.len()).collect();
         move || Playback::start(lengths)
@@ -105,21 +106,10 @@ pub fn demo_page() -> Html {
 
     {
         let playback = playback.clone();
-        use_effect_with((), move |_| {
-            let interval = Interval::new(PLAYBACK_MS, move || playback.dispatch(PlaybackTick));
+        use_effect_with(*playing, move |playing| {
+            let interval = playing
+                .then(|| Interval::new(PLAYBACK_MS, move || playback.dispatch(PlaybackTick)));
             move || drop(interval)
-        });
-    }
-
-    {
-        let messages_ref = messages_ref.clone();
-        let focused = *focused_index;
-        let revealed = playback.shown(focused);
-        use_effect_with((focused, revealed), move |_| {
-            if let Some(el) = messages_ref.cast::<HtmlElement>() {
-                el.set_scroll_top(el.scroll_height());
-            }
-            || ()
         });
     }
 
@@ -141,9 +131,22 @@ pub fn demo_page() -> Html {
 
     let focused_index_value = (*focused_index).min(scenarios.len().saturating_sub(1));
     let scenario = &scenarios[focused_index_value];
-    let shown = playback
-        .shown(focused_index_value)
-        .min(scenario.messages.len());
+    let shown = if *playing {
+        playback.shown(focused_index_value)
+    } else {
+        scenario.messages.len()
+    };
+    {
+        let messages_ref = messages_ref.clone();
+        use_effect_with(
+            (focused_index_value, shown, *playing),
+            move |(_, _, playing)| {
+                if let Some(el) = messages_ref.cast::<HtmlElement>() {
+                    el.set_scroll_top(if *playing { el.scroll_height() } else { 0 });
+                }
+            },
+        );
+    }
     let rendered_messages = scenario
         .messages
         .iter()
@@ -165,9 +168,28 @@ pub fn demo_page() -> Html {
     html! {
         <main class="focus-flow-container demo-portal-page">
             <header class="focus-flow-header demo-portal-header">
-                <h1>{ "Agent Portal UI Demo" }</h1>
+                <h1>{ "Message catalog" }</h1>
                 <div class="header-actions">
-                    <span class="demo-playback-chip">{ "fixture playback" }</span>
+                    <label for="catalog-session">{ "Session" }</label>
+                    <select id="catalog-session" onchange={{
+                        let on_select = on_select.clone();
+                        Callback::from(move |event: Event| {
+                            let select: web_sys::HtmlSelectElement = event.target_unchecked_into();
+                            if let Ok(index) = select.value().parse::<usize>() {
+                                on_select.emit(index);
+                            }
+                        })
+                    }}>
+                        { for scenarios.iter().enumerate().map(|(index, item)| html! {
+                            <option value={index.to_string()} selected={index == focused_index_value}>
+                                { &item.session.session_name }
+                            </option>
+                        }) }
+                    </select>
+                    <button class="header-button" type="button" onclick={{
+                        let playing = playing.clone();
+                        Callback::from(move |_| playing.set(!*playing))
+                    }}>{ if *playing { "Show all" } else { "Play events" } }</button>
                     <span class="demo-playback-chip">{ format!("{}/{} events", shown, scenario.messages.len()) }</span>
                     <a class="header-button" href="/dashboard">{ "Live Portal" }</a>
                 </div>
@@ -277,6 +299,32 @@ fn demo_scenarios() -> Vec<DemoScenario> {
         },
         DemoScenario {
             session: demo_session(DemoSessionSpec {
+                id: demo_uuid(5),
+                user_id,
+                name: "Muse Message Catalog",
+                key: "muse-demo-01",
+                cwd: "/workspace/agent-portal",
+                branch: "demo/muse-catalog",
+                agent_type: AgentType::Muse,
+                last_model: None,
+            }),
+            messages: muse_catalog_messages(user_id),
+        },
+        DemoScenario {
+            session: demo_session(DemoSessionSpec {
+                id: demo_uuid(6),
+                user_id,
+                name: "Antigravity Message Catalog",
+                key: "antigravity-demo-01",
+                cwd: "/workspace/agent-portal",
+                branch: "demo/antigravity-catalog",
+                agent_type: AgentType::Antigravity,
+                last_model: Some("gemini-flash-latest"),
+            }),
+            messages: antigravity_catalog_messages(user_id),
+        },
+        DemoScenario {
+            session: demo_session(DemoSessionSpec {
                 id: demo_uuid(3),
                 user_id,
                 name: "Claude Radio Peer",
@@ -302,6 +350,169 @@ fn demo_scenarios() -> Vec<DemoScenario> {
             messages: radio_messages(user_id, AgentType::Codex, demo_uuid(3), AgentType::Claude),
         },
     ]
+}
+
+fn muse_catalog_messages(user_id: Uuid) -> Vec<DemoMessage> {
+    let started_at = "2026-07-20T04:02:00.000000Z";
+    let mut messages = vec![user(
+        started_at,
+        user_id,
+        "Run the release checks and summarize the result.",
+    )];
+    let mut record = |payload_type: &str, payload: serde_json::Value| {
+        messages.push(codex_event(
+            started_at,
+            fixture_json!({
+                "type": "muse_record",
+                "payload_type": payload_type,
+                "payload": payload,
+            }),
+        ));
+    };
+    for (state, extra) in [
+        ("proposed", fixture_json!({"task_kind":"tool.bash"})),
+        ("started", fixture_json!({})),
+        (
+            "side_effect_intent",
+            fixture_json!({"operation":"tool:bash","policy_decision":"allow:policy"}),
+        ),
+    ] {
+        let mut event = fixture_json!({"kind":state,"task_id":"catalog-bash"});
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        record(
+            &format!("task.lifecycle.{state}"),
+            fixture_json!({"event":event}),
+        );
+    }
+    record(
+        "tool.result",
+        fixture_json!({
+            "kind":"tool_result",
+            "command_id":"catalog-command",
+            "run_stream":{"kind":"run","id":"catalog-run"},
+            "call_id":"catalog-bash-call",
+            "correlation_facts":{"outcome":"success","tool_name":"bash"},
+            "text":fixture_json!({
+                "command":"cargo test --workspace --color always",
+                "description":"Run release checks",
+                "terminal_status":"completed",
+                "exit_code":0,
+                "output":"\u{1b}[32mok\u{1b}[0m · 12 checked",
+                "truncated":false
+            }).to_string()
+        }),
+    );
+    record(
+        "task.lifecycle.completed",
+        fixture_json!({"event":{"kind":"completed","task_id":"catalog-bash"}}),
+    );
+    record(
+        "run.terminal.completed",
+        fixture_json!({"text":"**Release checks passed.** The pass rate is $12/12 = 100\\%$."}),
+    );
+    messages
+}
+
+fn antigravity_catalog_messages(user_id: Uuid) -> Vec<DemoMessage> {
+    let started_at = "2026-07-20T04:03:00.000000Z";
+    let step = |index: u32, kind: &str, text: &str, update: serde_json::Value| {
+        codex_event(
+            started_at,
+            fixture_json!({
+                "type":"antigravity_event", "event":"step_update", "trajectory_id":"catalog",
+                "step_index":index, "step_kind":kind, "text":text, "update":update,
+                "state":"STATE_DONE","source":"SOURCE_MODEL","target":"TARGET_USER","is_main":true,"is_final":true
+            }),
+        )
+    };
+    let mut messages = vec![
+        user(
+            started_at,
+            user_id,
+            "Review the manifest, run the checks, and summarize the result.",
+        ),
+        step(
+            1,
+            "ViewFile",
+            "",
+            fixture_json!({"viewFile":{"filePath":"Cargo.toml"}}),
+        ),
+        step(
+            2,
+            "SearchDirectory",
+            "",
+            fixture_json!({"searchDirectory":{"query":"workspace"}}),
+        ),
+        step(
+            3,
+            "EditFile",
+            "",
+            fixture_json!({"editFile":{"filePath":"docs/release.md"}}),
+        ),
+        step(
+            6,
+            "FindFile",
+            "",
+            fixture_json!({"findFile":{"query":"*.toml"}}),
+        ),
+        step(
+            7,
+            "ListDirectory",
+            "",
+            fixture_json!({"listDirectory":{"directoryPath":"docs"}}),
+        ),
+        step(
+            8,
+            "CreateFile",
+            "",
+            fixture_json!({"createFile":{"filePath":"docs/checks.md"}}),
+        ),
+        step(
+            9,
+            "ReadUrlContent",
+            "",
+            fixture_json!({"readUrlContent":{"url":"https://example.test/releases","title":"Release guide"}}),
+        ),
+        step(
+            4,
+            "RunCommand",
+            "",
+            fixture_json!({"runCommand":{
+                "commandLine":"cargo test --workspace --color always",
+                "exitCode":0,
+                "combinedOutput":"\u{1b}[36mRunning\u{1b}[0m release checks\n\u{1b}[32mok\u{1b}[0m · 12 checked"
+            }}),
+        ),
+        step(
+            5,
+            "Message",
+            "**Release checks passed.** The pass rate is $12/12 = 100\\%$.",
+            fixture_json!({}),
+        ),
+        codex_event(
+            started_at,
+            fixture_json!({"type":"antigravity_turn_completed","model":"gemini-flash-latest","is_error":false}),
+        ),
+        user(started_at, user_id, "Rerun the summary on the provider."),
+        codex_event(
+            started_at,
+            fixture_json!({
+                "type":"antigravity_event","event":"trajectory_state_update","trajectory_id":"catalog",
+                "state":"STATE_FULLY_IDLE","is_main":true,"error_code":"429","error":"Provider rate limit reached."
+            }),
+        ),
+        codex_event(
+            started_at,
+            fixture_json!({"type":"antigravity_turn_completed","model":"gemini-flash-latest","is_error":true,"stop_reason":"resource exhausted"}),
+        ),
+    ];
+    for (index, message) in messages.iter_mut().enumerate() {
+        message.meta.created_at = Some(format!("2026-07-20T04:03:{index:02}.000000Z"));
+    }
+    messages
 }
 
 fn demo_session(spec: DemoSessionSpec) -> SessionInfo {
