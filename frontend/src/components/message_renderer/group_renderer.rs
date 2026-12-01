@@ -34,6 +34,9 @@ pub struct MessageGroupRendererProps {
     /// so this is what turns the plain `Codex` name tag into `Codex - Sol 5.6`.
     #[prop_or_default]
     pub model: Option<String>,
+    /// Only the current live group can animate thinking estimates.
+    #[prop_or_default]
+    pub animate_thinking: bool,
     /// Ephemeral records for this Muse turn. Replayed after persisted records
     /// so the one card advances live without writing token deltas to history.
     /// Shared with `MuseLiveTurn` (and `Value` is `Eq`), so a render that
@@ -205,7 +208,7 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                                     <span class="message-type-badge thinking">{ "thinking" }</span>
                                     if peak > 0 {
                                         <span class="message-count" title={format!("~{peak} thinking tokens")}>
-                                            <crate::components::CountUp target={peak} start={peak} animate={message.is_live()} suffix={" tokens"} compact={true} />
+                                            <crate::components::CountUp target={peak} start={peak} animate={props.animate_thinking && i + 1 == messages.len() && message.is_live()} suffix={" tokens"} compact={true} />
                                         </span>
                                     }
                                 </div>

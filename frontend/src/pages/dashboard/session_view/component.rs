@@ -1700,7 +1700,8 @@ impl Component for SessionView {
                                             .and_then(|index| self.turn_metrics.get(index))
                                             .cloned();
                                         let muse_live_events = (live_muse_group == Some(i)).then(|| self.muse_live_turn.events.clone());
-                                        html! { <MessageGroupRenderer {key} group={group} session_id={ctx.props().session.id} agent_type={ctx.props().session.agent_type} model={ctx.props().session.last_model.clone()} current_user_id={ctx.props().current_user_id.clone()} turn_metrics={metrics} {muse_live_events} continuation_statuses={self.continuation_statuses.clone()} on_schedule_continuation={on_schedule_continuation.clone()} on_claude_login={on_claude_login.clone()} /> }
+                                        let animate_thinking = i + 1 == groups.len();
+                                        html! { <MessageGroupRenderer {key} group={group} session_id={ctx.props().session.id} agent_type={ctx.props().session.agent_type} model={ctx.props().session.last_model.clone()} current_user_id={ctx.props().current_user_id.clone()} turn_metrics={metrics} {muse_live_events} {animate_thinking} continuation_statuses={self.continuation_statuses.clone()} on_schedule_continuation={on_schedule_continuation.clone()} on_claude_login={on_claude_login.clone()} /> }
                                     }).collect::<Html>()
                                 }
                                 { for self.pending_sends.iter().enumerate().map(|(i, message)| {
