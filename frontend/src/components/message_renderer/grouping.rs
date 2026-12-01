@@ -673,11 +673,13 @@ fn is_transcript_noise(frame: &AgentFrame) -> bool {
         // `vcs_state_changed` is the CLI telling hosts the repo's branch or
         // dirty state moved; the session header already shows the branch.
         // `init` restates the model, CLI version and tool counts at every
-        // agent start; the header carries the model.
+        // agent start; the header carries the model. `task_progress` ticks
+        // render nothing, so they must not split the run they land in.
         AgentFrame::Claude(ClaudeMessage::System(msg)) => {
             msg.subtype.as_str() == "commands_changed"
                 || msg.is_vcs_state_changed()
                 || msg.is_init()
+                || msg.is_task_progress()
         }
         AgentFrame::Claude(ClaudeMessage::Portal(portal)) => {
             super::group_renderer::is_reconnect_notice(portal)
@@ -800,7 +802,53 @@ pub fn group_messages(
     }
 
     flush(&mut groups, &mut current, agent_type);
+    carry_assistant_labels(&mut groups, agent_type);
     groups
+}
+
+/// A Claude run split by a card between a tool call and its result (a
+/// background-task notice, a rate-limit event) resumes with tool results
+/// only, so the continuation group has no assistant frame to name its model.
+/// Give it the last model label seen in the same turn, so one turn doesn't
+/// switch headers between "Claude - Opus 5.5" and a bare "Claude". A user
+/// prompt or a turn terminator ends the turn, and the carried label with it.
+fn carry_assistant_labels(groups: &mut [MessageGroup], agent_type: shared::AgentType) {
+    let mut last_model_label: Option<String> = None;
+    for group in groups {
+        // A user-shaped `Single` is a prompt that never groups (an inter-agent
+        // message); tool-result envelopes join the Assistant group instead.
+        let is_user_prompt = match &*group {
+            MessageGroup::IdentityGroup { category, .. } => *category == GroupCategory::User,
+            MessageGroup::Single(message) => matches!(
+                message.facts(agent_type).kind,
+                AgentFrameKind::ClaudeUser | AgentFrameKind::OptimisticUser
+            ),
+        };
+        if is_user_prompt || group_is_turn_terminator(group, agent_type) {
+            last_model_label = None;
+            continue;
+        }
+        let MessageGroup::IdentityGroup {
+            category: GroupCategory::Assistant,
+            label,
+            messages,
+            ..
+        } = group
+        else {
+            continue;
+        };
+        match messages
+            .iter()
+            .find_map(|message| message.facts(agent_type).assistant_label.clone())
+        {
+            Some(own) => last_model_label = Some(own),
+            None => {
+                if let Some(previous) = &last_model_label {
+                    label.clone_from(previous);
+                }
+            }
+        }
+    }
 }
 
 /// For Codex groups, suppress earlier events that share an `item_id` with a

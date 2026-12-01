@@ -22,10 +22,6 @@ pub fn render_system_message(msg: &shared::SystemMessage, timestamp: Option<&str
         return render_task_started(msg, timestamp);
     }
 
-    if subtype == "task_progress" {
-        return html! {};
-    }
-
     if subtype == "task_notification" {
         return render_task_notification(msg, timestamp);
     }
