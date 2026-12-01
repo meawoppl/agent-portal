@@ -2,7 +2,7 @@
 //! completion card, the way a Codex item's lifecycle frames collapse.
 
 use super::super::grouping::MessageGroup;
-use super::fixtures::group_for_tests;
+use super::fixtures::{assistant_with_tool_use, group_for_tests, read_tool_result_user_message};
 
 const TEXT: &str = "Check whether the host is reachable";
 
@@ -107,4 +107,55 @@ fn differing_summary_keeps_both_cards() {
     let report = task_notification("t-1", "r-1", "completed", "Found three hosts.");
     let groups = group_for_tests(&[started.clone(), report.clone()]);
     assert_eq!(single_contents(&groups), vec![started, report]);
+}
+
+fn task_progress(task_id: &str) -> String {
+    serde_json::json!({
+        "type": "system",
+        "subtype": "task_progress",
+        "session_id": "s-1",
+        "task_id": task_id,
+        "description": TEXT,
+        "usage": {"total_tokens": 10, "tool_uses": 1, "duration_ms": 100}
+    })
+    .to_string()
+}
+
+fn assistant_labels(groups: &[MessageGroup]) -> Vec<String> {
+    groups
+        .iter()
+        .filter_map(|group| match group {
+            MessageGroup::IdentityGroup { label, .. } => Some(label.clone()),
+            MessageGroup::Single(_) => None,
+        })
+        .collect()
+}
+
+/// A progress tick renders nothing, so it must not split the assistant run
+/// between a tool call and its result.
+#[test]
+fn progress_tick_does_not_split_the_assistant_run() {
+    let groups = group_for_tests(&[
+        assistant_with_tool_use("tool-1", "Bash"),
+        task_progress("t-1"),
+        read_tool_result_user_message("tool-1"),
+    ]);
+    assert_eq!(assistant_labels(&groups), vec!["Claude - Sonnet 4.5"]);
+    assert_eq!(groups.len(), 1);
+}
+
+/// A task card that lands between a tool call and its result splits the run;
+/// the continuation has only the tool result, yet keeps the model header.
+#[test]
+fn run_split_by_a_task_card_keeps_its_model_header() {
+    let groups = group_for_tests(&[
+        assistant_with_tool_use("tool-1", "Bash"),
+        completed("t-1", "r-1"),
+        read_tool_result_user_message("tool-1"),
+    ]);
+    assert_eq!(groups.len(), 3);
+    assert_eq!(
+        assistant_labels(&groups),
+        vec!["Claude - Sonnet 4.5", "Claude - Sonnet 4.5"]
+    );
 }
