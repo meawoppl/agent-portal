@@ -71,7 +71,7 @@ pub fn render_system_message(msg: &shared::SystemMessage, timestamp: Option<&str
     }
 
     // `thinking_tokens` markers are collapsed into a single counted chip by the
-    // grouping layer (`GroupCategory::Thinking`), so they never reach here via a
+    // assistant group renderer, so they never reach here via a
     // group. Suppress any that slip through as a standalone `Single` rather than
     // rendering the bare-subtype fallback badge ("THINKING_TOKENS" × N noise).
     if subtype == "thinking_tokens" {
