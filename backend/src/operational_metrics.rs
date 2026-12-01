@@ -62,6 +62,31 @@ pub(crate) fn archive_ran() {
     ARCHIVE_LAST_RUN.store(chrono::Utc::now().timestamp().unsigned_abs(), Relaxed);
 }
 
+pub(crate) fn transport_reason(error: &(dyn std::error::Error + 'static)) -> &'static str {
+    let mut source = Some(error);
+    while let Some(error) = source {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+            ) {
+                return "client_reset";
+            }
+        }
+        // Tungstenite reports an EOF without the RFC 6455 close handshake
+        // as a protocol error, including when there's no underlying I/O error.
+        if error.to_string()
+            == "WebSocket protocol error: Connection reset without closing handshake"
+        {
+            return "client_reset";
+        }
+        source = error.source();
+    }
+    "transport_error"
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum SocketKind {
     Client,
@@ -92,7 +117,7 @@ pub(crate) struct SocketLifetime {
 impl SocketLifetime {
     pub(crate) fn receive_error(&mut self, error: &ws_bridge::RecvError) {
         match error {
-            ws_bridge::RecvError::Transport(_) => self.reason = "transport_error",
+            ws_bridge::RecvError::Transport(error) => self.reason = transport_reason(error),
             ws_bridge::RecvError::Closed => self.reason = "peer_closed",
             _ => {}
         }
@@ -123,7 +148,7 @@ impl Drop for SocketLifetime {
         let reason = if SHUTTING_DOWN.load(Relaxed)
             && matches!(
                 close_reason,
-                "peer_closed" | "transport_error" | "server_closed"
+                "peer_closed" | "client_reset" | "transport_error" | "server_closed"
             ) {
             "server_shutdown"
         } else {

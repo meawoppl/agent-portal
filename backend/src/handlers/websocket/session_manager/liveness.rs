@@ -206,6 +206,7 @@ mod tests {
 
         // Silent proxy connection: backdate its last_seen.
         let (tx_stale, mut rx_stale) = crate::handlers::websocket::conn_channel(64);
+        let stale_reason = tx_stale.close_reason();
         let stale_cancel = CancellationToken::new();
         mgr.register_session("stale".into(), tx_stale, stale_cancel.clone());
         mgr.sessions
@@ -237,6 +238,7 @@ mod tests {
         assert!(mgr.sessions.contains_key("fresh"));
         assert!(!mgr.sessions.contains_key("stale"));
         assert!(stale_cancel.is_cancelled());
+        assert_eq!(stale_reason.get(), Some(&"liveness_evicted"));
         assert!(!mgr.launchers.contains_key(&launcher_id));
         assert!(launcher_cancel.is_cancelled());
 

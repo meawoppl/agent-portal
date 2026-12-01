@@ -40,6 +40,9 @@ pub struct AuditEvent {
 /// Only approved metadata fields can cross the writer/API boundary.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AuditDetails {
+    /// Direct network peer, which can be a reverse proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grantee_user_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

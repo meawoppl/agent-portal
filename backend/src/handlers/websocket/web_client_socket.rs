@@ -77,9 +77,12 @@ async fn receive_browser_frame(
     lifetime: &mut crate::operational_metrics::SocketLifetime,
 ) -> Option<Result<ClientToServer, ws_bridge::DecodeError>> {
     while let Some(frame) = reader.next().await {
-        let Ok(frame) = frame else {
-            lifetime.reason = "transport_error";
-            return None;
+        let frame = match frame {
+            Ok(frame) => frame,
+            Err(error) => {
+                lifetime.reason = crate::operational_metrics::transport_reason(&error);
+                return None;
+            }
         };
         match frame {
             Message::Text(text) => {
@@ -252,7 +255,6 @@ pub async fn handle_web_client_socket(
 ) {
     use crate::operational_metrics::{SocketKind, SocketLifetime};
     let mut lifetime = SocketLifetime::new(SocketKind::Client);
-    tracing::Span::current().record("user_id", tracing::field::display(user_id));
     let session_manager = app_state.session_manager.clone();
     let db_pool = app_state.db_pool.clone();
     let initial_replay_limit = app_state.message_retention_count;
@@ -311,7 +313,7 @@ pub async fn handle_web_client_socket(
                 }
             }
             _ = recheck.tick(), if linked.is_some() => {
-                if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), true, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { break; }
+                if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), true, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { lifetime.reason = "auth"; break; }
             }
             replayed = async {
                 match pending_replay.as_mut() {
@@ -321,7 +323,7 @@ pub async fn handle_web_client_socket(
             }, if pending_replay.is_some() => {
                 match replayed {
                     Some(Ok(msg)) => {
-                        if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), false, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { break; }
+                        if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), false, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { lifetime.reason = "auth"; break; }
                         let Some(msg) = with_socket_redaction(&app_state, verified_session_id, |checked| {
                             redact_history(scoped_rules(checked, user_id), msg)
                         }).await else { break; };
@@ -340,7 +342,7 @@ pub async fn handle_web_client_socket(
                 if matches!(frame, ServerToClient::SessionListChanged) && !session_list_updates {
                     continue;
                 }
-                if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), false, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { break; }
+                if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), false, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { lifetime.reason = "auth"; break; }
                 let Some(msg) = with_socket_redaction(&app_state, frame_session(verified_session_id, frame), |checked| {
                     sanitize_delivery(scoped_rules(checked, user_id), msg)
                 }).await else { break; };
@@ -353,7 +355,7 @@ pub async fn handle_web_client_socket(
                         let Some(client_msg) = with_socket_redaction(&app_state, None, |checked| {
                             crate::secrets::redaction::sanitize_for_user(&checked.catalog.scoped_for(user_id), client_msg)
                         }).await else { break; };
-                        if linked.as_ref().is_some_and(|auth| auth.authorize(&app_state, crate::handlers::federation::message_scope(&client_msg)).is_err()) { break; }
+                        if linked.as_ref().is_some_and(|auth| auth.authorize(&app_state, crate::handlers::federation::message_scope(&client_msg)).is_err()) { lifetime.reason = "auth"; break; }
                         // Negotiate inline: a rejection must reach the socket before
                         // closing, and no later pipelined mutation may dispatch.
                         let version = match &client_msg {

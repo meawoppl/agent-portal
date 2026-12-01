@@ -221,6 +221,11 @@ pub fn write(
     context: Context,
 ) -> Result<(), AppError> {
     let event_id = Uuid::new_v4();
+    let ip = crate::log_context::peer_ip();
+    let details = ip.map_or_else(
+        || serde_json::json!({}),
+        |address| serde_json::json!({ "ip": address.to_string() }),
+    );
     diesel::insert_into(events::table)
         .values((
             events::id.eq(event_id),
@@ -240,6 +245,7 @@ pub fn write(
             events::launcher_id.eq(context.launcher),
             events::operation_id.eq(context.operation),
             events::outcome.eq(outcome),
+            events::details.eq(details),
         ))
         .execute(conn)?;
     // A caller may still roll back its transaction. Correlate the event ID
@@ -248,7 +254,7 @@ pub fn write(
         actor_user_id = actor.map(tracing::field::display),
         target_id = target.map(tracing::field::display), target_kind,
         session_id = context.session.map(tracing::field::display), result = outcome,
-        durable_commit_pending = true, "AUDIT");
+        ip = ip.map(tracing::field::display), durable_commit_pending = true, "AUDIT");
     Ok(())
 }
 /// Observation after an external result cannot roll that result back. Failure
