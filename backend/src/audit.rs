@@ -24,7 +24,7 @@ pub enum Action {
     DeviceApproved,
     DeviceDenied,
     ComputerRegistered,
-    ComputerCredentialRevoked,
+    CredentialRevoked,
     AdminUserChanged,
     AdminSessionClosed,
     ComputerUpdateRequested,
@@ -44,9 +44,9 @@ impl Action {
             Verification => (AuditCategory::Identity, "portal_access.checked", "user"),
             DeviceApproved => (AuditCategory::Identity, "device.approved", "user"),
             DeviceDenied => (AuditCategory::Identity, "device.denied", "user"),
-            ComputerCredentialRevoked => (
+            CredentialRevoked => (
                 AuditCategory::Computers,
-                "computer.credential.revoked",
+                "credential.revoked_by_user",
                 "credential",
             ),
             AdminUserChanged => (AuditCategory::Identity, "admin.user.changed", "user"),
