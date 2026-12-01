@@ -73,7 +73,7 @@ impl CodexItemMetadata {
     }
 }
 
-fn duration_label(duration: i64) -> String {
+pub(super) fn duration_label(duration: i64) -> String {
     if duration < 1000 {
         format!("took {duration}ms")
     } else {
