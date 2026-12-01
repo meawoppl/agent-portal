@@ -1120,6 +1120,60 @@ impl MuseLiveTurn {
     }
 }
 
+/// The Claude reply that is still streaming, folded from ephemeral
+/// `stream_event` frames. The durable `assistant` frames stay the transcript:
+/// each one finalizes the live block it carries, and the turn's `result`
+/// clears the rest.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClaudeLiveTurn {
+    assembler: claude_codes::io::StreamAssembler,
+    /// Secret redaction replaced delta text (it can't match secrets split
+    /// across chunks), so live blocks hold no text; show a placeholder.
+    pub(crate) masked: bool,
+}
+
+impl ClaudeLiveTurn {
+    /// Apply an ephemeral payload. Returns true when the live view changed.
+    pub(crate) fn push(&mut self, payload: serde_json::Value) -> bool {
+        let Ok(mut output) = serde_json::from_value::<shared::ClaudeOutput>(payload) else {
+            return false;
+        };
+        if let shared::ClaudeOutput::StreamEvent(frame) = &mut output {
+            if let claude_codes::io::StreamEvent::ContentBlockDelta(delta) = &mut frame.event {
+                use claude_codes::io::ContentDelta;
+                let text = match &mut delta.delta {
+                    ContentDelta::Text(d) => Some(&mut d.text),
+                    ContentDelta::Thinking(d) => Some(&mut d.thinking),
+                    ContentDelta::InputJson(d) => Some(&mut d.partial_json),
+                    _ => None,
+                };
+                if let Some(text) = text.filter(|t| t.as_str() == shared::SECRET_MASK) {
+                    text.clear();
+                    self.masked = true;
+                }
+            }
+        }
+        self.assembler.ingest(&output)
+    }
+
+    /// Apply a durable frame (`assistant` finalizes, `result` clears).
+    /// Returns true when the live view changed.
+    pub(crate) fn observe_durable(&mut self, content: &str) -> bool {
+        let Ok(output) = serde_json::from_str::<shared::ClaudeOutput>(content) else {
+            return false;
+        };
+        let changed = self.assembler.ingest(&output);
+        if self.assembler.is_empty() {
+            self.masked = false;
+        }
+        changed
+    }
+
+    pub(crate) fn live_messages(&self) -> impl Iterator<Item = &claude_codes::io::LiveMessage> {
+        self.assembler.live_messages()
+    }
+}
+
 fn muse_task_id(value: &serde_json::Value) -> Option<&str> {
     let payload = value.get("payload")?;
     payload
@@ -1278,6 +1332,89 @@ mod tests {
         );
         assert!(live.events.is_empty());
         assert!(live.causation_id.is_none());
+    }
+
+    fn claude_stream(event: serde_json::Value) -> serde_json::Value {
+        json!({
+            "type": "stream_event",
+            "event": event,
+            "parent_tool_use_id": null,
+            "uuid": "u",
+            "session_id": "s",
+            "api_message_id": "msg_1"
+        })
+    }
+
+    fn claude_text_delta(text: &str) -> serde_json::Value {
+        claude_stream(json!({
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": text}
+        }))
+    }
+
+    fn start_claude_text_block(live: &mut ClaudeLiveTurn) {
+        live.push(claude_stream(json!({
+            "type": "message_start",
+            "message": {"id": "msg_1", "model": "claude-opus-5-5", "role": "assistant", "content": []}
+        })));
+        live.push(claude_stream(json!({
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "text", "text": ""}
+        })));
+    }
+
+    fn live_claude_text(live: &ClaudeLiveTurn) -> Option<String> {
+        let message = live.live_messages().next()?;
+        match &message.live_blocks().next()?.1.content {
+            claude_codes::io::LiveContent::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn claude_live_turn_streams_text_until_the_assistant_frame_lands() {
+        let mut live = ClaudeLiveTurn::default();
+        start_claude_text_block(&mut live);
+        assert!(live.push(claude_text_delta("Hel")));
+        assert!(live.push(claude_text_delta("lo")));
+        assert_eq!(live_claude_text(&live).as_deref(), Some("Hello"));
+
+        let assistant = json!({
+            "type": "assistant",
+            "message": {
+                "id": "msg_1", "type": "message", "role": "assistant",
+                "model": "claude-opus-5-5",
+                "content": [{"type": "text", "text": "Hello"}],
+                "stop_reason": null, "stop_sequence": null,
+                "usage": {"input_tokens": 1, "output_tokens": 1}
+            },
+            "parent_tool_use_id": null,
+            "session_id": "s",
+            "uuid": "a1"
+        });
+        assert!(live.observe_durable(&assistant.to_string()));
+        assert!(live.live_messages().next().is_none());
+    }
+
+    #[test]
+    fn claude_live_turn_hides_masked_deltas_and_result_clears() {
+        let mut live = ClaudeLiveTurn::default();
+        start_claude_text_block(&mut live);
+        live.push(claude_text_delta(shared::SECRET_MASK));
+        live.push(claude_text_delta(shared::SECRET_MASK));
+        assert!(live.masked);
+        assert_eq!(live_claude_text(&live).as_deref(), Some(""));
+
+        let result = json!({
+            "type": "result", "subtype": "success", "is_error": false,
+            "duration_ms": 1, "duration_api_ms": 1, "num_turns": 1,
+            "session_id": "s", "total_cost_usd": 0.0
+        });
+        assert!(live.observe_durable(&result.to_string()));
+        assert!(live.live_messages().next().is_none());
+        assert!(!live.masked);
     }
 
     fn pending(content: &str) -> RenderedMessage {

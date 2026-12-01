@@ -43,7 +43,7 @@ use super::helpers::{
     enrich_codex_file_change_permission, ephemeral_summary, parse_iso_ms_utc,
     reconcile_edit_stack_activity, reconcile_pending_sends, running_tool_key,
     update_pending_send_delivery, upsert_tool_progress, ActiveToolProgress, ActivityTag,
-    EditStackDispatch, MuseLiveTurn,
+    ClaudeLiveTurn, EditStackDispatch, MuseLiveTurn,
 };
 use super::input_bar::{InputBar, InputBarInbound};
 use super::live_status::{LiveStatus, LiveStatusSnapshot};
@@ -596,6 +596,9 @@ pub struct SessionView {
     /// Muse's current ephemeral turn, replayed over the matching persisted
     /// task tree so live work updates the same card instead of a bottom bar.
     muse_live_turn: MuseLiveTurn,
+    /// Claude's still-streaming reply, from ephemeral `stream_event` frames;
+    /// rendered after the transcript until the durable frames replace it.
+    claude_live_turn: ClaudeLiveTurn,
     /// Monotonic tick bumped on every `ForwardsChanged` frame; passed to the
     /// forward-chip strip as a prop so it refetches (docs/PORT_FORWARDING.md).
     forwards_refresh: u32,
@@ -756,6 +759,7 @@ impl Component for SessionView {
             live_status_dispatcher: None,
             agent_progress: Vec::new(),
             muse_live_turn: MuseLiveTurn::default(),
+            claude_live_turn: ClaudeLiveTurn::default(),
             forwards_refresh: 0,
             open_forward_on_load: false,
             pending_surface_restore: load_open_surface(session_id, &ctx.props().portal),
@@ -1704,6 +1708,9 @@ impl Component for SessionView {
                                 { for self.pending_sends.iter().enumerate().map(|(i, message)| {
                                     html! { <MessageRenderer key={format!("p{}", i)} message={message.clone()} session_id={ctx.props().session.id} agent_type={ctx.props().session.agent_type} current_user_id={ctx.props().current_user_id.clone()} continuation_statuses={self.continuation_statuses.clone()} on_schedule_continuation={on_schedule_continuation.clone()} on_claude_login={on_claude_login.clone()} /> }
                                 })}
+                                { for self.claude_live_turn.live_messages().map(|live| {
+                                    crate::components::message_renderer::render_live_assistant(live, self.claude_live_turn.masked, ctx.props().session.id)
+                                })}
                                 if let Some(tree) = unmatched_muse_tree {
                                     <div class="claude-message assistant-message muse-task-card muse-live-card">
                                         <div class="message-header">
@@ -1879,6 +1886,7 @@ impl SessionView {
                 // browser was offline and therefore never visited the normal
                 // live-output cleanup path.
                 self.muse_live_turn = MuseLiveTurn::default();
+                self.claude_live_turn = ClaudeLiveTurn::default();
                 for message in &messages {
                     if let Ok(output) =
                         serde_json::from_str::<shared::ClaudeOutput>(message.content())
@@ -2059,6 +2067,11 @@ impl SessionView {
                 {
                     self.muse_live_turn.push(payload);
                     return true;
+                }
+                if ctx.props().session.agent_type == shared::AgentType::Claude
+                    && payload.get("type").and_then(|value| value.as_str()) == Some("stream_event")
+                {
+                    return self.claude_live_turn.push(payload);
                 }
                 // Non-Muse transient status: replace the strip line. Never touches
                 // `messages` (no persistence, no replay watermark). A frame we
@@ -2585,6 +2598,7 @@ impl SessionView {
             self.publish_live_status();
         }
         self.muse_live_turn.clear_if_terminal(output.content());
+        self.claude_live_turn.observe_durable(output.content());
 
         self.messages.edit().push(output);
         self.enforce_render_budget(ctx.props().session.agent_type);

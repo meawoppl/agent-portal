@@ -50,6 +50,9 @@ pub fn claude_cli_args(
         "--permission-prompt-tool",
         "stdio",
         "--replay-user-messages",
+        // Token-level `stream_event` frames for the live view; routed over the
+        // non-persisted ephemeral channel by the Claude adapter.
+        "--include-partial-messages",
     ]
     .iter()
     .map(|s| s.to_string())

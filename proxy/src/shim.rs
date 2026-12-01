@@ -276,6 +276,17 @@ async fn run_shim_loop(
                     });
                     continue;
                 }
+                // Partial-message deltas drive the live view only; the
+                // complete `assistant` frames are the durable record.
+                Some(ClaudeOutput::StreamEvent(frame)) => {
+                    let payload =
+                        serde_json::to_value(ClaudeOutput::StreamEvent(frame)).unwrap_or_default();
+                    let _ = perm_request_tx.send(ProxyToServer::Ephemeral {
+                        session_id: session_id_for_reader,
+                        payload,
+                    });
+                    continue;
+                }
                 // Protocol noise the portal doesn't need.
                 Some(ClaudeOutput::ControlResponse(_)) => continue,
                 // Permission request: forward CanUseTool as typed PermissionRequest
@@ -314,16 +325,11 @@ async fn run_shim_loop(
                 // Line did not match ClaudeOutput. Fall back to a raw JSON parse so
                 // valid-JSON-but-unknown-shape lines still reach the portal. Lines
                 // that are not JSON at all skip the portal path entirely (matching
-                // pre-refactor behavior). The `stream_event` filter from before the
-                // refactor is preserved here for parity.
+                // pre-refactor behavior).
                 None => {
                     let Ok(raw) = serde_json::from_str::<serde_json::Value>(&line) else {
                         continue; // non-JSON: don't forward to portal
                     };
-                    let msg_type = raw.get("type").and_then(|t| t.as_str());
-                    if matches!(msg_type, Some("stream_event")) {
-                        continue;
-                    }
                     let seq = {
                         let mut buf = output_buffer_for_reader.lock().await;
                         buf.push(raw.clone())

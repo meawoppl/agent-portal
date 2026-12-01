@@ -132,6 +132,11 @@ pub mod fmt;
 // Blank-string guard shared between frontend and native crates
 pub mod strings;
 
+/// What secret redaction puts in place of a masked value. Streaming deltas
+/// can't be matched piecewise, so while rules apply every delta's text
+/// arrives as exactly this string; live views show a placeholder instead.
+pub const SECRET_MASK: &str = "[secret redacted]";
+
 // Poison-tolerant std Mutex locking shared between native crates
 pub mod sync;
 

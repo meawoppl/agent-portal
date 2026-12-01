@@ -72,7 +72,12 @@ impl SessionManager {
     }
 
     pub fn broadcast_to_web_clients(&self, session_key: &str, msg: ServerToClient) {
-        let _ = self.follow_wakes.send(session_key.to_owned());
+        // Followers re-read persisted history on a wake; ephemeral frames (live
+        // token deltas) add nothing to it, and at token rate would turn every
+        // streamed chunk into follower DB reads.
+        if !matches!(msg, ServerToClient::Ephemeral { .. }) {
+            let _ = self.follow_wakes.send(session_key.to_owned());
+        }
         fanout_to_clients(&self.web_clients, session_key, msg);
     }
 
