@@ -545,30 +545,6 @@
         padding: 0.2rem 0.5rem;
     }
 
-    /* Init info stacks better on mobile */
-    .init-row {
-        flex-direction: column;
-        gap: 0.25rem;
-    }
-
-    .init-label {
-        min-width: unset;
-        font-size: 0.75rem;
-    }
-
-    .init-value {
-        font-size: 0.8rem;
-        word-break: break-all;
-    }
-
-    .init-details {
-        gap: 0.5rem;
-    }
-
-    .detail-group {
-        padding: 0.25rem 0.4rem;
-    }
-
     /* Usage badge wraps on small screens */
     .assistant-message .usage-badge {
         margin-left: 0;

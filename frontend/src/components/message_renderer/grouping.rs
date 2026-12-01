@@ -672,8 +672,12 @@ fn is_transcript_noise(frame: &AgentFrame) -> bool {
     match frame {
         // `vcs_state_changed` is the CLI telling hosts the repo's branch or
         // dirty state moved; the session header already shows the branch.
+        // `init` restates the model, CLI version and tool counts at every
+        // agent start; the header carries the model.
         AgentFrame::Claude(ClaudeMessage::System(msg)) => {
-            msg.subtype.as_str() == "commands_changed" || msg.is_vcs_state_changed()
+            msg.subtype.as_str() == "commands_changed"
+                || msg.is_vcs_state_changed()
+                || msg.is_init()
         }
         AgentFrame::Claude(ClaudeMessage::Portal(portal)) => {
             super::group_renderer::is_reconnect_notice(portal)

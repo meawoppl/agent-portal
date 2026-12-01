@@ -146,6 +146,23 @@ fn vcs_state_changed_is_hidden() {
     assert!(group_for_tests(&[vcs_state_changed(), vcs_state_changed()]).is_empty());
 }
 
+/// The `init` frame each agent start emits (model, CLI version, tool counts)
+/// is not shown; the session header carries the model.
+#[test]
+fn init_frame_is_hidden() {
+    let init = serde_json::json!({
+        "type": "system",
+        "subtype": "init",
+        "session_id": "01890000-0000-7000-8000-000000000001",
+        "model": "claude-opus-5-5",
+        "claude_code_version": "2.1.319",
+        "tools": ["Bash", "Read"],
+        "mcp_servers": []
+    })
+    .to_string();
+    assert!(group_for_tests(&[init]).is_empty());
+}
+
 /// Hidden frames must not split the run around them.
 #[test]
 fn hidden_frames_do_not_split_a_portal_run() {
