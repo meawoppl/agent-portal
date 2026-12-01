@@ -4,7 +4,6 @@
 
 .task-tool {
     background: rgba(158, 206, 106, 0.08);
-    border-left-color: var(--success);
 }
 
 .task-agent-type {

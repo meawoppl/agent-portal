@@ -269,9 +269,6 @@
     flex-direction: column;
     gap: 0.25rem;
     padding: 0.5rem 0.75rem;
-    background: rgba(99, 102, 241, 0.1);
-    border-left: 3px solid var(--accent);
-    border-radius: 0 4px 4px 0;
     margin: 0.5rem 0;
     font-family: var(--font-mono);
     font-size: 0.85rem;
@@ -316,9 +313,6 @@
 /* Tool Result Styling */
 .tool-result {
     padding: 0.5rem 0.75rem;
-    background: rgba(34, 197, 94, 0.1);
-    border-left: 3px solid var(--success);
-    border-radius: 0 4px 4px 0;
     margin: 0.5rem 0;
     font-family: var(--font-mono);
     font-size: 0.85rem;
@@ -326,7 +320,6 @@
 
 .tool-result.error {
     background: rgba(239, 68, 68, 0.1);
-    border-left-color: var(--error);
 }
 
 .tool-result-content {

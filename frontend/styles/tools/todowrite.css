@@ -2,7 +2,6 @@
 
 .todowrite-tool {
     background: rgba(158, 206, 106, 0.08);
-    border-left-color: var(--success);
 }
 
 .todo-list {

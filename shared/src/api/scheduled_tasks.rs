@@ -71,6 +71,9 @@ pub struct ScheduledTaskRun {
     pub started_at: String,
     /// The agent is still connected.
     pub active: bool,
+    /// The connected session has a pending tool approval.
+    #[serde(default)]
+    pub awaiting_permission: bool,
     /// The archive holds a transcript, so the history view can open it.
     pub archived: bool,
 }

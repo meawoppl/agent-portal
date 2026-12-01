@@ -2,7 +2,6 @@
 
 .websearch-tool {
     background: rgba(122, 162, 247, 0.08);
-    border-left-color: var(--accent);
 }
 
 .websearch-query {
