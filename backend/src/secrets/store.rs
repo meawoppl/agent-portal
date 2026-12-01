@@ -299,5 +299,14 @@ pub fn record_acl_change(
             history::can_manage.eq(rights.manage),
         ))
         .execute(conn)?;
+    crate::audit::journal(
+        &format!("secret.sharing.{action}"),
+        None,
+        Some(actor),
+        "secret",
+        Some(secret),
+        None,
+        "success",
+    );
     Ok(())
 }

@@ -162,6 +162,17 @@ fn refresh_state(conn: &mut PgConnection, row: &mut AccessRequest) -> Result<(),
         diesel::update(requests::table.find(row.id))
             .set(requests::state.eq(state))
             .execute(conn)?;
+        if state == "expired" {
+            crate::audit::journal(
+                "secret.access.expired",
+                None,
+                None,
+                "request",
+                Some(row.id),
+                Some(row.session_id),
+                state,
+            );
+        }
         row.state = state.into();
     }
     Ok(())

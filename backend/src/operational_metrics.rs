@@ -165,6 +165,37 @@ impl Drop for SocketLifetime {
     }
 }
 
+pub(crate) fn open_sockets() -> [(&'static str, u64); 4] {
+    [
+        SocketKind::Client,
+        SocketKind::Session,
+        SocketKind::Launcher,
+        SocketKind::Proxy,
+    ]
+    .map(|kind| (kind.name(), OPEN_SOCKETS[kind as usize].load(Relaxed)))
+}
+
+pub(crate) fn flush_disconnects() {
+    let disconnects = std::mem::take(
+        &mut WINDOW
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .disconnects,
+    );
+    log_disconnects(disconnects);
+}
+
+fn log_disconnects(disconnects: BTreeMap<(&'static str, &'static str), u64>) {
+    for ((socket_kind, reason), disconnects) in disconnects {
+        tracing::info!(
+            socket_kind,
+            reason,
+            disconnects,
+            "websocket disconnect roll-up"
+        );
+    }
+}
+
 pub(crate) async fn snapshot(state: std::sync::Arc<crate::AppState>) {
     let window = std::mem::take(
         &mut *WINDOW
@@ -184,16 +215,18 @@ pub(crate) async fn snapshot(state: std::sync::Arc<crate::AppState>) {
         .filter(|_| rank != 0);
     let p95_overflow = p95 == Some(LATENCY_MS.len());
     let (rss_bytes, heap_bytes) = memory();
+    let [(_, client_sockets), (_, session_sockets), (_, launcher_sockets), (_, proxy_sockets)] =
+        open_sockets();
     tracing::info!(
         db_pool_size = pool.connections,
         db_pool_idle = pool.idle_connections,
         db_pool_in_use = pool.connections.saturating_sub(pool.idle_connections),
         db_pool_capacity = state.db_pool.max_size(),
         db_pool_timeouts = POOL_TIMEOUTS.swap(0, Relaxed),
-        client_sockets = OPEN_SOCKETS[SocketKind::Client as usize].load(Relaxed),
-        session_sockets = OPEN_SOCKETS[SocketKind::Session as usize].load(Relaxed),
-        launcher_sockets = OPEN_SOCKETS[SocketKind::Launcher as usize].load(Relaxed),
-        proxy_sockets = OPEN_SOCKETS[SocketKind::Proxy as usize].load(Relaxed),
+        client_sockets,
+        session_sockets,
+        launcher_sockets,
+        proxy_sockets,
         requests = window.requests,
         responses_5xx = window.errors,
         request_p95_ms_upper_bound = p95_ms,
@@ -204,14 +237,7 @@ pub(crate) async fn snapshot(state: std::sync::Arc<crate::AppState>) {
         archive_last_run_unix_s = ARCHIVE_LAST_RUN.load(Relaxed),
         "portal health snapshot"
     );
-    for ((socket_kind, reason), disconnects) in window.disconnects {
-        tracing::info!(
-            socket_kind,
-            reason,
-            disconnects,
-            "websocket disconnect roll-up"
-        );
-    }
+    log_disconnects(window.disconnects);
 }
 
 #[cfg(target_os = "linux")]

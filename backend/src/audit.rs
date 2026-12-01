@@ -248,14 +248,36 @@ pub fn write(
             events::details.eq(details),
         ))
         .execute(conn)?;
-    // A caller may still roll back its transaction. Correlate the event ID
-    // with the durable audit table when checking committed outcomes.
-    tracing::info!(target: "portal_audit", event = event_type, %event_id,
-        actor_user_id = actor.map(tracing::field::display),
-        target_id = target.map(tracing::field::display), target_kind,
-        session_id = context.session.map(tracing::field::display), result = outcome,
-        ip = ip.map(tracing::field::display), durable_commit_pending = true, "AUDIT");
+    journal(
+        event_type,
+        Some(event_id),
+        actor,
+        target_kind,
+        target,
+        context.session,
+        outcome,
+    );
     Ok(())
+}
+
+/// Emit a journal event for an audit row inserted here or by a database trigger.
+/// A surrounding transaction may still roll back.
+pub(crate) fn journal(
+    event_type: &str,
+    event_id: Option<Uuid>,
+    actor: Option<Uuid>,
+    target_kind: &str,
+    target: Option<Uuid>,
+    session: Option<Uuid>,
+    outcome: &str,
+) {
+    tracing::info!(target: "portal_audit", event = event_type,
+        event_id = event_id.map(tracing::field::display),
+        actor_user_id = actor.map(tracing::field::display),
+        target = target.map(tracing::field::display), target_kind,
+        session_id = session.map(tracing::field::display), result = outcome,
+        ip = crate::log_context::peer_ip().map(tracing::field::display),
+        durable_commit_pending = true, "AUDIT");
 }
 /// Observation after an external result cannot roll that result back. Failure
 /// is explicit in operational logs and never contains input/error payloads.
