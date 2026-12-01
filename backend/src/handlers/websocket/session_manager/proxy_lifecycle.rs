@@ -52,6 +52,7 @@ impl SessionManager {
         // displaced socket now so a half-open predecessor cannot retain its
         // tasks and queued payloads outside that sweep forever.
         if let Some(previous) = previous {
+            previous.sender.set_close_reason("superseded");
             previous.cancel.cancel();
         }
         gen

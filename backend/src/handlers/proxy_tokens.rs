@@ -237,18 +237,28 @@ pub async fn revoke_token_handler(
 ) -> Result<EmptyResponse, AppError> {
     let mut conn = app_state.conn()?;
 
-    // Update token to revoked (only if owned by user)
-    let updated = diesel::update(
-        proxy_auth_tokens::table
-            .filter(proxy_auth_tokens::id.eq(token_id))
-            .filter(proxy_auth_tokens::user_id.eq(user_id)),
-    )
-    .set(proxy_auth_tokens::revoked.eq(true))
-    .execute(&mut conn)?;
+    conn.transaction::<_, AppError, _>(|conn| {
+        // Update token to revoked (only if owned by user)
+        let updated = diesel::update(
+            proxy_auth_tokens::table
+                .filter(proxy_auth_tokens::id.eq(token_id))
+                .filter(proxy_auth_tokens::user_id.eq(user_id)),
+        )
+        .set(proxy_auth_tokens::revoked.eq(true))
+        .execute(conn)?;
 
-    if updated == 0 {
-        return Err(AppError::NotFound("proxy token"));
-    }
+        if updated == 0 {
+            return Err(AppError::NotFound("proxy token"));
+        }
+        crate::audit::record(
+            conn,
+            Some(user_id),
+            Some(token_id),
+            crate::audit::Action::ComputerCredentialRevoked,
+            "success",
+            None,
+        )
+    })?;
 
     info!("Revoked proxy token {}", token_id);
     Ok(EmptyResponse::NO_CONTENT)
@@ -304,8 +314,6 @@ fn log_rejected_token(conn: &mut diesel::PgConnection, token: &str, reason: &str
         .filter(proxy_auth_tokens::token_hash.eq(hash_token(token)))
         .select((
             users::id,
-            users::name,
-            users::email,
             proxy_auth_tokens::id,
             proxy_auth_tokens::name,
             sessions::id.nullable(),
@@ -314,8 +322,6 @@ fn log_rejected_token(conn: &mut diesel::PgConnection, token: &str, reason: &str
         ))
         .first::<(
             Uuid,
-            Option<String>,
-            String,
             Uuid,
             String,
             Option<Uuid>,
@@ -324,9 +330,9 @@ fn log_rejected_token(conn: &mut diesel::PgConnection, token: &str, reason: &str
         )>(conn)
         .optional();
     match matched {
-        Ok(Some((user_id, name, email, token_id, token_name, session_id, session_name, host))) => {
+        Ok(Some((user_id, token_id, token_name, session_id, session_name, host))) => {
             tracing::warn!(reason = %crate::log_context::label(reason),
-                token_owner = %crate::log_context::user_label(name.as_deref(), &email), token_owner_id = %user_id, %token_id,
+                user_id = %user_id, %token_id,
                 token_name = %crate::log_context::label(&token_name),
                 session_id = %session_id.map(|id| id.to_string()).unwrap_or_default(),
                 session_name = %crate::log_context::label(session_name.as_deref().unwrap_or("unbound")),

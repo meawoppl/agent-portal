@@ -73,6 +73,7 @@ pub struct ConnSender<T> {
     bytes: Arc<Semaphore>,
     process: Arc<Semaphore>,
     cancel: CancellationToken,
+    close_reason: Arc<OnceLock<&'static str>>,
 }
 impl<T> Clone for ConnSender<T> {
     fn clone(&self) -> Self {
@@ -81,6 +82,7 @@ impl<T> Clone for ConnSender<T> {
             bytes: self.bytes.clone(),
             process: self.process.clone(),
             cancel: self.cancel.clone(),
+            close_reason: self.close_reason.clone(),
         }
     }
 }
@@ -88,6 +90,16 @@ impl<T> ConnSender<T> {
     /// Stop both socket halves when a failed durable operation requires replay.
     pub fn cancel(&self) {
         self.cancel.cancel();
+    }
+    pub(crate) fn close_with_reason(&self, reason: &'static str) {
+        self.set_close_reason(reason);
+        self.cancel.cancel();
+    }
+    pub(crate) fn set_close_reason(&self, reason: &'static str) {
+        let _ = self.close_reason.set(reason);
+    }
+    pub(crate) fn close_reason(&self) -> Arc<OnceLock<&'static str>> {
+        self.close_reason.clone()
     }
     pub fn same_channel(&self, other: &Self) -> bool {
         self.tx.same_channel(&other.tx)
@@ -126,14 +138,14 @@ impl<T: OutboundMessage> ConnSender<T> {
             ))
         });
         let Some(permits) = permits else {
-            self.cancel.cancel();
+            self.close_with_reason("outbound_overflow");
             return Err(value);
         };
         self.tx
             .try_send(Queued { value, permits })
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(queued) => {
-                    self.cancel.cancel();
+                    self.close_with_reason("outbound_overflow");
                     queued.value
                 }
                 mpsc::error::TrySendError::Closed(queued) => queued.value,
@@ -196,6 +208,7 @@ fn channel_with_budget<T>(
             bytes: Arc::new(Semaphore::new(limit)),
             process,
             cancel: cancel.clone(),
+            close_reason: Arc::new(OnceLock::new()),
         },
         ConnReceiver {
             rx,

@@ -1,5 +1,5 @@
-//! Human-readable operational context. Names supplement stable IDs; they never
-//! grant authority. Never record credentials, cookies, query strings or bodies.
+//! Operational context using stable account IDs. Never record credentials,
+//! cookies, query strings or bodies.
 use axum::{
     extract::{ConnectInfo, MatchedPath, Request, State},
     middleware::Next,
@@ -19,41 +19,29 @@ pub fn label(value: &str) -> String {
         .collect()
 }
 
-pub fn user_label(name: Option<&str>, email: &str) -> String {
-    match name.map(str::trim).filter(|n| !n.is_empty()) {
-        Some(name) => label(&format!("{name} <{email}>")),
-        None => label(email),
-    }
-}
-
 pub fn record_user(user: &crate::models::User) {
-    tracing::Span::current().record("user", user_label(user.name.as_deref(), &user.email));
     tracing::Span::current().record("user_id", tracing::field::display(user.id));
 }
 
 /// Called once at socket registration, not on streamed output or heartbeats.
 pub fn record_session(conn: &mut PgConnection, id: Uuid) {
-    use crate::schema::{sessions, users};
+    use crate::schema::sessions;
     let span = tracing::Span::current();
     span.record("session_id", tracing::field::display(id));
     let row = sessions::table
-        .inner_join(users::table)
         .filter(sessions::id.eq(id))
         .select((
             sessions::session_name,
             sessions::hostname,
-            users::id,
-            users::name,
-            users::email,
+            sessions::user_id,
         ))
-        .first::<(String, String, Uuid, Option<String>, String)>(conn);
-    if let Ok((name, host, user_id, name_user, email)) = row {
+        .first::<(String, String, Uuid)>(conn);
+    if let Ok((name, host, user_id)) = row {
         span.record("session_name", label(&name));
         span.record("computer", label(&host));
-        span.record("owner", user_label(name_user.as_deref(), &email));
         span.record("owner_id", tracing::field::display(user_id));
     } else {
-        for field in ["session_name", "computer", "owner", "owner_id"] {
+        for field in ["session_name", "computer", "owner_id"] {
             span.record(field, "unknown");
         }
     }
@@ -136,9 +124,9 @@ fn request_span(
     let span = tracing::info_span!("request", request_id = %request_id, kind, method = %request.method(), route = %route,
         forward = tracing::field::Empty,
         peer_ip = %peer, reported_forwarded_for = %header("x-forwarded-for"), user_agent = %header("user-agent"),
-        user = tracing::field::Empty, user_id = tracing::field::Empty,
+        user_id = tracing::field::Empty,
         session_id = tracing::field::Empty, session_name = tracing::field::Empty,
-        computer = tracing::field::Empty, owner = tracing::field::Empty, owner_id = tracing::field::Empty,
+        computer = tracing::field::Empty, owner_id = tracing::field::Empty,
         status = tracing::field::Empty, latency_ms = tracing::field::Empty);
     if let Some(label) = &forward_label {
         span.record("forward", label.as_str());
@@ -180,6 +168,7 @@ fn log_completion(
     elapsed: std::time::Duration,
 ) {
     let status = response.status();
+    crate::operational_metrics::record_request(status.as_u16(), elapsed);
     let latency_ms = (elapsed.as_secs_f64() * 10_000.0).round() / 10.0;
     span.record("status", status.as_u16());
     span.record("latency_ms", latency_ms);
@@ -543,11 +532,6 @@ pub(crate) mod tests {
 
     #[test]
     fn labels_are_readable_bounded_and_single_line() {
-        assert_eq!(
-            user_label(Some(" Matt "), "m@example.test"),
-            "Matt <m@example.test>"
-        );
-        assert_eq!(user_label(None, "m@example.test"), "m@example.test");
         assert_eq!(label("line\n\r\tbreak"), "linebreak");
         assert_eq!(label(&"é".repeat(300)).chars().count(), 256);
     }

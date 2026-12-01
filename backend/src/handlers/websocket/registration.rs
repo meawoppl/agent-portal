@@ -443,7 +443,7 @@ fn get_user_id_from_token(
                         return TokenAuth::Rejected;
                     }
                 }
-                info!("JWT token verified for user: {}", verified.email);
+                tracing::debug!(user_id = %verified.user_id, "JWT verified");
                 return TokenAuth::User(verified.user_id, verified.token.session_id);
             }
             Err(crate::errors::AppError::ServiceUnavailable(_)) => {
