@@ -279,6 +279,7 @@ async fn dispatch(app_state: Arc<AppState>, label: String, req: Request) -> Resp
             Ok(id) => id,
             Err(_) => return forward_error(ForwardError::UnknownForward),
         };
+        tracing::Span::current().record("session_id", tracing::field::display(session_id));
 
         if req.uri().path() == "/__portal/auth" {
             return handle_auth(&app_state, session_id, &req);

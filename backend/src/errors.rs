@@ -136,6 +136,9 @@ fn accepts_json(accept: &str) -> bool {
 /// its content headers change; the status and every other header (auth,
 /// cookies, `Retry-After`) are kept. Responses without an `ApiError`
 /// (successes, upgrades, handlers with their own error bodies) pass through.
+///
+/// The `ApiError` stays in the response extensions so the request log, which
+/// sits outside this layer, can name the reason for a 5xx.
 pub async fn negotiate_error_body(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -147,7 +150,7 @@ pub async fn negotiate_error_body(
         .filter_map(|value| value.to_str().ok())
         .any(accepts_json);
     let mut response = next.run(request).await;
-    let Some(error) = response.extensions_mut().remove::<ApiError>() else {
+    let Some(error) = response.extensions().get::<ApiError>().cloned() else {
         return response;
     };
     // The body depends on Accept, so caches must key on it too.
