@@ -222,10 +222,10 @@ pub fn write(
 ) -> Result<(), AppError> {
     let event_id = Uuid::new_v4();
     let ip = crate::log_context::peer_ip();
-    let details = ip.map_or_else(
-        || serde_json::json!({}),
-        |address| serde_json::json!({ "ip": address.to_string() }),
-    );
+    let mut details = serde_json::Map::new();
+    if let Some(address) = ip {
+        details.insert("ip".into(), address.to_string().into());
+    }
     diesel::insert_into(events::table)
         .values((
             events::id.eq(event_id),
@@ -245,7 +245,7 @@ pub fn write(
             events::launcher_id.eq(context.launcher),
             events::operation_id.eq(context.operation),
             events::outcome.eq(outcome),
-            events::details.eq(details),
+            events::details.eq(serde_json::Value::Object(details)),
         ))
         .execute(conn)?;
     journal(
