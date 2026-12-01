@@ -16,8 +16,7 @@ use yew::prelude::*;
 use dispatch::FrameRenderContext;
 pub use group_renderer::MessageGroupRenderer;
 pub use grouping::{
-    group_is_turn_terminator, group_messages, reuse_unchanged_groups, thinking_chip_starts,
-    MessageGroup,
+    group_is_turn_terminator, group_messages, reuse_unchanged_groups, MessageGroup,
 };
 pub use renderers::render_live_assistant;
 

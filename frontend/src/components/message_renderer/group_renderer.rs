@@ -1,7 +1,5 @@
 use super::dispatch;
-use super::grouping::{
-    thinking_tokens_estimate, visible_group_indices, GroupCategory, MessageGroup,
-};
+use super::grouping::{visible_group_indices, GroupCategory, MessageGroup};
 use super::local_timestamp;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -36,12 +34,9 @@ pub struct MessageGroupRendererProps {
     /// so this is what turns the plain `Codex` name tag into `Codex - Sol 5.6`.
     #[prop_or_default]
     pub model: Option<String>,
-    /// Odometer seed for `Thinking` groups: the running thinking-token max
-    /// across earlier bursts in the same turn (see
-    /// `grouping::thinking_chip_starts`). Keeps the count continuous when a
-    /// tool call splits a thinking run instead of re-racing each chip from 0.
-    #[prop_or(0)]
-    pub thinking_start: i64,
+    /// Only the current live group can animate thinking estimates.
+    #[prop_or_default]
+    pub animate_thinking: bool,
     /// Ephemeral records for this Muse turn. Replayed after persisted records
     /// so the one card advances live without writing token deltas to history.
     /// Shared with `MuseLiveTurn` (and `Value` is `Eq`), so a render that
@@ -103,32 +98,6 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                 .first()
                 .and_then(|message| message.display_iso())
                 .and_then(local_timestamp);
-
-            // A run of `thinking_tokens` markers collapses to a single compact
-            // chip: the `thinking` badge plus an odometer climbing to the run's
-            // running thinking-token estimate. No body — these markers carry
-            // none. Each marker reports the cumulative estimate, so the chip
-            // ticks upward live as more markers stream in.
-            if *category == GroupCategory::Thinking {
-                let tokens = thinking_tokens_estimate(messages, props.agent_type);
-                // Seed the odometer with the previous burst's max from this
-                // turn so a run split by a tool call continues counting
-                // instead of re-racing from 0 (clamped inside CountUp, so a
-                // lower-than-seed target renders statically, never reversed).
-                let start = props.thinking_start;
-                return html! {
-                    <div class="claude-message thinking-pulse-group" title={ts.unwrap_or_default()}>
-                        <div class="message-header">
-                            <span class="message-type-badge thinking">{ "thinking" }</span>
-                            if tokens > 0 {
-                                <span class="message-count" title={format!("~{} thinking tokens", tokens)}>
-                                    <crate::components::CountUp target={tokens} {start} suffix={" tokens"} compact={true} />
-                                </span>
-                            }
-                        </div>
-                    </div>
-                };
-            }
 
             // A run of muse journal records renders as ONE task-tree card:
             // the group's records replay through the reducer and the tree
@@ -203,11 +172,11 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                 GroupCategory::Portal => "portal-message",
                 GroupCategory::Assistant | GroupCategory::Codex => "assistant-message",
                 // Handled above with an early return; arm kept for exhaustiveness.
-                GroupCategory::Thinking | GroupCategory::Muse | GroupCategory::Antigravity => {
-                    "assistant-message"
-                }
+                GroupCategory::Muse | GroupCategory::Antigravity => "assistant-message",
             };
             let visible = visible_group_indices(*category, messages);
+            let mut thinking_chip_count = 0;
+            let mut thinking_burst: Option<(usize, i64)> = None;
             // Render each member first, dropping the ones that produce nothing
             // (empty assistant/user bodies, empty tool results, etc.) so we
             // never emit an empty `grouped-message-part` — a zero-height flex
@@ -217,6 +186,34 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                 .filter_map(|(i, item_id)| {
                     let i = *i;
                     let message = &messages[i];
+                    let tokens = (*category == GroupCategory::Assistant)
+                        .then(|| message.facts(props.agent_type).thinking_tokens)
+                        .flatten();
+                    if let Some(tokens) = tokens {
+                            let (first, peak) = thinking_burst.unwrap_or((i, 0));
+                            let peak = peak.max(tokens);
+                            if messages.get(i + 1).is_some_and(|next| {
+                                next.facts(props.agent_type).thinking_tokens.is_some()
+                            }) {
+                                thinking_burst = Some((first, peak));
+                                return None;
+                            }
+                            thinking_burst = None;
+                        thinking_chip_count += 1;
+                            let key = messages[first].raw_iso()
+                                .map(|iso| format!("thinking-{iso}"))
+                                .unwrap_or_else(|| format!("thinking-{first}"));
+                            return Some(html! {
+                                <div {key} class="grouped-message-part thinking-pulse-group">
+                                    <span class="message-type-badge thinking">{ "thinking" }</span>
+                                    if peak > 0 {
+                                        <span class="message-count" title={format!("~{peak} thinking tokens")}>
+                                            <crate::components::CountUp target={peak} start={peak} animate={props.animate_thinking && i + 1 == messages.len() && message.is_live()} suffix={" tokens"} compact={true} />
+                                        </span>
+                                    }
+                                </div>
+                            });
+                    }
                     let content = dispatch::render_identity_group_part(
                         message,
                         props.agent_type,
@@ -253,7 +250,7 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                 };
             }
 
-            let visible_count = parts.len();
+            let visible_count = parts.len() - thinking_chip_count;
             // Codex output reaches here under either the `Codex` or the
             // `Assistant` category, both carrying the plain `Codex` identity label.
             let header_label = if props.agent_type == shared::AgentType::Codex && label == "Codex" {

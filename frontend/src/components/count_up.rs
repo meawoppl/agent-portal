@@ -28,12 +28,13 @@ pub struct CountUpProps {
     /// Final value to roll up to. Values `<= 0` render a static `0`.
     pub target: i64,
     /// Value the odometer starts from on mount, clamped to `0..=target`.
-    /// Lets a chip that logically continues an earlier count — e.g. a
-    /// thinking burst whose run was split by a tool call — pick up where its
-    /// predecessor left off instead of re-racing from 0. Consulted only on
-    /// mount; later target changes resume from the displayed value as before.
+    /// Pass the target to show the current total immediately on mount.
+    /// Later target changes resume from the displayed value.
     #[prop_or(0)]
     pub start: i64,
+    /// Whether newly received targets should animate.
+    #[prop_or(true)]
+    pub animate: bool,
     /// Optional label rendered immediately after the number (e.g. `" thinking"`).
     #[prop_or_default]
     pub suffix: AttrValue,
@@ -46,7 +47,11 @@ pub struct CountUpProps {
 #[function_component(CountUp)]
 pub fn count_up(props: &CountUpProps) -> Html {
     let target = props.target.max(0);
-    let initial = props.start.clamp(0, target);
+    let initial = if props.animate {
+        props.start.clamp(0, target)
+    } else {
+        target
+    };
     let value = use_state(|| initial);
     // Hold the live interval so we can cancel it both when it reaches the target
     // and on unmount (dropping the `Interval` cancels it).
@@ -55,13 +60,13 @@ pub fn count_up(props: &CountUpProps) -> Html {
     {
         let value = value.clone();
         let interval = interval.clone();
-        use_effect_with(target, move |&target| {
+        use_effect_with((target, props.animate), move |&(target, animate)| {
             // Resume the climb from wherever the display currently sits, not 0,
             // so a growing target keeps ticking up smoothly instead of re-racing.
             let start = *value;
             // Cancel any in-flight leg before starting a new one.
             interval.borrow_mut().take();
-            if target > start {
+            if animate && target > start {
                 let step = (((target - start) as f64) / FRAMES as f64).ceil() as i64;
                 let cur = Rc::new(Cell::new(start));
                 let iv = Interval::new(FRAME_MS, {
@@ -78,9 +83,8 @@ pub fn count_up(props: &CountUpProps) -> Html {
                     }
                 });
                 *interval.borrow_mut() = Some(iv);
-            } else if target < start {
-                // Target moved backwards (e.g. a fresh card reusing the slot):
-                // snap down rather than animating in reverse.
+            } else if target != start {
+                // Replay and decreasing targets snap directly to the new total.
                 value.set(target);
             }
             let interval = interval.clone();
@@ -90,10 +94,11 @@ pub fn count_up(props: &CountUpProps) -> Html {
         });
     }
 
+    let displayed = if props.animate { *value } else { target };
     let shown = if props.compact {
-        crate::components::turn_metrics_display::compact_count(*value)
+        crate::components::turn_metrics_display::compact_count(displayed)
     } else {
-        value.to_string()
+        displayed.to_string()
     };
 
     html! {

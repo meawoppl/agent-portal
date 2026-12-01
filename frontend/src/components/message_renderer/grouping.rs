@@ -28,10 +28,6 @@ pub enum GroupCategory {
     Muse,
     /// Consecutive Agent Portal-authored Antigravity preview frames.
     Antigravity,
-    /// Consecutive `system`/`thinking_tokens` markers emitted by the Claude CLI.
-    /// These carry no renderable body — the portal collapses a run of them into
-    /// a single compact `thinking × N` chip instead of one empty badge each.
-    Thinking,
 }
 
 impl GroupCategory {
@@ -45,7 +41,6 @@ impl GroupCategory {
             GroupCategory::Portal => "p",
             GroupCategory::User => "u",
             GroupCategory::Codex => "x",
-            GroupCategory::Thinking => "t",
             GroupCategory::Muse => "m",
             GroupCategory::Antigravity => "a",
         }
@@ -555,35 +550,14 @@ fn identity_rule(frame: &AgentFrame, agent_type: shared::AgentType) -> IdentityR
         AgentFrame::Claude(ClaudeMessage::Portal(_)) => {
             fixed(GroupCategory::Portal, "Portal", "portal")
         }
-        // The Claude CLI emits a bodyless `system`/`thinking_tokens` marker per
-        // reasoning step; a long turn produces a wall of them. Fold a run into
-        // one `Thinking` group so the renderer can show a single counted chip.
-        AgentFrame::Claude(ClaudeMessage::System(msg)) if msg.is_thinking_tokens() => {
-            fixed(GroupCategory::Thinking, "thinking", "thinking")
-        }
+        // Counter markers belong to the assistant run, where the renderer
+        // folds each consecutive burst into one inline chip.
+        AgentFrame::Claude(ClaudeMessage::System(msg)) if msg.is_thinking_tokens() => assistant(),
         AgentFrame::Codex(_) => fixed(GroupCategory::Codex, "Codex", "assistant"),
         AgentFrame::Muse(_) => fixed(GroupCategory::Muse, "Muse", "assistant"),
         AgentFrame::Antigravity(_) => fixed(GroupCategory::Antigravity, "Antigravity", "assistant"),
         _ => IdentityRule::SourceOnly,
     }
-}
-
-/// Peak `estimated_tokens` across a run of `thinking_tokens` markers — the
-/// burst's running thinking-token total. Each marker reports the *cumulative*
-/// estimate so far (`50` → `150` → `250` …), so the maximum (last) value is the
-/// total for the run; returns `0` when none parse.
-///
-/// Reads through `claude-codes`' typed `ThinkingTokensMessage` accessor so the
-/// portal follows the SDK's schema instead of poking at flattened JSON fields.
-pub(super) fn thinking_tokens_estimate(
-    messages: &[RenderedMessage],
-    agent_type: shared::AgentType,
-) -> i64 {
-    messages
-        .iter()
-        .filter_map(|message| message.facts(agent_type).thinking_tokens)
-        .max()
-        .unwrap_or(0)
 }
 
 fn group_label(
@@ -624,48 +598,6 @@ pub fn group_is_turn_terminator(group: &MessageGroup, agent_type: shared::AgentT
         MessageGroup::Single(json) => is_turn_terminator(json, agent_type),
         MessageGroup::IdentityGroup { .. } => false,
     }
-}
-
-/// Per-group odometer seed for the `thinking` chips: for each group, the
-/// running `thinking_tokens` maximum across *earlier* groups in the same
-/// turn (0 for non-`Thinking` groups).
-///
-/// The Claude CLI's `estimated_tokens` is cumulative across a turn, but a
-/// run of markers gets split into separate `Thinking` groups whenever a
-/// tool call or assistant message lands between them. Each split mounts a
-/// fresh chip whose odometer would otherwise re-race from 0 up to the full
-/// cumulative total — visually "resetting" the count after every tool use,
-/// including the final one before the answer. Seeding each chip with the
-/// previous burst's max keeps the count continuous across splits. The
-/// running max resets at turn terminators so the next turn's first chip
-/// starts from 0 again. Callers clamp the seed to the chip's own target,
-/// so a marker stream that ever restarts low degrades to a static display
-/// rather than a backwards animation.
-pub fn thinking_chip_starts<G: std::borrow::Borrow<MessageGroup>>(
-    groups: &[G],
-    agent_type: shared::AgentType,
-) -> Vec<i64> {
-    let mut running_max = 0i64;
-    groups
-        .iter()
-        .map(|group| match group.borrow() {
-            MessageGroup::IdentityGroup {
-                category: GroupCategory::Thinking,
-                messages,
-                ..
-            } => {
-                let start = running_max;
-                running_max = running_max.max(thinking_tokens_estimate(messages, agent_type));
-                start
-            }
-            _ => {
-                if group_is_turn_terminator(group.borrow(), agent_type) {
-                    running_max = 0;
-                }
-                0
-            }
-        })
-        .collect()
 }
 
 fn is_transcript_noise(frame: &AgentFrame) -> bool {

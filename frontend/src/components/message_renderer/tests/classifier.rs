@@ -143,9 +143,9 @@ fn classifier_exhaustive_over_realistic_messages() {
             None,
         ),
         (
-            "system thinking_tokens marker collapses into the Thinking group",
+            "system thinking_tokens marker joins the Assistant group",
             thinking_tokens_message(150),
-            Some(GroupCategory::Thinking),
+            Some(GroupCategory::Assistant),
         ),
         ("result message", result_message(), None),
         (
