@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200" viewBox="0 0 2000 1200">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="52" font-family="monospace" font-size="24" fill="#a9b1d6">PR #2563 · Stream Claude replies live from partial-message deltas</text>
+<text x="55" y="103" font-family="monospace" font-size="34" fill="#e6e9f5">Claude replies appeared only as each block completed; now stream_event</text>
+<text x="55" y="146" font-family="monospace" font-size="34" fill="#e6e9f5">deltas go ephemeral into ClaudeLiveTurn, so text grows live, unpersisted.</text>
+<path d="M55 175H1945 M1000 190V1140" stroke="#565f89" stroke-dasharray="8 8"/>
+<text x="55" y="230" font-family="monospace" font-size="22" font-weight="bold" letter-spacing="4" fill="#f7768e">BEFORE</text>
+<rect x="55" y="250" width="890" height="140" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="79" y="295" font-family="monospace" font-size="26" fill="#7aa2f7">claude-session-lib spawn.rs</text>
+<text x="79" y="340" font-family="monospace" font-size="23" fill="#f7768e">No --include-partial-messages: the CLI never streams.</text>
+<path d="M500 390v32" stroke="#565f89" stroke-width="3"/>
+<rect x="55" y="422" width="890" height="140" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="79" y="467" font-family="monospace" font-size="26" fill="#7aa2f7">CLI stdout</text>
+<text x="79" y="512" font-family="monospace" font-size="23" fill="#c0caf5">One complete assistant frame per finished content block.</text>
+<path d="M500 562v32" stroke="#565f89" stroke-width="3"/>
+<rect x="55" y="594" width="890" height="140" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="79" y="639" font-family="monospace" font-size="26" fill="#7aa2f7">ClaudeAdapter::classify</text>
+<text x="79" y="684" font-family="monospace" font-size="23" fill="#f7768e">_ =&gt; AgentOutput::Visible: a stream_event would be persisted</text>
+<text x="79" y="716" font-family="monospace" font-size="23" fill="#f7768e">as a transcript row and render as Unrecognized Message.</text>
+<path d="M500 734v32" stroke="#565f89" stroke-width="3"/>
+<rect x="55" y="766" width="890" height="140" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="79" y="811" font-family="monospace" font-size="26" fill="#7aa2f7">Session view</text>
+<text x="79" y="856" font-family="monospace" font-size="23" fill="#f7768e">Blank while Claude writes; each block appears all at once.</text>
+<text x="1055" y="230" font-family="monospace" font-size="22" font-weight="bold" letter-spacing="4" fill="#9ece6a">AFTER</text>
+<rect x="1055" y="250" width="890" height="140" rx="14" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1079" y="295" font-family="monospace" font-size="26" fill="#7aa2f7">claude-session-lib spawn.rs</text>
+<text x="1079" y="340" font-family="monospace" font-size="23" fill="#9ece6a">Passes --include-partial-messages: stream_event deltas flow.</text>
+<path d="M1500 390v32" stroke="#565f89" stroke-width="3"/>
+<rect x="1055" y="422" width="890" height="140" rx="14" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1079" y="467" font-family="monospace" font-size="26" fill="#7aa2f7">ClaudeAdapter::classify, proxy shim</text>
+<text x="1079" y="512" font-family="monospace" font-size="23" fill="#9ece6a">StreamEvent -&gt; AgentOutput::Ephemeral: never buffered or stored.</text>
+<text x="1079" y="544" font-family="monospace" font-size="23" fill="#c0caf5">ping, signature_delta, requesting status -&gt; Noop.</text>
+<path d="M1500 562v32" stroke="#565f89" stroke-width="3"/>
+<rect x="1055" y="594" width="890" height="140" rx="14" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1079" y="639" font-family="monospace" font-size="26" fill="#7aa2f7">broadcast_to_web_clients</text>
+<text x="1079" y="684" font-family="monospace" font-size="23" fill="#9ece6a">Ephemeral frames skip follow_wakes: no follower DB reads</text>
+<text x="1079" y="716" font-family="monospace" font-size="23" fill="#9ece6a">per streamed token.</text>
+<path d="M1500 734v32" stroke="#565f89" stroke-width="3"/>
+<rect x="1055" y="766" width="890" height="172" rx="14" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1079" y="811" font-family="monospace" font-size="26" fill="#7aa2f7">ClaudeLiveTurn (claude-codes StreamAssembler)</text>
+<text x="1079" y="856" font-family="monospace" font-size="23" fill="#c0caf5">Folds deltas by api_message_id and block index; each assistant</text>
+<text x="1079" y="888" font-family="monospace" font-size="23" fill="#c0caf5">frame finalizes its block, result clears the turn.</text>
+<text x="1079" y="920" font-family="monospace" font-size="23" fill="#e0af68">SECRET_MASK deltas -&gt; placeholder, not masked text.</text>
+<path d="M1500 938v32" stroke="#565f89" stroke-width="3"/>
+<rect x="1055" y="970" width="890" height="140" rx="14" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1079" y="1015" font-family="monospace" font-size="26" fill="#7aa2f7">render_live_assistant</text>
+<text x="1079" y="1060" font-family="monospace" font-size="23" fill="#9ece6a">A streaming card grows token by token, then hands off to</text>
+<text x="1079" y="1092" font-family="monospace" font-size="23" fill="#9ece6a">the durable assistant card as each block completes.</text>
+<text x="55" y="1172" font-family="monospace" font-size="22" fill="#a9b1d6">One ephemeral frame per delta (no coalescing yet); subagents do not stream; a reconnect drops partial text until the next frame.</text>
+</svg>
