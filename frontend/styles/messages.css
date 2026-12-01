@@ -644,98 +644,6 @@
     border-radius: 3px;
 }
 
-.init-badge.fast {
-    background: rgba(224, 175, 104, 0.2);
-    color: #e0af68;
-}
-
-/* Fast mode requested but unavailable (#1475): muted, not alarming — the
-   reason is in the tooltip. */
-.init-badge.fast-off {
-    color: var(--text-secondary);
-    opacity: 0.7;
-}
-
-/* System Message - Init */
-.system-message .message-subtype {
-    color: var(--text-secondary);
-    font-size: 0.85rem;
-}
-
-.init-info {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-}
-
-.init-main {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-}
-
-.init-row {
-    display: flex;
-    align-items: baseline;
-    gap: 0.75rem;
-}
-
-.init-label {
-    color: var(--text-secondary);
-    font-size: 0.85rem;
-    min-width: 80px;
-}
-
-.init-value {
-    color: var(--text-primary);
-    font-family: 'Courier New', monospace;
-    font-size: 0.9rem;
-}
-
-.init-value.model {
-    color: var(--accent);
-    font-weight: 500;
-}
-
-.init-value.path {
-    color: var(--success);
-    word-break: break-all;
-}
-
-.init-details {
-    display: flex;
-    gap: 1rem;
-    flex-wrap: wrap;
-    padding-top: 0.5rem;
-    border-top: 1px solid var(--border);
-}
-
-.detail-group {
-    display: flex;
-    align-items: center;
-    gap: 0.35rem;
-    padding: 0.35rem 0.6rem;
-    background: rgba(0, 0, 0, 0.2);
-    border-radius: 4px;
-    cursor: help;
-    transition: background 0.2s;
-}
-
-.detail-group:hover {
-    background: rgba(122, 162, 247, 0.15);
-}
-
-.detail-count {
-    font-weight: 600;
-    color: var(--accent);
-    font-size: 0.9rem;
-}
-
-.detail-label {
-    color: var(--text-secondary);
-    font-size: 0.8rem;
-}
-
 /* Assistant Message */
 .assistant-message .model-name {
     color: var(--text-secondary);
@@ -2077,12 +1985,6 @@
     margin-bottom: 0.25rem;
 }
 
-.init-directory-list {
-    padding: 0.5rem;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-}
-
 /* Commentary narrates tool work; final and partial answers keep normal weight. */
 .codex-commentary .assistant-text {
     color: var(--text-muted);
@@ -2093,4 +1995,10 @@
     font-size: 0.75rem;
     text-align: right;
     padding: 0.2rem 0.75rem;
+}
+
+.codex-command-meta {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.5rem;
 }

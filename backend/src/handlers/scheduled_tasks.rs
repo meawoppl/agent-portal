@@ -455,24 +455,34 @@ pub async fn list_runs_handler(
         .first::<Uuid>(&mut conn)
         .map_err(|_| AppError::NotFound("scheduled task"))?;
 
-    use crate::schema::sessions;
-    let runs: Vec<Session> = sessions::table
+    use crate::schema::{pending_permission_requests, sessions};
+    let awaiting_permission = diesel::dsl::exists(
+        pending_permission_requests::table
+            .filter(pending_permission_requests::session_id.eq(sessions::id)),
+    );
+    let runs = sessions::table
         .filter(sessions::scheduled_task_id.eq(task_id))
         .order(sessions::created_at.desc())
         .limit(50)
-        .load(&mut conn)?;
+        .select((Session::as_select(), awaiting_permission))
+        .load::<(Session, bool)>(&mut conn)?;
 
     Ok(Json(ScheduledTaskRunsResponse {
-        runs: runs.iter().map(run_info).collect(),
+        runs: runs
+            .iter()
+            .map(|(session, awaiting_permission)| run_info(session, *awaiting_permission))
+            .collect(),
     }))
 }
 
-fn run_info(s: &Session) -> ScheduledTaskRun {
+fn run_info(s: &Session, awaiting_permission: bool) -> ScheduledTaskRun {
+    let active = s.status == shared::SessionStatus::Active.as_str();
     ScheduledTaskRun {
         session_id: s.id,
         user_id: s.user_id,
         started_at: s.created_at.and_utc().to_rfc3339(),
-        active: s.status == shared::SessionStatus::Active.as_str(),
+        active,
+        awaiting_permission: active && awaiting_permission,
         archived: s.archived_at.is_some(),
     }
 }

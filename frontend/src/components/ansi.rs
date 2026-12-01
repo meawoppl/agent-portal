@@ -215,7 +215,12 @@ fn collapse_carriage_returns(raw: &str) -> std::borrow::Cow<'_, str> {
     }
     let collapsed = raw
         .split('\n')
-        .map(|line| line.rsplit('\r').next().unwrap_or(line))
+        .map(|line| {
+            // CRLF ends a line. A trailing CR can also be left behind when
+            // an expandable preview cuts at the following LF.
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            line.rsplit('\r').next().unwrap_or(line)
+        })
         .collect::<Vec<_>>()
         .join("\n");
     std::borrow::Cow::Owned(collapsed)
@@ -505,6 +510,21 @@ mod tests {
         let segs = styled("10%\r55%\r100% done\nnext line");
         assert_eq!(segs.len(), 1);
         assert_eq!(segs[0].text, "100% done\nnext line");
+    }
+
+    #[test]
+    fn crlf_output_preserves_plain_and_styled_lines() {
+        assert_eq!(
+            styled("\x1b[32mPASS\x1b[0m\r\nnext line\r\n"),
+            styled("\x1b[32mPASS\x1b[0m\nnext line\n")
+        );
+    }
+
+    #[test]
+    fn crlf_preview_keeps_the_final_redraw() {
+        let segments = styled("10%\r100% done\r\nnext line\r");
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, "100% done\nnext line");
     }
 
     #[test]

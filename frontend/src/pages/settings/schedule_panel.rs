@@ -93,7 +93,9 @@ fn run_link(run: &ScheduledTaskRun) -> Html {
     html! {
         <li class="schedule-run" key={run.session_id.to_string()}>
             <time datetime={run.started_at.clone()}>{ label }</time>
-            if run.active {
+            if run.awaiting_permission {
+                <span class="schedule-run-live schedule-run-awaiting">{ "Waiting for approval" }</span>
+            } else if run.active {
                 <span class="schedule-run-live">{ "running" }</span>
             }
             { target }

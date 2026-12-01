@@ -243,6 +243,16 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
             if parts.is_empty() {
                 return html! {};
             }
+            if *category == GroupCategory::Portal {
+                return html! {
+                    <div class="claude-message portal-message portal-activity" title={ts.unwrap_or_default()}>
+                        <div class="message-body grouped-message-body">
+                            { for parts.into_iter() }
+                        </div>
+                    </div>
+                };
+            }
+
             let visible_count = parts.len();
             // Codex output reaches here under either the `Codex` or the
             // `Assistant` category, both carrying the plain `Codex` identity label.

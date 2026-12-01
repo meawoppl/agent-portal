@@ -7,10 +7,9 @@ use shared::fmt::format_duration;
 use yew::prelude::*;
 
 /// A human-readable phrase for why fast mode couldn't serve (#1475), shown in
-/// the "Fast off" tooltip. Shared by the result footer and the init bar so the
-/// two never drift. Unknown/novel reasons fall back to the raw code so nothing
-/// is silently swallowed.
-pub(super) fn fast_mode_disabled_label(reason: &shared::FastModeDisabledReason) -> String {
+/// the result footer's "Fast off" tooltip. Unknown/novel reasons fall back to
+/// the raw code so nothing is silently swallowed.
+fn fast_mode_disabled_label(reason: &shared::FastModeDisabledReason) -> String {
     use shared::FastModeDisabledReason as R;
     match reason {
         R::Free => "requires a paid plan",

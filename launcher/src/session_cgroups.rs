@@ -29,22 +29,8 @@ mod linux {
 
     pub fn initialize() {
         let result = (|| -> Result<()> {
-            let manager = std::process::Command::new("systemctl")
-                .args([
-                    "--user",
-                    "show",
-                    "--property=MainPID",
-                    "--value",
-                    "agent-portal.service",
-                ])
-                .output()?;
             anyhow::ensure!(
-                manager.status.success()
-                    && String::from_utf8_lossy(&manager.stdout)
-                        .trim()
-                        .parse::<u32>()
-                        .ok()
-                        == Some(std::process::id()),
+                crate::service::is_systemd_main_process()?,
                 "this process is not the systemd launcher's MainPID"
             );
             let membership = std::fs::read_to_string("/proc/self/cgroup")?;

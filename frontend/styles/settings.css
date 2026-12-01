@@ -1725,6 +1725,10 @@
     font-size: 0.72rem;
 }
 
+.schedule-run-awaiting {
+    color: var(--warning);
+}
+
 .schedule-run a {
     margin-left: auto;
     color: var(--accent);

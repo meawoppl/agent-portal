@@ -28,14 +28,22 @@ pub fn render_portal_message(
         .collect::<Vec<_>>()
         .join("\n\n");
     html! {
-        <div class="claude-message portal-message">
-            <div class="message-header" title={timestamp.unwrap_or_default().to_string()}>
-                <span class="message-type-badge portal">{ if msg.automated { "Automated" } else { "Portal" } }</span>
-                if !copy_text.is_empty() {
-                    <CopyButton text={copy_text} title="Copy portal text" />
+        <div class={classes!("claude-message", "portal-message", (!msg.automated).then_some("portal-activity"))}
+             title={timestamp.unwrap_or_default().to_string()}>
+            if msg.automated {
+                <div class="message-header">
+                    <span class="message-type-badge portal">{ "Automated" }</span>
+                    if !copy_text.is_empty() {
+                        <CopyButton text={copy_text.clone()} title="Copy portal text" />
+                    }
+                </div>
+            }
+            <div class="message-body">
+                if !msg.automated && !copy_text.is_empty() {
+                    <span class="portal-activity-copy"><CopyButton text={copy_text} title="Copy portal text" /></span>
                 }
+                { render_portal_message_content(msg, session_id, continuation_statuses, on_schedule_continuation) }
             </div>
-            <div class="message-body">{ render_portal_message_content(msg, session_id, continuation_statuses, on_schedule_continuation) }</div>
         </div>
     }
 }
