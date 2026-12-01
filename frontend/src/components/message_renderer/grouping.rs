@@ -670,8 +670,10 @@ pub fn thinking_chip_starts<G: std::borrow::Borrow<MessageGroup>>(
 
 fn is_transcript_noise(frame: &AgentFrame) -> bool {
     match frame {
+        // `vcs_state_changed` is the CLI telling hosts the repo's branch or
+        // dirty state moved; the session header already shows the branch.
         AgentFrame::Claude(ClaudeMessage::System(msg)) => {
-            msg.subtype.as_str() == "commands_changed"
+            msg.subtype.as_str() == "commands_changed" || msg.is_vcs_state_changed()
         }
         AgentFrame::Claude(ClaudeMessage::Portal(portal)) => {
             super::group_renderer::is_reconnect_notice(portal)
