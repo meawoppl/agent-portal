@@ -435,6 +435,7 @@ async fn shutdown_signal(app_state: Arc<AppState>) {
 
     // Give clients a moment to receive the message
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    operational_metrics::flush_disconnects();
     tracing::info!("Shutdown complete");
 }
 
