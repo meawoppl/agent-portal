@@ -222,6 +222,7 @@ pub(crate) async fn snapshot(state: std::sync::Arc<crate::AppState>) {
         db_pool_idle = pool.idle_connections,
         db_pool_in_use = pool.connections.saturating_sub(pool.idle_connections),
         db_pool_capacity = state.db_pool.max_size(),
+        db_pool_pending_checkouts = state.db_pool.pending_checkouts(),
         db_pool_timeouts = POOL_TIMEOUTS.swap(0, Relaxed),
         client_sockets,
         session_sockets,

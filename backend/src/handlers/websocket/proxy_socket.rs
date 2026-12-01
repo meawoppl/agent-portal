@@ -44,6 +44,7 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
     let cancel = rx.cancellation_token();
 
     let writer_cancel = cancel.clone();
+    let writer_reason = tx.close_reason();
     let writer_pool = db_pool.clone();
     let send_task = tokio::spawn(async move {
         let mut bound_session = None;
@@ -88,6 +89,7 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
                     Ok(())
                 })();
                 if sanitized.is_err() {
+                    let _ = writer_reason.set("redaction_unavailable");
                     warn!(
                         "{}: proxy input held until current rules are available",
                         crate::markers::SECRET_REDACTION_FAILED
@@ -96,6 +98,7 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
                 }
             }
             if ws_sender.send(msg).await.is_err() {
+                let _ = writer_reason.set("write_failed");
                 break;
             }
         }

@@ -79,7 +79,8 @@ pub async fn handle_tunnel_data_socket(socket: WebSocket, app_state: Arc<AppStat
     lifetime.session_id = uuid::Uuid::parse_str(&ticket.session_key).ok();
     let session_manager = &app_state.session_manager;
     let (tx, mut rx) = conn_channel::<TunnelFrame>(DATA_PLANE_CHANNEL_CAPACITY);
-    lifetime.cancellation_reason = Some(tx.close_reason());
+    let send_reason = tx.close_reason();
+    lifetime.cancellation_reason = Some(send_reason.clone());
     let cancel = rx.cancellation_token();
 
     // Generation-guarded: refuses a ticket replayed from a connection that has
@@ -108,6 +109,7 @@ pub async fn handle_tunnel_data_socket(socket: WebSocket, app_state: Arc<AppStat
                 frame = rx.recv() => match frame {
                     Some(frame) => {
                         if ws_sender.send(frame).await.is_err() {
+                            let _ = send_reason.set("write_failed");
                             break;
                         }
                     }
