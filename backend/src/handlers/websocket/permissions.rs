@@ -302,6 +302,7 @@ mod db_tests {
         let mut conn = state.conn().unwrap();
         let user = insert_user(&mut conn, "scheduled-approval");
         let session = insert_session(&mut conn, user.id, "scheduled reuse");
+        let other = insert_session(&mut conn, user.id, "concurrent session");
         let token = |conn: &mut diesel::PgConnection| {
             issue_proxy_token(
                 conn,
@@ -317,10 +318,10 @@ mod db_tests {
         };
         let original = token(&mut conn);
         link_token_to_session(&mut conn, &original, session.id);
-        let put_pending = |conn: &mut diesel::PgConnection, request_id: &str| {
+        let put_pending = |conn: &mut diesel::PgConnection, session_id: Uuid, request_id: &str| {
             diesel::insert_into(pending::table)
                 .values(crate::models::NewPendingPermissionRequest {
-                    session_id: session.id,
+                    session_id,
                     request_id: request_id.into(),
                     tool_name: "Bash".into(),
                     input: serde_json::Value::Null,
@@ -329,7 +330,8 @@ mod db_tests {
                 .execute(conn)
                 .unwrap();
         };
-        put_pending(&mut conn, "before-timeout");
+        put_pending(&mut conn, session.id, "before-timeout");
+        put_pending(&mut conn, other.id, "unrelated-live-request");
         diesel::update(pending::table.filter(pending::session_id.eq(session.id)))
             .set(
                 pending::created_at
@@ -352,9 +354,30 @@ mod db_tests {
                 .as_deref(),
             Some("before-timeout")
         );
-        link_token_to_session(&mut conn, &resumed, session.id);
+        assert_eq!(
+            pending::table
+                .filter(pending::session_id.eq(other.id))
+                .select(pending::request_id)
+                .first::<String>(&mut conn)
+                .unwrap(),
+            "unrelated-live-request"
+        );
 
-        put_pending(&mut conn, "new-live-request");
+        put_pending(&mut conn, session.id, "new-live-request");
+        diesel::update(pending::table.filter(pending::session_id.eq(session.id)))
+            .set(
+                pending::created_at
+                    .eq(chrono::Utc::now().naive_utc() + chrono::Duration::minutes(1)),
+            )
+            .execute(&mut conn)
+            .unwrap();
+        // A second registration racing with a newer request cannot delete it,
+        // even before the new launch token is bound.
+        assert_eq!(
+            remove_permissions_before_scheduled_launch(&mut conn, session.id, &resumed).unwrap(),
+            None
+        );
+        link_token_to_session(&mut conn, &resumed, session.id);
         assert_eq!(
             remove_permissions_before_scheduled_launch(&mut conn, session.id, &resumed).unwrap(),
             None
