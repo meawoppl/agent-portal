@@ -369,24 +369,18 @@ fn muse_catalog_messages(user_id: Uuid) -> Vec<DemoMessage> {
             }),
         ));
     };
-    for (state, extra) in [
-        ("proposed", fixture_json!({"task_kind":"tool.bash"})),
-        ("started", fixture_json!({})),
-        (
-            "side_effect_intent",
-            fixture_json!({"operation":"tool:bash","policy_decision":"allow:policy"}),
-        ),
-    ] {
-        let mut event = fixture_json!({"kind":state,"task_id":"catalog-bash"});
-        event
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        record(
-            &format!("task.lifecycle.{state}"),
-            fixture_json!({"event":event}),
-        );
-    }
+    record(
+        "task.lifecycle.proposed",
+        fixture_json!({"event":{"kind":"proposed","task_id":"catalog-bash","task_kind":"tool.bash"}}),
+    );
+    record(
+        "task.lifecycle.started",
+        fixture_json!({"event":{"kind":"started","task_id":"catalog-bash"}}),
+    );
+    record(
+        "task.lifecycle.side_effect_intent",
+        fixture_json!({"event":{"kind":"side_effect_intent","task_id":"catalog-bash","operation":"tool:bash","policy_decision":"allow:policy"}}),
+    );
     record(
         "tool.result",
         fixture_json!({
