@@ -1,0 +1,96 @@
+/* A shared reading surface for agent output across all session types. */
+:root {
+    --portal-surface: #222533;
+    --portal-selected: #2c3040;
+    --portal-outline: #393d50;
+}
+
+body {
+    font-family: Inter, system-ui, sans-serif;
+}
+
+.session-view-messages {
+    padding-inline: max(1rem, calc((100% - 820px) / 2));
+}
+
+.claude-message:is(.assistant-message, .muse-message, .antigravity-message) {
+    background: transparent;
+    border: 0;
+    border-top: 1px solid var(--portal-outline);
+    border-radius: 0;
+    margin-bottom: 1rem;
+}
+
+.claude-message:is(.assistant-message, .muse-message, .antigravity-message) .message-header {
+    background: transparent;
+    border: 0;
+    padding: 0.9rem 0 0.35rem;
+}
+
+.claude-message:is(.assistant-message, .muse-message, .antigravity-message) .message-body {
+    padding: 0.25rem 0 0.65rem;
+}
+
+.message-type-badge:is(.assistant, .muse, .antigravity) {
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 0.9rem;
+    font-weight: 650;
+    text-transform: none;
+    letter-spacing: 0;
+    padding: 0;
+}
+
+.claude-message.user-message {
+    border: 0;
+    background: var(--portal-selected);
+    border-radius: 10px;
+    width: fit-content;
+    max-width: min(100%, 68ch);
+    margin-inline-start: auto;
+}
+
+.claude-message.user-message .message-header {
+    background: transparent;
+    border-bottom: 0;
+}
+
+.claude-message.user-message .message-type-badge.user {
+    background: transparent;
+    color: var(--text-primary);
+    text-transform: none;
+    font-size: 0.85rem;
+    padding: 0;
+}
+
+.session-rail .session-pill {
+    background: transparent;
+    border-color: transparent;
+    border-radius: 8px;
+    box-shadow: none;
+}
+
+.session-rail .session-pill:hover,
+.session-rail .session-pill.focused {
+    background: var(--portal-selected);
+    border-color: var(--portal-outline);
+    box-shadow: none;
+}
+
+.session-rail .pill-watermark {
+    opacity: 0.12;
+}
+
+.antigravity-failure,
+.system-notice.error,
+.system-notice.warning {
+    border: 1px solid var(--portal-outline);
+    background: var(--portal-surface);
+    border-radius: 8px;
+}
+
+@media (max-width: 700px) {
+    .session-view-messages {
+        padding-inline: 1rem;
+    }
+}
