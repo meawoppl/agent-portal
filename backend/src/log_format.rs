@@ -30,7 +30,7 @@ pub(crate) fn init() {
     }
 }
 
-struct FlatJson;
+pub(crate) struct FlatJson;
 
 impl<S, N> FormatEvent<S, N> for FlatJson
 where

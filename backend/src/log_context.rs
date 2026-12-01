@@ -242,17 +242,21 @@ pub(crate) mod tests {
     #[derive(Clone, Default)]
     struct Buffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
     std::thread_local! {
-        static CAPTURE: std::cell::RefCell<Option<Buffer>> = const { std::cell::RefCell::new(None) };
+        static CAPTURE: std::cell::RefCell<Option<(Buffer, bool)>> = const { std::cell::RefCell::new(None) };
     }
 
     /// Writes each formatted event into the calling thread's capture buffer,
     /// if one is active, and discards it otherwise.
-    struct ThreadCapture;
+    struct ThreadCapture {
+        json: bool,
+    }
     impl std::io::Write for ThreadCapture {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             CAPTURE.with(|slot| {
-                if let Some(buffer) = slot.borrow().as_ref() {
-                    buffer.0.lock().unwrap().extend_from_slice(bytes);
+                if let Some((buffer, json)) = slot.borrow().as_ref() {
+                    if *json == self.json {
+                        buffer.0.lock().unwrap().extend_from_slice(bytes);
+                    }
                 }
             });
             Ok(bytes.len())
@@ -270,19 +274,24 @@ pub(crate) mod tests {
     /// threads could leave a callsite cached as uninterested, so a test's own
     /// log line silently went missing. Tests must not install scoped
     /// subscribers (`with_default`, `with_subscriber`) for the same reason.
-    fn begin_capture() -> Buffer {
+    fn begin_capture(json: bool) -> Buffer {
         static INSTALL: std::sync::Once = std::sync::Once::new();
         INSTALL.call_once(|| {
-            let subscriber = tracing_subscriber::fmt()
+            use tracing_subscriber::prelude::*;
+            let text = tracing_subscriber::fmt::layer()
                 .without_time()
                 .with_ansi(false)
-                .with_writer(|| ThreadCapture)
-                .finish();
+                .with_writer(|| ThreadCapture { json: false });
+            let json = tracing_subscriber::fmt::layer()
+                .fmt_fields(tracing_subscriber::fmt::format::JsonFields::new())
+                .event_format(crate::log_format::FlatJson)
+                .with_writer(|| ThreadCapture { json: true });
+            let subscriber = tracing_subscriber::registry().with(text).with(json);
             tracing::subscriber::set_global_default(subscriber)
                 .expect("backend unit tests install no other global subscriber");
         });
         let output = Buffer::default();
-        CAPTURE.with(|slot| *slot.borrow_mut() = Some(output.clone()));
+        CAPTURE.with(|slot| *slot.borrow_mut() = Some((output.clone(), json)));
         output
     }
 
@@ -294,7 +303,7 @@ pub(crate) mod tests {
 
     /// Run `f` and return what it logged on this thread.
     pub(crate) fn capture(f: impl FnOnce()) -> String {
-        let output = begin_capture();
+        let output = begin_capture(false);
         f();
         end_capture(output)
     }
@@ -303,9 +312,32 @@ pub(crate) mod tests {
     /// a current-thread runtime (`#[tokio::test]`'s default), where every poll
     /// of `f` happens on the capturing thread.
     pub(crate) async fn capture_async(f: impl std::future::Future<Output = ()>) -> String {
-        let output = begin_capture();
+        let output = begin_capture(false);
         f.await;
         end_capture(output)
+    }
+
+    #[test]
+    fn json_flattens_nested_and_late_recorded_span_fields() {
+        let output = begin_capture(true);
+        let request = tracing::info_span!(
+            "request_example",
+            request_id = "rid-1",
+            status = tracing::field::Empty
+        );
+        request.record("status", 503_u16);
+        request.in_scope(|| {
+            tracing::info_span!("socket_example", session_id = "session-1").in_scope(|| {
+                tracing::warn!(retryable = false, "example failure");
+            });
+        });
+        let line = end_capture(output);
+        let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(event["request_id"], "rid-1");
+        assert_eq!(event["session_id"], "session-1");
+        assert_eq!(event["status"], 503);
+        assert_eq!(event["retryable"], false);
+        assert_eq!(event["message"], "example failure");
     }
 
     #[test]
