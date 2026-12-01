@@ -278,16 +278,6 @@
     white-space: nowrap;
 }
 
-/* Muse turn card: blue agent stripe, mirroring the codex/portal/user
-   left-accent treatment so muse reads as its own agent, not an assistant. */
-.muse-message {
-    border-left: 3px solid var(--accent);
-}
-
-.antigravity-message {
-    border-left: 3px solid #bb9af7;
-}
-
 .antigravity-error {
     color: var(--error);
 }

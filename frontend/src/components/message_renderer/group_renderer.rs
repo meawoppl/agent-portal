@@ -159,7 +159,7 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                     return html! {};
                 }
                 return html! {
-                    <div class="claude-message muse-message muse-task-card" title={ts.unwrap_or_default()}>
+                    <div class="claude-message assistant-message muse-task-card" title={ts.unwrap_or_default()}>
                         <div class="message-header">
                             <span class="message-type-badge muse">{ "Muse" }</span>
                         </div>
@@ -180,7 +180,7 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                 }
                 let visible_count = parts.len();
                 return html! {
-                    <div class="claude-message antigravity-message" title={ts.unwrap_or_default()}>
+                    <div class="claude-message assistant-message" title={ts.unwrap_or_default()}>
                         <div class="message-header">
                             <span class={classes!("message-type-badge", badge_class.clone())}>{ label }</span>
                             if visible_count > 1 {

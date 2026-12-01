@@ -280,7 +280,7 @@ pub fn render_antigravity_frame(value: &Value) -> Html {
         return html! {};
     }
     html! {
-        <div class="claude-message antigravity-message">
+        <div class="claude-message assistant-message">
             <div class="message-header">
                 <span class="message-type-badge antigravity">{ "Antigravity" }</span>
             </div>

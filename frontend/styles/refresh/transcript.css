@@ -30,9 +30,7 @@ html[data-ui="apple"] .claude-message .message-body {
 /* Prose stays on a light glass layer. Do not blur every streamed message:
    long transcripts should not create hundreds of composited backdrop layers. */
 html[data-ui="apple"] .assistant-message,
-html[data-ui="apple"] .codex-group,
-html[data-ui="apple"] .muse-message,
-html[data-ui="apple"] .antigravity-message {
+html[data-ui="apple"] .codex-group {
     background: var(--refresh-glass-thin);
     border-color: var(--border);
 }
