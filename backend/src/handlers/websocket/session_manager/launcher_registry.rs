@@ -174,7 +174,10 @@ impl SessionManager {
             "Registering launcher: {} ({}) (gen={})",
             connection.launcher_name, launcher_id, gen
         );
-        self.launchers.insert(launcher_id, connection);
+        if let Some(previous) = self.launchers.insert(launcher_id, connection) {
+            previous.sender.set_close_reason("superseded");
+            previous.cancel.cancel();
+        }
         // Push signal so open dashboards reflect the launcher coming
         // online without a refresh (#710).
         self.broadcast_to_user(&user_id, shared::ServerToClient::LaunchersChanged);

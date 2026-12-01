@@ -37,7 +37,7 @@ pub fn require_admin(
     let user = crate::auth::extract_user(app_state, Some(headers), cookies)?;
 
     if !user.is_admin {
-        warn!("Non-admin user {} attempted admin access", user.email);
+        warn!("Non-admin user {} attempted admin access", user.id);
         return Err(AppError::Forbidden);
     }
 
@@ -109,7 +109,7 @@ pub async fn get_stats(
     cookies: Cookies,
 ) -> Result<Json<AdminStats>, AppError> {
     let admin = require_admin(&app_state, &headers, &cookies)?;
-    info!("Admin {} requested system stats", admin.email);
+    info!("Admin {} requested system stats", admin.id);
 
     let mut conn = app_state.conn()?;
 
@@ -197,7 +197,7 @@ pub async fn list_users(
     cookies: Cookies,
 ) -> Result<Json<AdminUsersResponse>, AppError> {
     let admin = require_admin(&app_state, &headers, &cookies)?;
-    info!("Admin {} requested user list", admin.email);
+    info!("Admin {} requested user list", admin.id);
 
     let mut conn = app_state.conn()?;
 
@@ -249,7 +249,7 @@ pub async fn update_user(
     if user_id == admin.id && update.is_admin == Some(false) {
         warn!(
             "Admin {} attempted to remove their own admin status",
-            admin.email
+            admin.id
         );
         return Err(AppError::BadRequest(
             "admin cannot remove their own admin status",
@@ -258,10 +258,7 @@ pub async fn update_user(
 
     // Prevent admin from disabling themselves
     if user_id == admin.id && update.disabled == Some(true) {
-        warn!(
-            "Admin {} attempted to disable their own account",
-            admin.email
-        );
+        warn!("Admin {} attempted to disable their own account", admin.id);
         return Err(AppError::BadRequest(
             "admin cannot disable their own account",
         ));
@@ -269,11 +266,15 @@ pub async fn update_user(
 
     let mut conn = app_state.conn()?;
 
-    // Get target user for logging
-    let target_user: User = schema::users::table
+    schema::users::table
         .find(user_id)
-        .first(&mut conn)
-        .map_err(|_| AppError::NotFound("user"))?;
+        .select(schema::users::id)
+        .first::<Uuid>(&mut conn)
+        .optional()?
+        .ok_or(AppError::NotFound("user"))?;
+
+    let changed =
+        update.is_admin.is_some() || update.disabled.is_some() || update.ban_reason.is_some();
 
     // Build update query
     if let Some(is_admin_val) = update.is_admin {
@@ -283,7 +284,7 @@ pub async fn update_user(
             .map_err(|e| admin_db_query("Failed to update user admin status", e))?;
         info!(
             "Admin {} set is_admin={} for user {}",
-            admin.email, is_admin_val, target_user.email
+            admin.id, is_admin_val, user_id
         );
     }
 
@@ -294,7 +295,7 @@ pub async fn update_user(
             .map_err(|e| admin_db_query("Failed to update user disabled status", e))?;
         info!(
             "Admin {} set disabled={} for user {}",
-            admin.email, disabled_val, target_user.email
+            admin.id, disabled_val, user_id
         );
 
         // If banning, revoke all tokens and delete all sessions/data
@@ -311,7 +312,7 @@ pub async fn update_user(
             if revoked_count > 0 {
                 info!(
                     "Revoked {} proxy tokens for banned user {}",
-                    revoked_count, target_user.email
+                    revoked_count, user_id
                 );
             }
 
@@ -329,7 +330,7 @@ pub async fn update_user(
             if deleted_sessions > 0 {
                 info!(
                     "Deleted {} sessions, {} messages, {} members for banned user {}",
-                    deleted_sessions, deleted_messages, deleted_members, target_user.email
+                    deleted_sessions, deleted_messages, deleted_members, user_id
                 );
             }
         }
@@ -341,10 +342,18 @@ pub async fn update_user(
             .set(schema::users::ban_reason.eq(reason.as_ref()))
             .execute(&mut conn)
             .map_err(|e| admin_db_query("Failed to update ban reason", e))?;
-        info!(
-            "Admin {} set ban_reason for user {}",
-            admin.email, target_user.email
-        );
+        info!("Admin {} set ban_reason for user {}", admin.id, user_id);
+    }
+
+    if changed {
+        crate::audit::record(
+            &mut conn,
+            Some(admin.id),
+            Some(user_id),
+            crate::audit::Action::AdminUserChanged,
+            "success",
+            None,
+        )?;
     }
 
     Ok(EmptyResponse::NO_CONTENT)
@@ -360,7 +369,7 @@ pub async fn list_sessions(
     cookies: Cookies,
 ) -> Result<Json<AdminSessionsResponse>, AppError> {
     let admin = require_admin(&app_state, &headers, &cookies)?;
-    info!("Admin {} requested sessions list", admin.email);
+    info!("Admin {} requested sessions list", admin.id);
 
     let mut conn = app_state.conn()?;
 
@@ -423,9 +432,18 @@ pub async fn delete_session(
     // and ensures the launcher cannot retain a process for a deleted session.
     super::sessions::close_session(&app_state, conn, &session).await?;
 
+    crate::audit::observe(
+        &app_state,
+        Some(admin.id),
+        Some(session_id),
+        crate::audit::Action::AdminSessionClosed,
+        "success",
+        None,
+    );
+
     info!(
         "Admin {} closed session {} ({}) - cost ${:.4} recorded",
-        admin.email, session_id, session.session_name, session.total_cost_usd
+        admin.id, session_id, session.session_name, session.total_cost_usd
     );
 
     Ok(EmptyResponse::NO_CONTENT)

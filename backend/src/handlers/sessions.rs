@@ -592,9 +592,17 @@ pub async fn add_session_member(
         role: req.role.as_str().to_string(),
     };
 
-    diesel::insert_into(session_members::table)
-        .values(&new_member)
-        .execute(&mut conn)?;
+    conn.transaction::<_, AppError, _>(|conn| {
+        diesel::insert_into(session_members::table)
+            .values(&new_member)
+            .execute(conn)?;
+        crate::audit::session_access(
+            conn,
+            current_user_id,
+            session_id,
+            crate::audit::SessionAccess::MemberAdded(target_user_id),
+        )
+    })?;
 
     Ok(EmptyResponse::CREATED)
 }
@@ -628,16 +636,24 @@ pub async fn remove_session_member(
 
     ensure_owner_not_self_removal(is_owner, current_user_id, target_user_id)?;
 
-    let deleted = diesel::delete(
-        session_members::table
-            .filter(session_members::session_id.eq(session_id))
-            .filter(session_members::user_id.eq(target_user_id)),
-    )
-    .execute(&mut conn)?;
+    conn.transaction::<_, AppError, _>(|conn| {
+        let deleted = diesel::delete(
+            session_members::table
+                .filter(session_members::session_id.eq(session_id))
+                .filter(session_members::user_id.eq(target_user_id)),
+        )
+        .execute(conn)?;
 
-    if deleted == 0 {
-        return Err(AppError::NotFound("Member not found"));
-    }
+        if deleted == 0 {
+            return Err(AppError::NotFound("Member not found"));
+        }
+        crate::audit::session_access(
+            conn,
+            current_user_id,
+            session_id,
+            crate::audit::SessionAccess::MemberRemoved(target_user_id),
+        )
+    })?;
 
     Ok(EmptyResponse::NO_CONTENT)
 }
@@ -663,17 +679,25 @@ pub async fn update_session_member_role(
 
     ensure_not_self_role_change(current_user_id, target_user_id)?;
 
-    let updated = diesel::update(
-        session_members::table
-            .filter(session_members::session_id.eq(session_id))
-            .filter(session_members::user_id.eq(target_user_id)),
-    )
-    .set(session_members::role.eq(req.role.as_str()))
-    .execute(&mut conn)?;
+    conn.transaction::<_, AppError, _>(|conn| {
+        let updated = diesel::update(
+            session_members::table
+                .filter(session_members::session_id.eq(session_id))
+                .filter(session_members::user_id.eq(target_user_id)),
+        )
+        .set(session_members::role.eq(req.role.as_str()))
+        .execute(conn)?;
 
-    if updated == 0 {
-        return Err(AppError::NotFound("Member not found"));
-    }
+        if updated == 0 {
+            return Err(AppError::NotFound("Member not found"));
+        }
+        crate::audit::session_access(
+            conn,
+            current_user_id,
+            session_id,
+            crate::audit::SessionAccess::MemberRoleChanged(target_user_id),
+        )
+    })?;
 
     Ok(EmptyResponse::OK)
 }

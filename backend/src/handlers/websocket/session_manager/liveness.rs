@@ -80,10 +80,12 @@ impl SessionManager {
                 if conn.gen != *gen {
                     continue; // superseded since we looked
                 }
+                let sender = conn.sender.clone();
                 let cancel = conn.cancel.clone();
                 let log_span = conn.log_span.clone();
                 drop(conn);
                 let _context = log_span.enter();
+                sender.set_close_reason("liveness_evicted");
                 if self.evict_dead_connection(key, *gen, &cancel) {
                     warn!(
                         "Liveness sweep: proxy connection for session {} silent > {}s; evicted",
@@ -110,6 +112,7 @@ impl SessionManager {
                 if conn.gen != *gen {
                     continue;
                 }
+                let sender = conn.sender.clone();
                 let cancel = conn.cancel.clone();
                 let log_span = conn.log_span.clone();
                 drop(conn);
@@ -121,6 +124,7 @@ impl SessionManager {
                     );
                     launchers_evicted += 1;
                 }
+                sender.set_close_reason("liveness_evicted");
                 cancel.cancel();
             }
         }

@@ -244,6 +244,7 @@ pub async fn run_archive_sweep(app_state: Arc<AppState>) {
     let Some(runtime) = app_state.archive.clone() else {
         return;
     };
+    crate::operational_metrics::archive_ran();
     let db_pool = app_state.db_pool.clone();
     match tokio::task::spawn_blocking(move || archive_pending_sessions(&db_pool, &runtime)).await {
         Ok(Ok((archived, failed))) => {
@@ -1115,6 +1116,7 @@ pub async fn purge_expired_device_codes(app_state: Arc<AppState>) {
 
 /// Run retention cleanup: delete old messages and truncate per-session counts
 pub async fn run_retention_cleanup(app_state: Arc<AppState>) {
+    crate::operational_metrics::retention_ran();
     use handlers::retention::RetentionConfig;
 
     let manager = app_state.session_manager.clone();

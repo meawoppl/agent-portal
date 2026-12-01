@@ -18,9 +18,11 @@ use uuid::Uuid;
 
 #[tracing::instrument(
     skip_all,
-    fields(user, user_id, session_name, session_id, computer, owner, owner_id)
+    fields(user_id, session_name, session_id, computer, owner_id)
 )]
 pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) {
+    use crate::operational_metrics::{SocketKind, SocketLifetime};
+    let mut lifetime = SocketLifetime::new(SocketKind::Session);
     let session_manager = app_state.session_manager.clone();
     let db_pool = app_state.db_pool.clone();
     let conn = ws_bridge::server::into_connection::<SessionEndpoint>(socket);
@@ -29,6 +31,7 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
     let (tx, mut rx) =
         super::session_manager::conn_channel::<ServerToProxy>(super::PROXY_CHANNEL_CAPACITY);
 
+    lifetime.cancellation_reason = Some(tx.close_reason());
     let mut session_key: Option<SessionId> = None;
     let mut db_session_id: Option<Uuid> = None;
     let mut owner_id = None;
@@ -106,9 +109,7 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
                 None => break,
             },
             _ = cancel.cancelled() => {
-                warn!(
-                    "Proxy connection force-closed by server (evicted)"
-                );
+                lifetime.reason = "server_closed";
                 break;
             }
         };
@@ -136,7 +137,9 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
                         &mut owner_id,
                     )
                 });
+                lifetime.session_id = db_session_id;
                 if flow.is_break() {
+                    lifetime.reason = "registration_rejected";
                     // Registration failed (auth bypass / wrong token / no
                     // token) — RegisterAck { success: false } has already
                     // been queued; break so the WS closes cleanly without
@@ -145,7 +148,8 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
                 }
             }
             Err(e) => {
-                warn!("WebSocket decode error: {}", e);
+                lifetime.receive_error(&e);
+                tracing::debug!("Session websocket receive error: {}", e);
                 continue;
             }
         }

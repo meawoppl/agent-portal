@@ -313,6 +313,22 @@ pub async fn create_forward(
         } else {
             ensure_subdomain_label(conn, session_id)?
         };
+        if replaced_port.is_some() {
+            crate::audit::session_access(
+                conn,
+                user_id,
+                session_id,
+                crate::audit::SessionAccess::ForwardClosed,
+            )?;
+        }
+        if previous_port != Some(req.port) {
+            crate::audit::session_access(
+                conn,
+                user_id,
+                session_id,
+                crate::audit::SessionAccess::ForwardOpened,
+            )?;
+        }
         Ok((session, row, label, replaced_port))
     })?;
 
@@ -458,6 +474,12 @@ pub async fn delete_forward(
         };
         diesel::delete(session_forwards::table.filter(session_forwards::session_id.eq(session_id)))
             .execute(conn)?;
+        crate::audit::session_access(
+            conn,
+            user_id,
+            session_id,
+            crate::audit::SessionAccess::ForwardClosed,
+        )?;
         Ok((session, port))
     })?;
 
@@ -556,6 +578,12 @@ pub async fn set_forward_public(
         if updated == 0 {
             return Err(AppError::NotFound("forward"));
         }
+        let action = if req.public {
+            crate::audit::SessionAccess::ForwardMadePublic
+        } else {
+            crate::audit::SessionAccess::ForwardMadePrivate
+        };
+        crate::audit::session_access(conn, user_id, session_id, action)?;
         Ok(session)
     })?;
 

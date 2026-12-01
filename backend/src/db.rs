@@ -37,6 +37,7 @@ pub fn create_pool() -> Result<DbPool> {
     let pool = r2d2::Pool::builder()
         .max_size(max_size)
         .min_idle(Some(1))
+        .event_handler(Box::new(crate::operational_metrics::PoolEvents))
         .connection_timeout(Duration::from_secs(3))
         .build(manager)
         .map_err(|e| anyhow::anyhow!("Failed to create database connection pool: {e}"))?;

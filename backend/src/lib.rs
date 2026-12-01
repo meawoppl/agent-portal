@@ -16,8 +16,10 @@ pub mod handlers;
 pub mod heap_profile;
 pub mod jwt;
 pub mod log_context;
+mod log_format;
 pub mod markers;
 pub mod models;
+pub(crate) mod operational_metrics;
 pub mod push;
 pub mod routes;
 pub mod schema;
@@ -44,7 +46,6 @@ use crate::handlers::device_flow::DeviceFlowStore;
 use clap::Parser;
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tower_cookies::Key;
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use handlers::websocket::SessionManager;
 
@@ -137,21 +138,12 @@ pub async fn run() -> anyhow::Result<()> {
     // Parse CLI arguments
     let args = Args::parse();
 
-    // Initialize tracing with info level by default
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,tower_http=info".into()),
-        )
-        .with(tracing_subscriber::fmt::layer())
-        .init();
+    dotenvy::dotenv().ok();
+    log_format::init();
 
     if args.dev_mode {
         tracing::warn!("🚧 DEV MODE ENABLED - OAuth is bypassed, test user will be used");
     }
-
-    // Load environment variables
-    dotenvy::dotenv().ok();
 
     // Create database pool and run pending migrations automatically
     let pool = db::create_pool()?;
@@ -280,6 +272,13 @@ pub async fn run() -> anyhow::Result<()> {
 
     // Drain notification events and dispatch pushes (mobile-apps plan §8.2).
     push::spawn_dispatcher(app_state.clone(), notification_rx, push_transport);
+
+    background::spawn_periodic(
+        "operational health snapshot",
+        Duration::from_secs(60),
+        app_state.clone(),
+        operational_metrics::snapshot,
+    );
 
     // Build our application with routes
     let app = routes::build_router(app_state.clone())?;
@@ -425,6 +424,8 @@ async fn shutdown_signal(app_state: Arc<AppState>) {
             tracing::info!("Received SIGTERM, initiating graceful shutdown...");
         },
     }
+
+    operational_metrics::begin_shutdown();
 
     // Broadcast shutdown message to all connected clients
     tracing::info!("Broadcasting shutdown notification to all clients...");

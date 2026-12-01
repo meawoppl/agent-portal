@@ -37,6 +37,8 @@ use crate::AppState;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn handle_tunnel_data_socket(socket: WebSocket, app_state: Arc<AppState>) {
+    use crate::operational_metrics::{SocketKind, SocketLifetime};
+    let mut lifetime = SocketLifetime::new(SocketKind::Proxy);
     let conn = ws_bridge::server::into_connection::<TunnelDataEndpoint>(socket);
     let (ws_sender, mut ws_receiver) = conn.split();
     let mut ws_sender = super::DeadlineSender(ws_sender);
@@ -53,6 +55,7 @@ pub async fn handle_tunnel_data_socket(socket: WebSocket, app_state: Arc<AppStat
             return;
         }
         Ok(Some(Err(e))) => {
+            lifetime.receive_error(&e);
             debug!("Data-plane socket failed to decode its first frame: {}", e);
             return;
         }
@@ -61,18 +64,22 @@ pub async fn handle_tunnel_data_socket(socket: WebSocket, app_state: Arc<AppStat
             return;
         }
         Err(_) => {
+            lifetime.reason = "handshake_timeout";
             debug!("Data-plane socket did not send Hello within the timeout");
             return;
         }
     };
 
     let Some(ticket) = tunnel_ticket::verify(&app_state.jwt_secret, &hello) else {
+        lifetime.reason = "auth";
         warn!("Rejecting data-plane socket: invalid or expired ticket");
         return;
     };
 
+    lifetime.session_id = uuid::Uuid::parse_str(&ticket.session_key).ok();
     let session_manager = &app_state.session_manager;
     let (tx, mut rx) = conn_channel::<TunnelFrame>(DATA_PLANE_CHANNEL_CAPACITY);
+    lifetime.cancellation_reason = Some(tx.close_reason());
     let cancel = rx.cancellation_token();
 
     // Generation-guarded: refuses a ticket replayed from a connection that has
@@ -119,7 +126,7 @@ pub async fn handle_tunnel_data_socket(socket: WebSocket, app_state: Arc<AppStat
     // Inbound: route tunnel frames into their streams' relays.
     loop {
         let frame = tokio::select! {
-            _ = cancel.cancelled() => break,
+            _ = cancel.cancelled() => { lifetime.reason = "server_closed"; break; },
             frame = ws_receiver.recv() => frame,
         };
         match frame {
@@ -131,6 +138,7 @@ pub async fn handle_tunnel_data_socket(socket: WebSocket, app_state: Arc<AppStat
                 }
             }
             Some(Err(e)) => {
+                lifetime.receive_error(&e);
                 debug!(
                     "Data-plane decode error for session {}: {}",
                     ticket.session_key, e
