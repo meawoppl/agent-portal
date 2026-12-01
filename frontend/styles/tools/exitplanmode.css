@@ -1,7 +1,8 @@
 /* ExitPlanMode tool — plan summary + allowed-permissions list. */
 
 .exitplanmode-tool {
-    background: rgba(158, 206, 106, 0.08);}
+    background: rgba(158, 206, 106, 0.08);
+}
 
 .permissions-section {
     margin-top: 0.5rem;

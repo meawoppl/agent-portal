@@ -3,7 +3,8 @@
    chips) lives in tools/base.css. */
 
 .bash-tool {
-    background: rgba(127, 132, 156, 0.1);}
+    background: rgba(127, 132, 156, 0.1);
+}
 
 .bash-tool .tool-icon {
     color: var(--success);

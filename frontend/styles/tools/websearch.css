@@ -1,7 +1,8 @@
 /* WebSearch tool — search query preview. */
 
 .websearch-tool {
-    background: rgba(122, 162, 247, 0.08);}
+    background: rgba(122, 162, 247, 0.08);
+}
 
 .websearch-query {
     color: var(--text-primary);
