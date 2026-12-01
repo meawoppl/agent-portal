@@ -175,8 +175,12 @@ pub async fn handle_launcher_websocket(
     State(app_state): State<Arc<AppState>>,
 ) -> Response {
     let request_span = tracing::Span::current();
+    let peer_ip = crate::log_context::peer_ip();
     ws.on_upgrade(move |socket| {
-        launcher_socket::handle_launcher_socket(socket, app_state).instrument(request_span)
+        crate::log_context::with_request_peer(
+            peer_ip,
+            launcher_socket::handle_launcher_socket(socket, app_state).instrument(request_span),
+        )
     })
 }
 

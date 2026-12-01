@@ -254,7 +254,7 @@ pub async fn revoke_token_handler(
             conn,
             Some(user_id),
             Some(token_id),
-            crate::audit::Action::ComputerCredentialRevoked,
+            crate::audit::Action::CredentialRevoked,
             "success",
             None,
         )
