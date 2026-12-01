@@ -571,6 +571,8 @@ mod tests {
     fn result_message(result: &str) -> ResultMessage {
         ResultMessage {
             subtype: ResultSubtype::Success,
+            written_at: None,
+            code_mode_refusal: None,
             is_error: false,
             duration_ms: 0,
             duration_api_ms: 0,
