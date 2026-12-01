@@ -179,6 +179,7 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
             };
             let visible = visible_group_indices(*category, messages);
             let mut thinking_start = props.thinking_start;
+            let mut thinking_chip_count = 0;
             let mut thinking_burst: Option<(usize, i64)> = None;
             // Render each member first, dropping the ones that produce nothing
             // (empty assistant/user bodies, empty tool results, etc.) so we
@@ -202,6 +203,7 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                                 return None;
                             }
                             thinking_burst = None;
+                        thinking_chip_count += 1;
                             let start = thinking_start.min(peak);
                             thinking_start = thinking_start.max(peak);
                             let key = messages[first].raw_iso()
@@ -254,7 +256,7 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                 };
             }
 
-            let visible_count = parts.len();
+            let visible_count = parts.len() - thinking_chip_count;
             // Codex output reaches here under either the `Codex` or the
             // `Assistant` category, both carrying the plain `Codex` identity label.
             let header_label = if props.agent_type == shared::AgentType::Codex && label == "Codex" {
