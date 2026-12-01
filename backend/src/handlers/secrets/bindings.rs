@@ -582,19 +582,35 @@ pub(super) async fn redeem(
         };
         policy(&state, &mut conn, &current, user)?;
         state.secrets.redaction.snapshot(&mut conn)?;
-        store::audit_context(
-            &mut conn,
-            user,
-            Some(secret.id),
-            "binding_redeemed",
-            "allowed",
-            crate::audit::Context {
-                session: Some(current.session_id),
-                launcher: Some(current.launcher_id),
-                operation: Some(current.id),
-                agent: true,
-            },
-        )?;
+        let context = crate::audit::Context {
+            session: Some(current.session_id),
+            launcher: Some(current.launcher_id),
+            operation: Some(current.id),
+            agent: true,
+        };
+        conn.transaction::<_, AppError, _>(|conn| {
+            store::audit_context(
+                conn,
+                user,
+                Some(secret.id),
+                "binding_redeemed",
+                "allowed",
+                context,
+            )?;
+            if request.purpose == Some(SecretRedemptionPurpose::TemplateInjection) {
+                // The launcher reports the intended use. The backend can attest
+                // to the redemption, while the file publish happens locally.
+                store::audit_context(
+                    conn,
+                    user,
+                    Some(secret.id),
+                    "injection.binding_redeemed",
+                    "allowed",
+                    context,
+                )?;
+            }
+            Ok(())
+        })?;
     }
     Ok(Json(SecretBindingRedeemResponse {
         value: SecretValue(

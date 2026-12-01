@@ -63,12 +63,13 @@ impl BoundAgent {
         Ok(values)
     }
     async fn redeem(&self, binding: Uuid) -> anyhow::Result<(String, SecretString)> {
-        self.redeem_version(binding, None).await
+        self.redeem_version(binding, None, None).await
     }
     pub(super) async fn redeem_version(
         &self,
         binding: Uuid,
         expected: Option<i32>,
+        purpose: Option<SecretRedemptionPurpose>,
     ) -> anyhow::Result<(String, SecretString)> {
         let response: SecretBindingTicketResponse = self
             .client
@@ -81,6 +82,7 @@ impl BoundAgent {
         }
         let mut request = SecretBindingRedeemRequest {
             ticket: SecretValue(ticket.as_str().to_owned()),
+            purpose,
         };
         let response = self
             .client
