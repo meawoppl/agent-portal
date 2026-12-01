@@ -265,9 +265,10 @@ pub struct UseKeyboardNav {
 /// - `j` / `k` scroll the focused session's transcript down / up
 /// - `gg` jumps to the top of the focused transcript (`G` jumps to the latest)
 /// - Numbers 1-9 select directly (stays in Nav mode)
-/// - n -> new session (launch dialog)
-/// - d -> delete the focused session (via the confirm modal)
-/// - c -> collapse (hide) / expand (show) the focused session
+/// - n -> new session (launch dialog), then Edit Mode
+/// - d -> delete the focused session (via the confirm modal), then Edit Mode
+/// - x -> interrupt the focused session's agent, then Edit Mode
+/// - c -> collapse (hide) / expand (show) the focused session, then Edit Mode
 /// - w -> next waiting session
 /// - Enter -> accept the current pane and return to Edit Mode
 /// - Ctrl/Cmd+K -> back to Edit Mode
@@ -404,10 +405,24 @@ pub fn use_keyboard_nav(config: KeyboardNavConfig) -> UseKeyboardNav {
                 }
             }
 
+            // An action key (`n`, `d`, `x`, `c`) is a one-shot command: once it
+            // runs, Nav mode ends. `n` and `d` open a dialog that takes focus,
+            // so only the mode drops; `x` and `c` hand focus back to the
+            // composer. Movement and scrolling keys stay in Nav mode.
+            let finish_command = |focus_composer: bool| {
+                nav_mode.set(false);
+                if focus_composer {
+                    // Deferred so `c`'s switch to the next session has rendered
+                    // its `.focused` pane before the composer is looked up.
+                    gloo::timers::callback::Timeout::new(0, focus_active_message_input).forget();
+                }
+            };
+
             if in_nav_mode {
                 // Navigation Mode. Ctrl/Cmd+K (handled above) toggles back to
                 // edit mode from anywhere; Enter (below) also returns to edit
-                // mode once you've landed on a pane.
+                // mode once you've landed on a pane, and an action key returns
+                // once it has run.
                 //
                 // Disarm any pending `gg` first: a second `g` fires only if the
                 // press right before it was also `g`, so every other key clears
@@ -473,11 +488,10 @@ pub fn use_keyboard_nav(config: KeyboardNavConfig) -> UseKeyboardNav {
                         }
                     }
                     "n" => {
-                        // Open a new session (launch dialog). Stay in Nav mode:
-                        // the modal guard above blocks nav keys while the dialog
-                        // is open, and Ctrl/Cmd+K remains the only mode toggle.
+                        // Open a new session (launch dialog).
                         e.prevent_default();
                         on_new_session.emit(());
+                        finish_command(false);
                     }
                     "d" => {
                         // Delete the focused session. Routes through the confirm
@@ -487,15 +501,16 @@ pub fn use_keyboard_nav(config: KeyboardNavConfig) -> UseKeyboardNav {
                         if let Some(session) = sessions.get(focused_index) {
                             on_delete.emit(session.key);
                         }
+                        finish_command(false);
                     }
                     "x" => {
                         // Interrupt the focused session's running agent — the
                         // same action as Ctrl+Z, as a single nav-mode key
                         // (#1330). Non-destructive (the transcript/session stay);
-                        // `d` remains the destructive close-with-confirm. Stays
-                        // in nav mode like the other action keys.
+                        // `d` remains the destructive close-with-confirm.
                         e.prevent_default();
                         on_interrupt.emit(());
+                        finish_command(true);
                     }
                     "c" => {
                         // Collapse (hide) / expand (show) the focused session,
@@ -503,8 +518,7 @@ pub fn use_keyboard_nav(config: KeyboardNavConfig) -> UseKeyboardNav {
                         // tuck a session out of rotation without the kebab menu.
                         // When collapsing the focused session, advance focus to
                         // the next active session so you land on something you're
-                        // working with rather than the pane you just hid. Stays in
-                        // nav mode like the other action keys.
+                        // working with rather than the pane you just hid.
                         e.prevent_default();
                         if let Some(session) = sessions.get(focused_index) {
                             let was_hidden = hidden_sessions.contains(&session.key);
@@ -520,6 +534,7 @@ pub fn use_keyboard_nav(config: KeyboardNavConfig) -> UseKeyboardNav {
                                 }
                             }
                         }
+                        finish_command(true);
                     }
                     "G" => {
                         // Jump the focused session's transcript to the newest
