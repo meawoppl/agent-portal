@@ -160,8 +160,13 @@ impl Drop for SocketLifetime {
             .disconnects
             .entry((kind, reason))
             .or_default() += 1;
-        tracing::debug!(socket_kind = kind, reason, session_id = ?self.session_id,
-            connected_for_s = self.started.elapsed().as_secs_f64(), "websocket disconnected");
+        tracing::debug!(
+            socket_kind = kind,
+            reason,
+            session_id = self.session_id.map(tracing::field::display),
+            connected_for_s = self.started.elapsed().as_secs_f64(),
+            "websocket disconnected"
+        );
     }
 }
 
