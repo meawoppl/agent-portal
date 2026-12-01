@@ -13,8 +13,8 @@
 .diff-card {
     margin: 0.5rem 0;
     background: rgba(99, 102, 241, 0.05);
-    border-left: 3px solid var(--accent);
-    border-radius: 0 4px 4px 0;
+    border: 1px solid var(--portal-outline);
+    border-radius: 7px;
     overflow: hidden;
     font-family: var(--font-mono);
     font-size: 0.85rem;

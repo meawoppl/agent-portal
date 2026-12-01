@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200"
+     font-family="'Segoe UI', 'Noto Sans', 'DejaVu Sans', ui-sans-serif, system-ui, sans-serif">
+  <rect x="0" y="0" width="2000" height="1200" fill="#16161e"/>
+
+  <text x="55" y="52" font-size="24" letter-spacing="1" fill="#565f89">PR #2566 · Use full transcript width and drop card accent edges</text>
+
+  <text x="55" y="100" font-size="34" fill="#e6e9f5">The unified style boxed the transcript into a centred 820px column, and cards kept</text>
+  <text x="55" y="140" font-size="34" fill="#e6e9f5">a 3px coloured left edge that curves with the rounded corner; both are gone.</text>
+  <line x1="55" y1="165" x2="1945" y2="165" stroke="#3d4666" stroke-width="1"/>
+
+  <text x="55" y="212" font-size="22" font-weight="700" letter-spacing="4" fill="#f7768e">BEFORE</text>
+  <text x="1040" y="212" font-size="22" font-weight="700" letter-spacing="4" fill="#9ece6a">AFTER</text>
+  <line x1="1000" y1="190" x2="1000" y2="650" stroke="#3d4666" stroke-width="1.5" stroke-dasharray="2 6"/>
+
+  <!-- BEFORE: narrow centred column -->
+  <rect x="80" y="240" width="840" height="400" fill="#1e202e" stroke="#3d4666" stroke-width="1.5"/>
+  <text x="104" y="276" font-size="22" fill="#7aa2f7">.session-view-messages</text>
+  <text x="104" y="306" font-size="20" fill="#f7768e">padding-inline: max(1rem, calc((100% - 820px) / 2))</text>
+  <rect x="290" y="330" width="420" height="80" rx="10" fill="#16161e" stroke="#3d4666" stroke-width="1.5"/>
+  <rect x="290" y="330" width="6" height="80" rx="3" fill="#bb9af7"/>
+  <text x="312" y="378" font-size="22" fill="#a9b1d6">Task card</text>
+  <rect x="290" y="430" width="420" height="80" rx="10" fill="#16161e" stroke="#3d4666" stroke-width="1.5"/>
+  <rect x="290" y="430" width="6" height="80" rx="3" fill="#9ece6a"/>
+  <text x="312" y="478" font-size="22" fill="#a9b1d6">Tool result</text>
+  <text x="104" y="560" font-size="21" fill="#f7768e">empty gutters on a wide screen</text>
+  <text x="104" y="596" font-size="21" fill="#f7768e">curved 3px accent on each rounded card</text>
+
+  <!-- AFTER: full width, no accents -->
+  <rect x="1040" y="240" width="880" height="400" fill="#1e202e" stroke="#3d4666" stroke-width="1.5"/>
+  <text x="1064" y="276" font-size="22" fill="#7aa2f7">.session-view-messages</text>
+  <text x="1064" y="306" font-size="20" fill="#9ece6a">padding-inline: 1rem</text>
+  <rect x="1064" y="330" width="832" height="80" rx="10" fill="#16161e" stroke="#3d4666" stroke-width="1.5"/>
+  <text x="1088" y="378" font-size="22" fill="#a9b1d6">Task card</text>
+  <rect x="1064" y="430" width="832" height="80" rx="10" fill="#16161e" stroke="#3d4666" stroke-width="1.5"/>
+  <text x="1088" y="478" font-size="22" fill="#a9b1d6">Tool result</text>
+  <text x="1064" y="560" font-size="21" fill="#9ece6a">cards span the session pane</text>
+  <text x="1064" y="596" font-size="21" fill="#9ece6a">even 1px outline; the badge carries the colour</text>
+
+  <!-- Scope -->
+  <rect x="80" y="690" width="1840" height="380" fill="#1e202e" stroke="#3d4666" stroke-width="1.5"/>
+  <text x="104" y="732" font-size="24" fill="#7aa2f7">Accent edges removed</text>
+  <text x="104" y="772" font-size="21" fill="#a9b1d6">messages.css: task, compaction, overload, rate-limit, result, error, user, portal, user/codex groups,</text>
+  <text x="104" y="804" font-size="21" fill="#a9b1d6">other-agent, model-fallback, system-notice, antigravity-failure, task-handback, content blocks</text>
+  <text x="104" y="844" font-size="21" fill="#a9b1d6">markdown.css .tool-use / .tool-result; tools/bash.css .command-result; tools/diff.css .diff-card</text>
+  <text x="104" y="884" font-size="21" fill="#a9b1d6">per-tool border-left-color overrides, already shadowed by portal-style's border shorthand</text>
+  <text x="104" y="934" font-size="21" fill="#a9b1d6">.tool-result joins the shared tool surface; .diff-card takes the same 1px outline</text>
+  <text x="104" y="984" font-size="21" fill="#565f89">Kept: markdown blockquote rule, thinking-block rule, mobile ready-row and schedule markers</text>
+  <text x="104" y="1024" font-size="21" fill="#565f89">(not rounded transcript cards); the user bubble keeps its 68ch cap</text>
+
+  <text x="55" y="1172" font-size="22" fill="#565f89">Checked on /demo at 1900px: cards render 1868px wide; no transcript element has a left border of 2px or more.</text>
+</svg>
