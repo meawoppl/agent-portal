@@ -327,7 +327,7 @@ pub async fn handle_web_client_socket(
                         let Some(msg) = with_socket_redaction(&app_state, verified_session_id, |checked| {
                             redact_history(scoped_rules(checked, user_id), msg)
                         }).await else { break; };
-                        if ws_sender.send_json(msg.into()).await.is_err() { break; }
+                        if ws_sender.send_json(msg.into()).await.is_err() { lifetime.reason = "write_failed"; break; }
                     }
                     Some(Err(error)) => { warn!("History replay failed: {error}"); break; }
                     None => pending_replay = None,
@@ -346,7 +346,7 @@ pub async fn handle_web_client_socket(
                 let Some(msg) = with_socket_redaction(&app_state, frame_session(verified_session_id, frame), |checked| {
                     sanitize_delivery(scoped_rules(checked, user_id), msg)
                 }).await else { break; };
-                if ws_sender.send_json(msg).await.is_err() { break; }
+                if ws_sender.send_json(msg).await.is_err() { lifetime.reason = "write_failed"; break; }
             }
             result = receive_browser_frame(&mut ws_receiver, &mut lifetime) => {
                 let Some(result) = result else { break; };

@@ -9,12 +9,67 @@ use diesel::sql_types::{BigInt, Double};
 use diesel_migrations::{embed_migrations, EmbeddedMigrations, MigrationHarness};
 use std::collections::HashMap;
 use std::env;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
 use crate::schema;
 
-pub type DbPool = Pool<ConnectionManager<PgConnection>>;
+type RawPool = Pool<ConnectionManager<PgConnection>>;
+
+#[derive(Clone)]
+pub struct DbPool {
+    pool: RawPool,
+    pending_checkouts: Arc<AtomicUsize>,
+}
+
+impl From<RawPool> for DbPool {
+    fn from(pool: RawPool) -> Self {
+        Self {
+            pool,
+            pending_checkouts: Arc::default(),
+        }
+    }
+}
+
+struct PendingCheckout<'a>(&'a AtomicUsize);
+
+impl Drop for PendingCheckout<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
+
+impl DbPool {
+    pub fn get(&self) -> Result<DbConnection, r2d2::PoolError> {
+        self.get_timeout(self.pool.connection_timeout())
+    }
+
+    pub fn get_timeout(&self, timeout: Duration) -> Result<DbConnection, r2d2::PoolError> {
+        self.pending_checkouts.fetch_add(1, Relaxed);
+        let _pending = PendingCheckout(&self.pending_checkouts);
+        self.pool.get_timeout(timeout)
+    }
+
+    pub fn try_get(&self) -> Option<DbConnection> {
+        self.pool.try_get()
+    }
+
+    pub fn state(&self) -> r2d2::State {
+        self.pool.state()
+    }
+
+    pub fn max_size(&self) -> u32 {
+        self.pool.max_size()
+    }
+
+    /// Outstanding blocking checkout calls include both pool wait and validation.
+    pub(crate) fn pending_checkouts(&self) -> usize {
+        self.pending_checkouts.load(Relaxed)
+    }
+}
+
 pub type DbConnection = PooledConnection<ConnectionManager<PgConnection>>;
 
 /// Embedded database migrations - compiled into the binary
@@ -42,7 +97,7 @@ pub fn create_pool() -> Result<DbPool> {
         .build(manager)
         .map_err(|e| anyhow::anyhow!("Failed to create database connection pool: {e}"))?;
 
-    Ok(pool)
+    Ok(pool.into())
 }
 
 /// Run pending database migrations

@@ -25,7 +25,8 @@ impl Database {
             .max_size(4)
             .min_idle(Some(0))
             .build(manager)
-            .unwrap();
+            .unwrap()
+            .into();
         crate::db::run_migrations(&pool).unwrap();
         Some(Self { pool, url, schema })
     }

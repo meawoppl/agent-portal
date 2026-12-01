@@ -587,6 +587,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
             // Messages to forward to the launcher
             Some(msg) = rx.recv() => {
                 if ws_sender.send(msg).await.is_err() {
+                    lifetime.reason = "write_failed";
                     break;
                 }
             }
