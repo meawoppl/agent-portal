@@ -439,7 +439,7 @@ pub fn verify_and_get_user_with_token(
 
     crate::log_context::record_user(&user);
     if user.disabled {
-        error!("Token belongs to banned user: {}", user.email);
+        error!(user_id = %user.id, "Token belongs to a disabled user");
         return Err(AppError::Forbidden);
     }
 
