@@ -13,7 +13,7 @@ body {
     padding-inline: max(1rem, calc((100% - 820px) / 2));
 }
 
-.claude-message:is(.assistant-message, .muse-message, .antigravity-message) {
+.claude-message.assistant-message {
     background: transparent;
     border: 0;
     border-top: 1px solid var(--portal-outline);
@@ -21,17 +21,17 @@ body {
     margin-bottom: 1rem;
 }
 
-.claude-message:is(.assistant-message, .muse-message, .antigravity-message) .message-header {
+.claude-message.assistant-message .message-header {
     background: transparent;
     border: 0;
     padding: 0.9rem 0 0.35rem;
 }
 
-.claude-message:is(.assistant-message, .muse-message, .antigravity-message) .message-body {
+.claude-message.assistant-message .message-body {
     padding: 0.25rem 0 0.65rem;
 }
 
-.message-type-badge:is(.assistant, .muse, .antigravity) {
+.message-type-badge.assistant {
     background: transparent;
     color: var(--text-primary);
     font-size: 0.9rem;
