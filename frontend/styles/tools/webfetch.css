@@ -1,9 +1,7 @@
 /* WebFetch tool — clickable URL + italic prompt summary. */
 
 .webfetch-tool {
-    background: rgba(122, 162, 247, 0.08);
-    border-left-color: var(--accent);
-}
+    background: rgba(122, 162, 247, 0.08);}
 
 .webfetch-url {
     padding: 0.25rem 0;

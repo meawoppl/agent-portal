@@ -1,9 +1,7 @@
 /* TodoWrite tool — task checklist with pending / in-progress / completed states. */
 
 .todowrite-tool {
-    background: rgba(158, 206, 106, 0.08);
-    border-left-color: var(--success);
-}
+    background: rgba(158, 206, 106, 0.08);}
 
 .todo-list {
     margin-top: 0.5rem;

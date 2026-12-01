@@ -10,7 +10,7 @@ body {
 }
 
 .session-view-messages {
-    padding-inline: max(1rem, calc((100% - 820px) / 2));
+    padding-inline: 1rem;
 }
 
 .claude-message.assistant-message {
@@ -89,14 +89,8 @@ body {
     border-radius: 8px;
 }
 
-@media (max-width: 700px) {
-    .session-view-messages {
-        padding-inline: 1rem;
-    }
-}
-
 /* Tool activity shares one quiet surface across the harness renderers. */
-:is(.tool-use, .tool-use-section, .command-result, .muse-tool-result) {
+:is(.tool-use, .tool-use-section, .tool-result, .command-result, .muse-tool-result) {
     background: var(--portal-surface);
     border: 1px solid var(--portal-outline);
     border-radius: 7px;

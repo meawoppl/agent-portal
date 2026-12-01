@@ -1,9 +1,7 @@
 /* Read tool — file path + optional line-range badge. */
 
 .read-tool {
-    background: rgba(122, 162, 247, 0.08);
-    border-left-color: var(--accent);
-}
+    background: rgba(122, 162, 247, 0.08);}
 
 .read-file-path {
     min-width: 0;

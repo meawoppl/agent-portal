@@ -2,9 +2,7 @@
    and an answer footer once the user responds. */
 
 .askuserquestion-tool {
-    background: rgba(122, 162, 247, 0.08);
-    border-left-color: var(--accent);
-}
+    background: rgba(122, 162, 247, 0.08);}
 
 .question-list {
     margin-top: 0.5rem;
