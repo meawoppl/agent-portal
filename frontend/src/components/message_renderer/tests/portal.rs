@@ -127,6 +127,25 @@ fn reconnect_notices_and_commands_changed_are_hidden() {
     assert!(group_for_tests(&messages).is_empty());
 }
 
+fn vcs_state_changed() -> String {
+    serde_json::json!({
+        "type": "system",
+        "subtype": "vcs_state_changed",
+        "kind": "commit",
+        "cwd": "/work/project",
+        "branch": "main",
+        "session_id": "01890000-0000-7000-8000-000000000001",
+        "uuid": "01890000-0000-7000-8000-000000000003"
+    })
+    .to_string()
+}
+
+/// The CLI's repo-mutation signal (commit, push, …) is for hosts, not readers.
+#[test]
+fn vcs_state_changed_is_hidden() {
+    assert!(group_for_tests(&[vcs_state_changed(), vcs_state_changed()]).is_empty());
+}
+
 /// Hidden frames must not split the run around them.
 #[test]
 fn hidden_frames_do_not_split_a_portal_run() {
@@ -134,6 +153,7 @@ fn hidden_frames_do_not_split_a_portal_run() {
         portal_text_message("first"),
         connection_cycle("3s"),
         commands_changed(),
+        vcs_state_changed(),
         portal_text_message("second"),
     ];
     let groups = group_for_tests(&messages);
