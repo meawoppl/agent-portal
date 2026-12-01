@@ -563,9 +563,7 @@ fn identity_rule(frame: &AgentFrame, agent_type: shared::AgentType) -> IdentityR
         }
         AgentFrame::Codex(_) => fixed(GroupCategory::Codex, "Codex", "assistant"),
         AgentFrame::Muse(_) => fixed(GroupCategory::Muse, "Muse", "assistant"),
-        AgentFrame::Antigravity(_) => {
-            fixed(GroupCategory::Antigravity, "Antigravity", "antigravity")
-        }
+        AgentFrame::Antigravity(_) => fixed(GroupCategory::Antigravity, "Antigravity", "assistant"),
         _ => IdentityRule::SourceOnly,
     }
 }

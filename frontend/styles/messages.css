@@ -158,20 +158,6 @@
     color: #7dcfff;
 }
 
-/* Muse's agent identity: blue, its own hue rather than Claude's green
-   `assistant` badge — the same way Codex owns purple and Portal owns teal. */
-.message-type-badge.muse {
-    background: rgba(122, 162, 247, 0.2);
-    color: var(--accent);
-    text-transform: none;
-}
-
-.message-type-badge.antigravity {
-    background: rgba(187, 154, 247, 0.2);
-    color: #bb9af7;
-    text-transform: none;
-}
-
 /* Inter-agent message (`agent-portal message send`): the "external" link hue
    so it reads as coming from another agent, distinct from the user's own. */
 .message-type-badge.other-agent {
@@ -276,16 +262,6 @@
     color: var(--text-muted);
     font-size: 0.8rem;
     white-space: nowrap;
-}
-
-/* Muse turn card: blue agent stripe, mirroring the codex/portal/user
-   left-accent treatment so muse reads as its own agent, not an assistant. */
-.muse-message {
-    border-left: 3px solid var(--accent);
-}
-
-.antigravity-message {
-    border-left: 3px solid #bb9af7;
 }
 
 .antigravity-error {
