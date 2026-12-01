@@ -296,6 +296,7 @@ async fn bound_with_agent(agent: &BoundAgent, args: &InjectArgs) -> anyhow::Resu
             .redeem_version(
                 item.binding_id.context("Missing approved binding")?,
                 Some(item.version),
+                Some(shared::api::SecretRedemptionPurpose::TemplateInjection),
             )
             .await?;
         if env != item.env_name {
@@ -570,6 +571,12 @@ mod tests {
         assert_eq!(payload.items.len(), 1);
         assert_eq!(payload.items[0].reference, "org/TOKEN");
         assert!(calls[1].starts_with("GET /api/secrets/request-groups/"));
+        let (_, body) = calls[3].split_once("\r\n\r\n").unwrap();
+        let redeemed: shared::api::SecretBindingRedeemRequest = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            redeemed.purpose,
+            Some(shared::api::SecretRedemptionPurpose::TemplateInjection)
+        );
         assert_eq!(
             std::fs::read_to_string(&args.output).unwrap(),
             "first=canary\nagain=canary\n"

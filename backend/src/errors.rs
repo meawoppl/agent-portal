@@ -105,7 +105,32 @@ impl IntoResponse for AppError {
             message: msg.to_string(),
             retryable,
         });
+        response.extensions_mut().insert(self.failure_reason());
         response
+    }
+}
+
+impl AppError {
+    /// What the request log says about this error. Only static strings: a
+    /// dynamic message (an agent CLI's own output, a size) stays out of the
+    /// log even though the client still receives it.
+    fn failure_reason(&self) -> crate::log_context::FailureReason {
+        let (code, message) = match self {
+            AppError::DbPool => ("db_pool", "Database connection failed"),
+            AppError::DbQuery(_) => ("db_query", "Database query failed"),
+            AppError::Unauthorized => ("unauthorized", "Unauthorized"),
+            AppError::Forbidden => ("forbidden", "Forbidden"),
+            AppError::BadRequest(msg) => ("bad_request", *msg),
+            AppError::PayloadTooLarge(_) => ("payload_too_large", "Payload too large"),
+            AppError::Conflict(msg) => ("conflict", *msg),
+            AppError::NotFound(what) => ("not_found", *what),
+            AppError::BadGateway(msg) => ("bad_gateway", *msg),
+            AppError::BadGatewayMessage(_) => ("bad_gateway", "Upstream reported an error"),
+            AppError::GatewayTimeout(msg) => ("gateway_timeout", *msg),
+            AppError::ServiceUnavailable(msg) => ("service_unavailable", *msg),
+            AppError::Internal(_) => ("internal", "Internal server error"),
+        };
+        crate::log_context::FailureReason { code, message }
     }
 }
 

@@ -126,10 +126,11 @@ pub fn shared_pool() -> Option<DbPool> {
     let pool = POOL.get_or_init(|| {
         let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL set");
         let manager = ConnectionManager::<PgConnection>::new(database_url);
-        let pool = Pool::builder()
+        let pool: DbPool = Pool::builder()
             .max_size(TEST_POOL_MAX_SIZE)
             .build(manager)
-            .expect("build shared test DB pool");
+            .expect("build shared test DB pool")
+            .into();
         crate::db::run_migrations_logged(&pool).expect("run migrations for shared test pool");
         pool
     });

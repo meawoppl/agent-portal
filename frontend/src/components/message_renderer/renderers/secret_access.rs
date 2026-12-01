@@ -482,10 +482,14 @@ fn state_text(state: SecretAccessState) -> &'static str {
         SecretAccessState::Invalidated => "Invalidated",
     }
 }
+/// The environment variable is shown only when it differs from the secret's
+/// name; a credential injected under its own name would otherwise read twice.
 fn render_credential(item: &SecretAccessRequestInfo) -> Html {
     html! {<div class="secret-access-credential">
         <div><strong>{&item.name}</strong><span class="secret-access-version">{format!("{} · version {}", if item.namespace == SecretNamespace::Personal {"Personal"} else {"Organization"}, item.version)}</span></div>
-        <span class="secret-access-environment" title="Environment variable"><code>{&item.env_name}</code></span>
+        if item.env_name != item.name {
+            <span class="secret-access-environment" title="Environment variable"><code>{&item.env_name}</code></span>
+        }
     </div>}
 }
 fn render_deadline(item: &SecretAccessRequestInfo) -> Html {
@@ -669,6 +673,15 @@ mod tests {
         let approved = super::super::visible_text(&render_info(&info));
         assert!(approved.contains("Access expires"));
         assert!(!approved.contains("Request expires"));
+    }
+    #[test]
+    fn environment_variable_shows_only_when_it_differs_from_the_name() {
+        let mut item = info();
+        let renamed = super::super::visible_text(&render_credential(&item));
+        assert!(renamed.contains("deploy-key") && renamed.contains("DEPLOY_KEY"));
+        item.name = "DEPLOY_KEY".into();
+        let same = super::super::visible_text(&render_credential(&item));
+        assert_eq!(same.matches("DEPLOY_KEY").count(), 1, "{same}");
     }
     #[test]
     fn metadata_requires_both_request_and_session_identity() {

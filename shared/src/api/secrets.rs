@@ -233,6 +233,14 @@ pub struct SecretBindingTicketResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecretBindingRedeemRequest {
     pub ticket: SecretValue,
+    /// Client-declared use, recorded for audit only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<SecretRedemptionPurpose>,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretRedemptionPurpose {
+    TemplateInjection,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecretBindingRedeemResponse {

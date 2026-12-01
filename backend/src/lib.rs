@@ -15,9 +15,12 @@ pub mod errors;
 pub mod handlers;
 pub mod heap_profile;
 pub mod jwt;
+pub mod lifecycle;
 pub mod log_context;
+mod log_format;
 pub mod markers;
 pub mod models;
+pub(crate) mod operational_metrics;
 pub mod push;
 pub mod routes;
 pub mod schema;
@@ -44,7 +47,6 @@ use crate::handlers::device_flow::DeviceFlowStore;
 use clap::Parser;
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tower_cookies::Key;
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use handlers::websocket::SessionManager;
 
@@ -137,21 +139,12 @@ pub async fn run() -> anyhow::Result<()> {
     // Parse CLI arguments
     let args = Args::parse();
 
-    // Initialize tracing with info level by default
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,tower_http=info".into()),
-        )
-        .with(tracing_subscriber::fmt::layer())
-        .init();
+    dotenvy::dotenv().ok();
+    log_format::init();
 
     if args.dev_mode {
         tracing::warn!("🚧 DEV MODE ENABLED - OAuth is bypassed, test user will be used");
     }
-
-    // Load environment variables
-    dotenvy::dotenv().ok();
 
     // Create database pool and run pending migrations automatically
     let pool = db::create_pool()?;
@@ -281,6 +274,13 @@ pub async fn run() -> anyhow::Result<()> {
     // Drain notification events and dispatch pushes (mobile-apps plan §8.2).
     push::spawn_dispatcher(app_state.clone(), notification_rx, push_transport);
 
+    background::spawn_periodic(
+        "operational health snapshot",
+        Duration::from_secs(60),
+        app_state.clone(),
+        operational_metrics::snapshot,
+    );
+
     // Build our application with routes
     let app = routes::build_router(app_state.clone())?;
 
@@ -381,17 +381,25 @@ pub async fn run() -> anyhow::Result<()> {
     let addr = format!("{}:{}", config.host, config.port);
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    tracing::info!("Listening on {}", listener.local_addr()?);
+    lifecycle::log_startup(&app_state, listener.local_addr()?);
 
-    // Create graceful shutdown handler
+    // Serve until a signal, then drain in-flight responses for at most
+    // `lifecycle::DRAIN_TIMEOUT`; the runtime stop in `main` bounds the rest.
     let shutdown_state = app_state.clone();
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal(shutdown_state))
-    .await?;
-
+    let server = std::future::IntoFuture::into_future(
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown_signal(shutdown_state)),
+    );
+    tokio::select! {
+        result = server => {
+            result?;
+            tracing::info!(after_s = lifecycle::since_signal(), "shutdown: HTTP connections drained");
+        }
+        () = lifecycle::drain_deadline() => {}
+    }
     Ok(())
 }
 
@@ -417,24 +425,22 @@ async fn shutdown_signal(app_state: Arc<AppState>) {
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
 
-    tokio::select! {
-        _ = ctrl_c => {
-            tracing::info!("Received Ctrl+C, initiating graceful shutdown...");
-        },
-        _ = terminate => {
-            tracing::info!("Received SIGTERM, initiating graceful shutdown...");
-        },
-    }
+    let signal = tokio::select! {
+        _ = ctrl_c => "SIGINT",
+        _ = terminate => "SIGTERM",
+    };
+    lifecycle::signal_received(signal);
+    operational_metrics::begin_shutdown();
 
-    // Broadcast shutdown message to all connected clients
-    tracing::info!("Broadcasting shutdown notification to all clients...");
     app_state
         .session_manager
         .broadcast_shutdown("Server is restarting".to_string(), 1000);
-
-    // Give clients a moment to receive the message
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    tracing::info!("Shutdown complete");
+    // Give clients a moment to receive the notice before connections drain.
+    tokio::time::sleep(lifecycle::CLIENT_NOTICE_GRACE).await;
+    tracing::info!(
+        after_s = lifecycle::since_signal(),
+        "shutdown: clients notified; draining HTTP connections"
+    );
 }
 
 /// Identity of this compiled artifact, independent of reusable libraries.

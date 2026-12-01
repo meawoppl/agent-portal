@@ -173,8 +173,10 @@ fn grace_old_launcher_token(app_state: &AppState, token_id: Uuid) {
     }
 }
 
-#[tracing::instrument(skip_all, fields(user, user_id, computer, launcher, launcher_id))]
+#[tracing::instrument(skip_all, fields(user_id, computer, launcher, launcher_id))]
 pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>) {
+    use crate::operational_metrics::{SocketKind, SocketLifetime};
+    let mut lifetime = SocketLifetime::new(SocketKind::Launcher);
     let conn = ws_bridge::server::into_connection::<LauncherEndpoint>(socket);
     let (ws_sender, mut ws_receiver) = conn.split();
     let mut ws_sender = super::DeadlineSender(ws_sender);
@@ -237,8 +239,8 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                             }
                             Ok(verified) => {
                                 info!(
-                                    "Launcher authenticated as {} ({})",
-                                    verified.email, verified.user_id
+                                    user_id = %verified.user_id,
+                                    "Launcher authenticated"
                                 );
                                 let refresh = maybe_issue_launcher_token_refresh(
                                     &app_state, &mut conn, &verified,
@@ -258,6 +260,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                         LauncherAuth::Verified(user_id, refresh) => (user_id, refresh),
                         LauncherAuth::DevFallback(Some(id)) => (id, None),
                         LauncherAuth::SessionCredential => {
+                            lifetime.reason = "auth";
                             let _ = ws_sender
                                 .send(ServerToLauncher::LauncherRegisterAck {
                                     protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
@@ -274,6 +277,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                             return;
                         }
                         LauncherAuth::Unavailable => {
+                            lifetime.reason = "registration_unavailable";
                             // Transient DB failure while checking the token: the
                             // token was never evaluated. Must not be fatal: a fatal
                             // AuthFailed parks the launcher for a deploy blip
@@ -294,6 +298,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                             return;
                         }
                         LauncherAuth::DevFallback(None) => {
+                            lifetime.reason = "auth";
                             let _ = ws_sender
                                 .send(ServerToLauncher::LauncherRegisterAck {
                                     protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
@@ -308,6 +313,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                             return;
                         }
                         LauncherAuth::Rejected => {
+                            lifetime.reason = "auth";
                             let _ = ws_sender
                                 .send(ServerToLauncher::LauncherRegisterAck {
                                     protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
@@ -322,6 +328,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                             return;
                         }
                         LauncherAuth::DatabaseError => {
+                            lifetime.reason = "registration_unavailable";
                             let _ = ws_sender
                                 .send(ServerToLauncher::LauncherRegisterAck {
                                     protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
@@ -382,7 +389,8 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
             }
             Some(Ok(_)) => continue,
             Some(Err(e)) => {
-                warn!("Launcher decode error during registration: {}", e);
+                lifetime.receive_error(&e);
+                tracing::debug!("Launcher receive error during registration: {}", e);
                 continue;
             }
             None => return,
@@ -392,17 +400,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
     tracing::Span::current().record("computer", crate::log_context::label(&hostname));
     tracing::Span::current().record("launcher", crate::log_context::label(&launcher_name));
     tracing::Span::current().record("launcher_id", tracing::field::display(launcher_id));
-    super::run_blocking(|| {
-        if let Ok(mut conn) = app_state.db_pool.get() {
-            use crate::schema::users;
-            if let Ok(user) = users::table
-                .find(user_id)
-                .first::<crate::models::User>(&mut conn)
-            {
-                crate::log_context::record_user(&user);
-            }
-        }
-    });
+    tracing::Span::current().record("user_id", tracing::field::display(user_id));
     // Reject if user already has too many launchers
     const MAX_LAUNCHERS_PER_USER: usize = 10;
     let user_launcher_count = app_state.session_manager.launcher_count_for_user(user_id);
@@ -438,6 +436,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
     // Server-side kill switch: fired by the SessionManager if it evicts this
     // connection (channel dead / half-open socket, #1256) so the select loop
     // below exits and the launcher's reconnect logic takes over.
+    lifetime.cancellation_reason = Some(tx.close_reason());
     let cancel = rx.cancellation_token();
 
     // Atomically check for duplicate (user_id, hostname) and register. See
@@ -575,11 +574,11 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                         });
                     }
                     Some(Err(e)) => {
-                        warn!("Launcher decode error: {}", e);
+                        lifetime.receive_error(&e);
+                        tracing::debug!("Launcher websocket receive error: {}", e);
                         continue;
                     }
                     None => {
-                        info!("Launcher '{}' disconnected", launcher_name);
                         break;
                     }
                 }
@@ -588,6 +587,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
             // Messages to forward to the launcher
             Some(msg) = rx.recv() => {
                 if ws_sender.send(msg).await.is_err() {
+                    lifetime.reason = "write_failed";
                     break;
                 }
             }
@@ -596,10 +596,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
             // socket, #1256): close the transport so the launcher's
             // reconnect logic takes over.
             _ = cancel.cancelled() => {
-                warn!(
-                    "Launcher '{}' connection force-closed by server (evicted)",
-                    launcher_name
-                );
+                lifetime.reason = "server_closed";
                 break;
             }
         }

@@ -1,4 +1,4 @@
-//! Small, durable audit trail for identity, computers and secrets only.
+//! Durable audit trail for security and access changes.
 use crate::{
     errors::AppError,
     schema::{audit_events as events, users},
@@ -24,6 +24,9 @@ pub enum Action {
     DeviceApproved,
     DeviceDenied,
     ComputerRegistered,
+    CredentialRevoked,
+    AdminUserChanged,
+    AdminSessionClosed,
     ComputerUpdateRequested,
     ComputerRestartRequested,
     AgentInstallRequested,
@@ -41,6 +44,13 @@ impl Action {
             Verification => (AuditCategory::Identity, "portal_access.checked", "user"),
             DeviceApproved => (AuditCategory::Identity, "device.approved", "user"),
             DeviceDenied => (AuditCategory::Identity, "device.denied", "user"),
+            CredentialRevoked => (
+                AuditCategory::Computers,
+                "credential.revoked_by_user",
+                "credential",
+            ),
+            AdminUserChanged => (AuditCategory::Identity, "admin.user.changed", "user"),
+            AdminSessionClosed => (AuditCategory::Identity, "admin.session.closed", "session"),
             ComputerRegistered => (AuditCategory::Computers, "computer.registered", "computer"),
             ComputerUpdateRequested => (
                 AuditCategory::Computers,
@@ -97,13 +107,108 @@ pub fn record(
         outcome,
         Context {
             operation,
-            launcher: (category == AuditCategory::Computers)
-                .then_some(target)
-                .flatten(),
+            launcher: (target_kind == "computer").then_some(target).flatten(),
             ..Default::default()
         },
     )
 }
+/// Record a security mutation in the same transaction as its state change.
+pub(crate) fn session_access(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    session: Uuid,
+    action: SessionAccess,
+) -> Result<(), AppError> {
+    let (category, event, target_kind, target) = match action {
+        SessionAccess::MemberAdded(member) => (
+            AuditCategory::Identity,
+            "session.member.added",
+            "user",
+            member,
+        ),
+        SessionAccess::MemberRemoved(member) => (
+            AuditCategory::Identity,
+            "session.member.removed",
+            "user",
+            member,
+        ),
+        SessionAccess::MemberRoleChanged(member) => (
+            AuditCategory::Identity,
+            "session.member.role_changed",
+            "user",
+            member,
+        ),
+        SessionAccess::ChildApproved(request) => (
+            AuditCategory::Computers,
+            "child.spawn.approved",
+            "spawn_request",
+            request,
+        ),
+        SessionAccess::ChildDenied(request) => (
+            AuditCategory::Computers,
+            "child.spawn.denied",
+            "spawn_request",
+            request,
+        ),
+        SessionAccess::ChildStopRequested(child) => (
+            AuditCategory::Computers,
+            "child.stop.requested",
+            "session",
+            child,
+        ),
+        SessionAccess::ForwardOpened => (
+            AuditCategory::Computers,
+            "forward.opened",
+            "session",
+            session,
+        ),
+        SessionAccess::ForwardClosed => (
+            AuditCategory::Computers,
+            "forward.closed",
+            "session",
+            session,
+        ),
+        SessionAccess::ForwardMadePublic => (
+            AuditCategory::Computers,
+            "forward.made_public",
+            "session",
+            session,
+        ),
+        SessionAccess::ForwardMadePrivate => (
+            AuditCategory::Computers,
+            "forward.made_private",
+            "session",
+            session,
+        ),
+    };
+    write(
+        conn,
+        category,
+        event,
+        Some(actor),
+        target_kind,
+        Some(target),
+        "success",
+        Context {
+            session: Some(session),
+            ..Default::default()
+        },
+    )
+}
+
+pub(crate) enum SessionAccess {
+    MemberAdded(Uuid),
+    MemberRemoved(Uuid),
+    MemberRoleChanged(Uuid),
+    ChildApproved(Uuid),
+    ChildDenied(Uuid),
+    ChildStopRequested(Uuid),
+    ForwardOpened,
+    ForwardClosed,
+    ForwardMadePublic,
+    ForwardMadePrivate,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn write(
     conn: &mut PgConnection,
@@ -115,9 +220,15 @@ pub fn write(
     outcome: &str,
     context: Context,
 ) -> Result<(), AppError> {
+    let event_id = Uuid::new_v4();
+    let ip = crate::log_context::peer_ip();
+    let mut details = serde_json::Map::new();
+    if let Some(address) = ip {
+        details.insert("ip".into(), address.to_string().into());
+    }
     diesel::insert_into(events::table)
         .values((
-            events::id.eq(Uuid::new_v4()),
+            events::id.eq(event_id),
             events::category.eq(category.as_str()),
             events::event_type.eq(event_type),
             events::actor_user_id.eq(actor),
@@ -134,9 +245,39 @@ pub fn write(
             events::launcher_id.eq(context.launcher),
             events::operation_id.eq(context.operation),
             events::outcome.eq(outcome),
+            events::details.eq(serde_json::Value::Object(details)),
         ))
         .execute(conn)?;
+    journal(
+        event_type,
+        Some(event_id),
+        actor,
+        target_kind,
+        target,
+        context.session,
+        outcome,
+    );
     Ok(())
+}
+
+/// Emit a journal event for an audit row inserted here or by a database trigger.
+/// A surrounding transaction may still roll back.
+pub(crate) fn journal(
+    event_type: &str,
+    event_id: Option<Uuid>,
+    actor: Option<Uuid>,
+    target_kind: &str,
+    target: Option<Uuid>,
+    session: Option<Uuid>,
+    outcome: &str,
+) {
+    tracing::info!(target: "portal_audit", event = event_type,
+        event_id = event_id.map(tracing::field::display),
+        actor_user_id = actor.map(tracing::field::display),
+        target = target.map(tracing::field::display), target_kind,
+        session_id = session.map(tracing::field::display), result = outcome,
+        ip = crate::log_context::peer_ip().map(tracing::field::display),
+        durable_commit_pending = true, "AUDIT");
 }
 /// Observation after an external result cannot roll that result back. Failure
 /// is explicit in operational logs and never contains input/error payloads.

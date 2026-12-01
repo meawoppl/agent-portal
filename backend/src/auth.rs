@@ -26,10 +26,7 @@ pub fn dev_user(conn: &mut PgConnection) -> QueryResult<User> {
 /// Return `Forbidden` for disabled accounts.
 fn reject_disabled_user(user: User) -> Result<User, AppError> {
     if user.disabled {
-        tracing::warn!(
-            "Disabled user {} attempted authenticated access",
-            user.email
-        );
+        tracing::warn!("Disabled user {} attempted authenticated access", user.id);
         Err(AppError::Forbidden)
     } else {
         Ok(user)

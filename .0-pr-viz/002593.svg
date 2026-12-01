@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200"
+     font-family="'Segoe UI', 'Noto Sans', 'DejaVu Sans', ui-sans-serif, system-ui, sans-serif">
+  <rect x="0" y="0" width="2000" height="1200" fill="#16161e"/>
+
+  <defs>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#f7768e"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#9ece6a"/>
+    </marker>
+  </defs>
+
+  <text x="55" y="52" font-size="24" letter-spacing="1" fill="#565f89">PR #2593 · Backend observability: request logs, health, audit, lifecycle</text>
+
+  <text x="55" y="100" font-size="34" fill="#e6e9f5">Prod 503 bursts and slow swaps left no trace in the portal's journal;</text>
+  <text x="55" y="140" font-size="34" fill="#e6e9f5">one deploy now carries request, health, audit and lifecycle logging.</text>
+  <line x1="55" y1="165" x2="1945" y2="165" stroke="#3d4666" stroke-width="1"/>
+
+  <text x="55" y="212" font-size="22" font-weight="700" letter-spacing="4" fill="#f7768e">BEFORE</text>
+  <text x="1040" y="212" font-size="22" font-weight="700" letter-spacing="4" fill="#9ece6a">AFTER</text>
+  <line x1="1000" y1="190" x2="1000" y2="1135" stroke="#3d4666" stroke-width="1.5" stroke-dasharray="2 6"/>
+
+  <!-- BEFORE -->
+  <g>
+    <rect x="80" y="240" width="840" height="190" fill="#1e202e" stroke="#f7768e" stroke-width="2"/>
+    <text x="104" y="282" font-size="26" fill="#7aa2f7">requests</text>
+    <text x="104" y="322" font-size="23" fill="#a9b1d6">no status or latency; 503 / 502 / DbPool silent</text>
+    <text x="104" y="358" font-size="23" fill="#a9b1d6">no request id; portal and forward look alike</text>
+    <text x="104" y="394" font-size="23" fill="#a9b1d6">socket drops and pool waits unexplained</text>
+  </g>
+  <line x1="500" y1="430" x2="500" y2="476" stroke="#f7768e" stroke-width="1.5" marker-end="url(#arr-red)"/>
+  <g>
+    <rect x="80" y="480" width="840" height="230" fill="#1e202e" stroke="#f7768e" stroke-width="2"/>
+    <text x="104" y="522" font-size="26" fill="#7aa2f7">shutdown_signal</text>
+    <text x="104" y="562" font-size="23" fill="#f7768e">"Shutdown complete" logged before any drain</text>
+    <text x="104" y="598" font-size="23" fill="#a9b1d6">graceful drain: no deadline, waits on any stream</text>
+    <text x="104" y="634" font-size="23" fill="#a9b1d6">#[tokio::main] drop: waits on blocking tasks</text>
+    <text x="104" y="670" font-size="23" fill="#a9b1d6">nothing says which build ran or what blocked</text>
+  </g>
+  <line x1="500" y1="710" x2="500" y2="756" stroke="#f7768e" stroke-width="1.5" marker-end="url(#arr-red)"/>
+  <g>
+    <rect x="80" y="760" width="840" height="120" fill="#1e202e" stroke="#f7768e" stroke-width="2"/>
+    <text x="104" y="802" font-size="26" fill="#f7768e">a swap can sit until Docker's 10 s SIGKILL</text>
+    <text x="104" y="842" font-size="23" fill="#a9b1d6">and the journal cannot say why</text>
+  </g>
+
+  <!-- AFTER -->
+  <g>
+    <rect x="1040" y="240" width="880" height="190" fill="#1e202e" stroke="#9ece6a" stroke-width="2"/>
+    <text x="1064" y="282" font-size="26" fill="#7aa2f7">requests (#2592 + #2591)</text>
+    <text x="1064" y="322" font-size="23" fill="#a9b1d6">request completed / failed: status, latency_ms,</text>
+    <text x="1064" y="358" font-size="23" fill="#a9b1d6">request_id, kind, route, user_id, session_id</text>
+    <text x="1064" y="394" font-size="23" fill="#a9b1d6">health snapshot, disconnect roll-up, audit, JSON</text>
+  </g>
+  <line x1="1480" y1="430" x2="1480" y2="476" stroke="#9ece6a" stroke-width="1.5" marker-end="url(#arr-green)"/>
+  <g>
+    <rect x="1040" y="480" width="880" height="230" fill="#1e202e" stroke="#9ece6a" stroke-width="2"/>
+    <text x="1064" y="522" font-size="26" fill="#7aa2f7">lifecycle.rs: three bounded stages</text>
+    <text x="1064" y="562" font-size="23" fill="#a9b1d6">startup: version, git sha, build time, config</text>
+    <text x="1064" y="598" font-size="23" fill="#a9b1d6">notice 0.5 s, drain DRAIN_TIMEOUT 5 s, then</text>
+    <text x="1064" y="634" font-size="23" fill="#a9b1d6">runtime.shutdown_timeout 2 s in main</text>
+    <text x="1064" y="670" font-size="23" fill="#a9b1d6">stuck streams named by route; sockets counted</text>
+  </g>
+  <line x1="1480" y1="710" x2="1480" y2="756" stroke="#9ece6a" stroke-width="1.5" marker-end="url(#arr-green)"/>
+  <g>
+    <rect x="1040" y="760" width="880" height="120" fill="#1e202e" stroke="#9ece6a" stroke-width="2"/>
+    <text x="1064" y="802" font-size="26" fill="#9ece6a">exit within ~7.5 s at worst, idle in 0.55 s</text>
+    <text x="1064" y="842" font-size="23" fill="#a9b1d6">shutdown: complete total_s=0.52 (local SIGTERM)</text>
+  </g>
+
+  <text x="55" y="1172" font-size="22" fill="#565f89">Single merge carrying review branches #2592 (ap-claude) and #2591 (ap-codex); closes #2581-#2590.</text>
+</svg>

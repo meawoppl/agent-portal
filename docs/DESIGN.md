@@ -526,7 +526,9 @@ These are the load-bearing rules; violating them in a PR means breaking somethin
 
 ## 16. Operational Notes
 
-- **Logs**: `tracing` everywhere, JSON output in production (`RUST_LOG=info,tower_http=info` is the default).
+- **Logs** use `tracing`. The backend defaults to text with `RUST_LOG=info,tower_http=info`. Set `LOG_FORMAT=json` for one JSON object per line with request and socket span fields at the top level.
+- **Operational snapshots** report the preceding minute's HTTP response counts, approximate p95 latency, pool checkout timeouts and WebSocket disconnect counts. Pool occupancy, pending checkouts, open sockets and memory are point-in-time values. Pending checkouts include callers waiting for a connection and callers validating one. Archive and retention timestamps mark sweep starts. Per-socket disconnect details are available at debug level.
+- **Audit events** persist in `audit_events`. Application writes also emit `AUDIT` with an event ID and the direct peer IP when available. Use the database row to verify whether a transaction committed.
 - **Migrations**: `db::run_migrations` runs automatically at backend startup. New migrations are added in the standard Diesel layout and committed alongside the schema diff.
 - **Retention sweeper**: `backend/src/handlers/retention.rs` background-deletes old messages and aged-out sessions per `message_retention_days` and `session_max_age_days`.
 - **Rate limiting**: `tower_governor` with a smart-IP key extractor; the policy lives at the route layer in `backend/src/main.rs`.

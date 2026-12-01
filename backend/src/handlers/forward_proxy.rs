@@ -279,6 +279,7 @@ async fn dispatch(app_state: Arc<AppState>, label: String, req: Request) -> Resp
             Ok(id) => id,
             Err(_) => return forward_error(ForwardError::UnknownForward),
         };
+        tracing::Span::current().record("session_id", tracing::field::display(session_id));
 
         if req.uri().path() == "/__portal/auth" {
             return handle_auth(&app_state, session_id, &req);
@@ -637,6 +638,14 @@ fn forward_error(err: ForwardError) -> Response {
             .headers_mut()
             .insert("x-portal-forward-error", code);
     }
+    // The request log reads this typed copy, never the header, which a
+    // forwarded app could also set on its own responses.
+    response
+        .extensions_mut()
+        .insert(crate::log_context::FailureReason {
+            code: err.code(),
+            message: err.title(),
+        });
     response
 }
 

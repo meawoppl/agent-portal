@@ -458,6 +458,12 @@ pub async fn approve(
                 requests::updated_at.eq(diesel::dsl::now),
             ))
             .execute(conn)?;
+        crate::audit::session_access(
+            conn,
+            user,
+            parent_id,
+            crate::audit::SessionAccess::ChildApproved(request_id),
+        )?;
         requests::table
             .find(request_id)
             .select(RequestRow::as_select())
@@ -477,7 +483,7 @@ pub async fn deny(
     conn.transaction::<_, SpawnFailure, _>(|conn| {
         lock_owner(conn, user)?;
         owned(conn, user, parent)?;
-        diesel::update(
+        let changed = diesel::update(
             requests::table
                 .find(request)
                 .filter(requests::parent_session_id.eq(parent))
@@ -489,6 +495,14 @@ pub async fn deny(
             requests::updated_at.eq(diesel::dsl::now),
         ))
         .execute(conn)?;
+        if changed != 0 {
+            crate::audit::session_access(
+                conn,
+                user,
+                parent,
+                crate::audit::SessionAccess::ChildDenied(request),
+            )?;
+        }
         let row = requests::table
             .find(request)
             .filter(requests::parent_session_id.eq(parent))
@@ -689,6 +703,12 @@ pub async fn stop_child(
             "Only direct children of this session can be stopped",
         ));
     }
+    crate::audit::session_access(
+        &mut conn,
+        parent.user_id,
+        parent.id,
+        crate::audit::SessionAccess::ChildStopRequested(child.id),
+    )?;
     drop(conn);
     super::sessions::stop_session(
         State(state),

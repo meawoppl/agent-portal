@@ -80,10 +80,12 @@ impl SessionManager {
                 if conn.gen != *gen {
                     continue; // superseded since we looked
                 }
+                let sender = conn.sender.clone();
                 let cancel = conn.cancel.clone();
                 let log_span = conn.log_span.clone();
                 drop(conn);
                 let _context = log_span.enter();
+                sender.set_close_reason("liveness_evicted");
                 if self.evict_dead_connection(key, *gen, &cancel) {
                     warn!(
                         "Liveness sweep: proxy connection for session {} silent > {}s; evicted",
@@ -110,6 +112,7 @@ impl SessionManager {
                 if conn.gen != *gen {
                     continue;
                 }
+                let sender = conn.sender.clone();
                 let cancel = conn.cancel.clone();
                 let log_span = conn.log_span.clone();
                 drop(conn);
@@ -121,6 +124,7 @@ impl SessionManager {
                     );
                     launchers_evicted += 1;
                 }
+                sender.set_close_reason("liveness_evicted");
                 cancel.cancel();
             }
         }
@@ -202,6 +206,7 @@ mod tests {
 
         // Silent proxy connection: backdate its last_seen.
         let (tx_stale, mut rx_stale) = crate::handlers::websocket::conn_channel(64);
+        let stale_reason = tx_stale.close_reason();
         let stale_cancel = CancellationToken::new();
         mgr.register_session("stale".into(), tx_stale, stale_cancel.clone());
         mgr.sessions
@@ -233,6 +238,7 @@ mod tests {
         assert!(mgr.sessions.contains_key("fresh"));
         assert!(!mgr.sessions.contains_key("stale"));
         assert!(stale_cancel.is_cancelled());
+        assert_eq!(stale_reason.get(), Some(&"liveness_evicted"));
         assert!(!mgr.launchers.contains_key(&launcher_id));
         assert!(launcher_cancel.is_cancelled());
 

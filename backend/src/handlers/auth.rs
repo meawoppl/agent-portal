@@ -114,7 +114,7 @@ pub async fn device_login(
         let user = crate::auth::dev_user(&mut conn).map_err(dev_user_lookup_error)?;
 
         if user.disabled {
-            info!("Banned user {} attempted dev device login", user.email);
+            info!("Banned user {} attempted dev device login", user.id);
             warn!(
                 target: "auth_audit",
                 event = "device_login_denied",
@@ -390,7 +390,7 @@ async fn provider_callback_inner(
     // Check if user is banned
     if user.disabled {
         let reason = user.ban_reason.as_deref().unwrap_or("No reason provided");
-        info!("Banned user {} attempted login", user.email);
+        info!("Banned user {} attempted login", user.id);
         warn!(
             target: "auth_audit",
             event = "oauth_callback_denied",
@@ -424,7 +424,7 @@ async fn provider_callback_inner(
         // Redirect back to device verify page to show approval UI
         info!(
             "OAuth complete for device flow, redirecting to approval page for user: {}",
-            user.email
+            user.id
         );
         info!(
             target: "auth_audit",
@@ -606,7 +606,6 @@ pub async fn refresh_token(
         target: "auth_audit",
         event = "mobile_token_refreshed",
         user_id = %verified.user_id,
-        user_email = %verified.email,
         old_token_id = %verified.token.id,
         new_token_id = %issued.row_id,
     );
@@ -746,7 +745,7 @@ pub async fn dev_login(
     // Check if user is banned
     if user.disabled {
         let reason = user.ban_reason.as_deref().unwrap_or("No reason provided");
-        info!("Banned user {} attempted dev login", user.email);
+        info!("Banned user {} attempted dev login", user.id);
         warn!(
             target: "auth_audit",
             event = "dev_login_denied",
@@ -813,7 +812,7 @@ fn check_email_allowed(app_state: &AppState, email: &str) -> Result<(), Redirect
     }
 
     // Access denied
-    info!("Access denied for email: {} (not in allowlist)", email);
+    info!("Access denied because email is not in the allowlist");
     Err(Redirect::temporary(routes::ACCESS_DENIED))
 }
 

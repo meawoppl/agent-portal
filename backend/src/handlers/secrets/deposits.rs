@@ -48,7 +48,7 @@ fn load(conn: &mut PgConnection, id: Uuid) -> Result<Proposal, AppError> {
         .map_err(|_| AppError::NotFound("Secret proposal not found"))
 }
 pub(crate) fn expire(conn: &mut PgConnection) -> Result<(), AppError> {
-    diesel::update(
+    let expired: Vec<(Uuid, Uuid)> = diesel::update(
         proposals::table
             .filter(proposals::state.eq("pending"))
             .filter(proposals::expires_at.le(Utc::now())),
@@ -57,7 +57,19 @@ pub(crate) fn expire(conn: &mut PgConnection) -> Result<(), AppError> {
         proposals::state.eq("expired"),
         proposals::envelopes.eq(None::<serde_json::Value>),
     ))
-    .execute(conn)?;
+    .returning((proposals::id, proposals::session_id))
+    .get_results(conn)?;
+    for (request, session) in expired {
+        crate::audit::journal(
+            "secret.set.expired",
+            None,
+            None,
+            "request",
+            Some(request),
+            Some(session),
+            "expired",
+        );
+    }
     Ok(())
 }
 fn check_owner(conn: &mut PgConnection, row: &Proposal, user: Uuid) -> Result<(), AppError> {

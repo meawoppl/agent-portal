@@ -15,7 +15,16 @@ static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 #[export_name = "malloc_conf"]
 pub static malloc_conf: &[u8] = b"prof:true,prof_active:true,lg_prof_sample:19\0";
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    backend::run().await
+/// The runtime is built by hand so its shutdown is bounded: dropping a
+/// `#[tokio::main]` runtime waits for every running blocking task, with no
+/// limit, after the server has already stopped.
+fn main() -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(backend::run());
+    let stopping = std::time::Instant::now();
+    runtime.shutdown_timeout(backend::lifecycle::RUNTIME_SHUTDOWN_TIMEOUT);
+    backend::lifecycle::finished(stopping.elapsed());
+    result
 }
