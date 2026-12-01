@@ -99,3 +99,22 @@ body {
 :is(.tool-use-header .tool-name, .muse-tool-name) {
     color: var(--text-primary);
 }
+
+/* Portal activity such as a viewed image is part of the surrounding work. */
+.claude-message.portal-activity {
+    background: transparent;
+    border: 0;
+}
+
+.claude-message.portal-activity .message-body {
+    padding: 0.2rem 0 0.5rem;
+}
+
+.claude-message.portal-activity .portal-activity-copy {
+    float: inline-end;
+    margin-inline-start: 0.5rem;
+}
+
+.claude-message.assistant-message:has(+ .portal-activity) {
+    margin-bottom: 0.25rem;
+}
