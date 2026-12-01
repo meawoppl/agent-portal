@@ -9,8 +9,10 @@ body {
     font-family: Inter, system-ui, sans-serif;
 }
 
+/* `--reading-width` is the Appearance setting; the transcript fills the
+   space beside the rail unless the user narrows it. */
 .session-view-messages {
-    padding-inline: 1rem;
+    padding-inline: max(1rem, calc((100% - var(--reading-width, 100%)) / 2));
 }
 
 .claude-message.assistant-message {

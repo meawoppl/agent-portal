@@ -11,8 +11,9 @@ use super::session_rail::{ActivityRef, AgentMessageBroadcast, BroadcastRef, Sess
 use super::session_view::SessionView;
 use super::types::{
     load_group_by_host, load_header_collapsed, load_hidden_sessions, load_inactive_hidden,
-    load_nav_mode_shortcut, load_pill_width, load_rail_position, save_header_collapsed,
-    save_hidden_sessions, save_inactive_hidden, PortalSession,
+    load_nav_mode_shortcut, load_pill_width, load_rail_position, load_reading_width,
+    load_side_rail_width, reading_width_css, save_header_collapsed, save_hidden_sessions,
+    save_inactive_hidden, PortalSession,
 };
 use crate::components::{
     ConfirmModal, ConfirmModalStyle, HelpOverlay, LaunchDialog, OnboardingTutorial, ServiceMonitor,
@@ -123,6 +124,8 @@ pub fn dashboard_page() -> Html {
     // `session_order::stable_view_order`.
     let view_dom_order = use_mut_ref(Vec::<SessionKey>::new);
     let pill_width = use_state(load_pill_width);
+    let side_rail_width = use_state(load_side_rail_width);
+    let reading_width = use_state(load_reading_width);
 
     // Push-driven session refresh: the backend broadcasts
     // `ServerToClient::LaunchSessionResult` the moment the launcher's
@@ -401,6 +404,8 @@ pub fn dashboard_page() -> Html {
     let close_settings = {
         let ui_state = ui_state.clone();
         let pill_width = pill_width.clone();
+        let side_rail_width = side_rail_width.clone();
+        let reading_width = reading_width.clone();
         Callback::from(move |_: ()| {
             // The Appearance panel may have changed this; re-sync from
             // localStorage so the dashboard picks up the new value when
@@ -408,6 +413,8 @@ pub fn dashboard_page() -> Html {
             ui_state.dispatch(DashboardUiAction::SetRailPosition(load_rail_position()));
             ui_state.dispatch(DashboardUiAction::SetGroupByHost(load_group_by_host()));
             pill_width.set(load_pill_width());
+            side_rail_width.set(load_side_rail_width());
+            reading_width.set(load_reading_width());
             ui_state.dispatch(DashboardUiAction::CloseSettings);
         })
     };
@@ -911,7 +918,12 @@ pub fn dashboard_page() -> Html {
                         "dashboard-body",
                         ui_state.rail_position.body_class(),
                         if is_mobile_dashboard { Some("mobile-session-mode") } else { None },
-                    )} style={format!("--session-pill-min-width: {}px", *pill_width)}>
+                    )} style={format!(
+                        "--session-pill-min-width: {}px; --side-rail-width: {}px; --reading-width: {}",
+                        *pill_width,
+                        *side_rail_width,
+                        reading_width_css(*reading_width),
+                    )}>
                     // Session Rail
                     if !is_mobile_dashboard {
                     <SessionRail

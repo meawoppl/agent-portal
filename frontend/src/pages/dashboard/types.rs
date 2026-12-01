@@ -352,6 +352,59 @@ pub fn save_pill_width(width: u16) {
     );
 }
 
+/// Width of the session rail when it runs down the left or right side.
+pub const MIN_SIDE_RAIL_WIDTH: u16 = 160;
+pub const DEFAULT_SIDE_RAIL_WIDTH: u16 = 200;
+pub const MAX_SIDE_RAIL_WIDTH: u16 = 480;
+const SIDE_RAIL_WIDTH_STORAGE_KEY: &str = "claude-portal-side-rail-width";
+
+pub fn load_side_rail_width() -> u16 {
+    storage_get(SIDE_RAIL_WIDTH_STORAGE_KEY)
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(DEFAULT_SIDE_RAIL_WIDTH)
+        .clamp(MIN_SIDE_RAIL_WIDTH, MAX_SIDE_RAIL_WIDTH)
+}
+
+pub fn save_side_rail_width(width: u16) {
+    storage_set(
+        SIDE_RAIL_WIDTH_STORAGE_KEY,
+        &width
+            .clamp(MIN_SIDE_RAIL_WIDTH, MAX_SIDE_RAIL_WIDTH)
+            .to_string(),
+    );
+}
+
+/// Maximum width of the transcript column. The top of the range means no
+/// limit: the transcript fills the space beside the rail.
+pub const MIN_READING_WIDTH: u16 = 600;
+pub const FULL_READING_WIDTH: u16 = 2000;
+const READING_WIDTH_STORAGE_KEY: &str = "claude-portal-reading-width";
+
+pub fn load_reading_width() -> u16 {
+    storage_get(READING_WIDTH_STORAGE_KEY)
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(FULL_READING_WIDTH)
+        .clamp(MIN_READING_WIDTH, FULL_READING_WIDTH)
+}
+
+pub fn save_reading_width(width: u16) {
+    storage_set(
+        READING_WIDTH_STORAGE_KEY,
+        &width
+            .clamp(MIN_READING_WIDTH, FULL_READING_WIDTH)
+            .to_string(),
+    );
+}
+
+/// The `--reading-width` value for a stored reading width.
+pub fn reading_width_css(width: u16) -> String {
+    if width >= FULL_READING_WIDTH {
+        "100%".to_string()
+    } else {
+        format!("{width}px")
+    }
+}
+
 /// Load rail position preference from localStorage (default: left).
 pub fn load_rail_position() -> RailPosition {
     storage_get(RAIL_ORIENTATION_STORAGE_KEY)
@@ -537,7 +590,10 @@ fn format_codex_permission_input(input: &shared::CodexPermissionInput) -> String
 
 #[cfg(test)]
 mod tests {
-    use super::{format_permission_input, NavModeShortcut};
+    use super::{
+        format_permission_input, reading_width_css, NavModeShortcut, FULL_READING_WIDTH,
+        MIN_READING_WIDTH,
+    };
 
     #[test]
     fn nav_mode_shortcut_round_trips_through_storage_form() {
@@ -685,5 +741,12 @@ mod tests {
             format_permission_input("FileChange", &input),
             "File change 1 file(s):\n  src/main.rs"
         );
+    }
+
+    #[test]
+    fn reading_width_at_the_top_of_the_range_is_unlimited() {
+        assert_eq!(reading_width_css(FULL_READING_WIDTH), "100%");
+        assert_eq!(reading_width_css(MIN_READING_WIDTH), "600px");
+        assert_eq!(reading_width_css(820), "820px");
     }
 }
