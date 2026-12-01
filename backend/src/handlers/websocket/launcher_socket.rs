@@ -260,6 +260,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                         LauncherAuth::Verified(user_id, refresh) => (user_id, refresh),
                         LauncherAuth::DevFallback(Some(id)) => (id, None),
                         LauncherAuth::SessionCredential => {
+                            lifetime.reason = "auth";
                             let _ = ws_sender
                                 .send(ServerToLauncher::LauncherRegisterAck {
                                     protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
@@ -276,6 +277,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                             return;
                         }
                         LauncherAuth::Unavailable => {
+                            lifetime.reason = "registration_unavailable";
                             // Transient DB failure while checking the token: the
                             // token was never evaluated. Must not be fatal: a fatal
                             // AuthFailed parks the launcher for a deploy blip
@@ -296,6 +298,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                             return;
                         }
                         LauncherAuth::DevFallback(None) => {
+                            lifetime.reason = "auth";
                             let _ = ws_sender
                                 .send(ServerToLauncher::LauncherRegisterAck {
                                     protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
@@ -310,6 +313,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                             return;
                         }
                         LauncherAuth::Rejected => {
+                            lifetime.reason = "auth";
                             let _ = ws_sender
                                 .send(ServerToLauncher::LauncherRegisterAck {
                                     protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
@@ -324,6 +328,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                             return;
                         }
                         LauncherAuth::DatabaseError => {
+                            lifetime.reason = "registration_unavailable";
                             let _ = ws_sender
                                 .send(ServerToLauncher::LauncherRegisterAck {
                                     protocol_version: Some(shared::protocol::PROTOCOL_VERSION),

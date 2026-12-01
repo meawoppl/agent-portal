@@ -10,6 +10,28 @@ use std::net::SocketAddr;
 use tracing::Instrument;
 use uuid::Uuid;
 
+tokio::task_local! {
+    static REQUEST_PEER_IP: Option<std::net::IpAddr>;
+}
+
+pub(crate) fn request_peer(request: &Request) -> Option<std::net::IpAddr> {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|peer| peer.0.ip())
+}
+
+pub(crate) fn peer_ip() -> Option<std::net::IpAddr> {
+    REQUEST_PEER_IP.try_with(|peer| *peer).ok().flatten()
+}
+
+pub(crate) async fn with_request_peer<T>(
+    request_peer: Option<std::net::IpAddr>,
+    run: impl std::future::Future<Output = T>,
+) -> T {
+    REQUEST_PEER_IP.scope(request_peer, run).await
+}
+
 /// Bound user-controlled labels and prevent multiline log injection.
 pub fn label(value: &str) -> String {
     value
@@ -92,10 +114,8 @@ fn request_span(
     forward_domain: Option<&str>,
     request_id: &str,
 ) -> tracing::Span {
-    let peer = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|p| p.0.ip().to_string())
+    let peer = request_peer(request)
+        .map(|peer| peer.to_string())
         .unwrap_or_else(|| "unknown".into());
     let header = |name| {
         request
@@ -204,7 +224,11 @@ async fn trace_request(forward_domain: Option<&str>, request: Request, next: Nex
         .map(|p| p.as_str().to_owned())
         .unwrap_or_default();
     let span = request_span(&request, forward_domain, &request_id);
-    let mut response = next.run(request).instrument(span.clone()).await;
+    let mut response = with_request_peer(
+        request_peer(&request),
+        next.run(request).instrument(span.clone()),
+    )
+    .await;
     if let Ok(value) = axum::http::HeaderValue::from_str(&request_id) {
         response.headers_mut().insert(REQUEST_ID_HEADER, value);
     }
