@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
-pub const MASK: &str = "[secret redacted]";
+pub const MASK: &str = shared::SECRET_MASK;
 const MAX_RULE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CONTENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;

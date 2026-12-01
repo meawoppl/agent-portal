@@ -19,6 +19,7 @@ pub use grouping::{
     group_is_turn_terminator, group_messages, reuse_unchanged_groups, thinking_chip_starts,
     MessageGroup,
 };
+pub use renderers::render_live_assistant;
 
 /// Format the typed sidecar's display clock as local time.
 /// Takes an already-extracted timestamp rather than raw

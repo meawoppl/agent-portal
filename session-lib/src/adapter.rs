@@ -152,7 +152,9 @@ impl AgentOutputClassifier for ClaudeAdapter {
     type Raw = RawUnit;
 
     fn classify(&mut self, raw: RawUnit) -> Vec<AgentOutput> {
-        use claude_codes::io::ControlRequestPayload;
+        use claude_codes::io::{
+            ContentDelta, ControlRequestPayload, StatusMessageStatus, StreamEvent,
+        };
         use claude_codes::ClaudeOutput;
 
         // Parse failure → forward verbatim, never panic. Mirrors the proxy/io
@@ -232,6 +234,27 @@ impl AgentOutputClassifier for ClaudeAdapter {
             ClaudeOutput::System(ref system) if system.as_permission_check_status().is_some() => {
                 vec![AgentOutput::Ephemeral(raw)]
             }
+            // `--include-partial-messages` adds a `requesting` status before
+            // every API request; it is stale once the reply streams, so keep
+            // it out of the transcript. Compaction statuses stay visible.
+            ClaudeOutput::System(ref system)
+                if system.as_status().and_then(|s| s.status)
+                    == Some(StatusMessageStatus::Requesting) =>
+            {
+                vec![AgentOutput::Noop]
+            }
+            // Partial-message deltas feed the live view only; the complete
+            // `assistant` frames remain the transcript record. Keep-alives
+            // and thinking signatures have nothing to show.
+            ClaudeOutput::StreamEvent(ref frame) => match &frame.event {
+                StreamEvent::Ping => vec![AgentOutput::Noop],
+                StreamEvent::ContentBlockDelta(d)
+                    if matches!(d.delta, ContentDelta::Signature(_)) =>
+                {
+                    vec![AgentOutput::Noop]
+                }
+                _ => vec![AgentOutput::Ephemeral(raw)],
+            },
             // Everything else (System, User, Assistant, Error, RateLimitEvent)
             // is user-visible.
             _ => vec![AgentOutput::Visible(raw)],
@@ -324,6 +347,64 @@ mod tests {
         assert_eq!(
             adapter.classify(raw.clone()),
             vec![AgentOutput::Ephemeral(raw)]
+        );
+    }
+
+    fn stream_event(event: serde_json::Value) -> serde_json::Value {
+        json!({
+            "type": "stream_event",
+            "event": event,
+            "parent_tool_use_id": null,
+            "uuid": "u6",
+            "session_id": "s6",
+            "api_message_id": "msg_1"
+        })
+    }
+
+    #[test]
+    fn classify_stream_deltas_are_ephemeral() {
+        let raw = stream_event(json!({
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "Hel"}
+        }));
+        let mut adapter = ClaudeAdapter;
+        assert_eq!(
+            adapter.classify(raw.clone()),
+            vec![AgentOutput::Ephemeral(raw)]
+        );
+    }
+
+    #[test]
+    fn classify_stream_pings_and_signatures_are_dropped() {
+        let mut adapter = ClaudeAdapter;
+        for event in [
+            json!({"type": "ping"}),
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "signature_delta", "signature": "c2ln"}
+            }),
+        ] {
+            assert_eq!(
+                adapter.classify(stream_event(event)),
+                vec![AgentOutput::Noop]
+            );
+        }
+    }
+
+    #[test]
+    fn classify_requesting_status_is_dropped_but_compaction_is_visible() {
+        let status = |s: &str| json!({"type": "system", "subtype": "status", "status": s, "uuid": "u7", "session_id": "s7"});
+        let mut adapter = ClaudeAdapter;
+        assert_eq!(
+            adapter.classify(status("requesting")),
+            vec![AgentOutput::Noop]
+        );
+        let compacting = status("compacting");
+        assert_eq!(
+            adapter.classify(compacting.clone()),
+            vec![AgentOutput::Visible(compacting)]
         );
     }
 
