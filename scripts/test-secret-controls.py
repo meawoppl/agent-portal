@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-WASM credential cards: compact scope and automatic expiry with local fixtures."""
+"""Real-WASM credential cards: pinned prompts, compact scope and automatic expiry."""
 import argparse
 import asyncio
 import functools
@@ -82,6 +82,8 @@ async def exercise(browser, base, output, width, grouped=False, approve=False, s
         await page.clock.fast_forward(5_001)
     approval = card.get_by_role('button',name='Approve all credentials' if grouped else 'Approve access',exact=True)
     await expect(approval).to_be_enabled(timeout=30000)
+    await expect(page.locator('.session-credential-prompts .secret-access-request')).to_have_count(1)
+    await expect(page.locator('.session-view-messages .secret-access-request')).to_have_count(0)
     if grouped: await expect(card.locator('.secret-access-group > ul > li')).to_have_count(2)
     await card.screenshot(path=str(output/f'credential-{grouped}-pending-{width}.png'))
     print(f'card grouped={grouped} width={width} height={(await card.bounding_box())["height"]}')
@@ -118,6 +120,8 @@ async def exercise(browser, base, output, width, grouped=False, approve=False, s
         await card.screenshot(path=str(output/f'credential-{grouped}-approving-{width}.png'))
         decision_release.set()
         await expect(card.locator('.secret-access-status')).to_have_text('Approved')
+        await expect(page.locator('.session-view-messages .secret-access-request')).to_have_count(1)
+        await expect(page.locator('.session-credential-prompts .secret-access-request')).to_have_count(0)
         poll_release.set()
         await page.clock.run_for(100)
         await expect(card.locator('.secret-access-status')).to_have_text('Approved')
@@ -130,6 +134,8 @@ async def exercise(browser, base, output, width, grouped=False, approve=False, s
     else:
         await page.clock.fast_forward(60_001)
     await expect(card.locator('.secret-access-status')).to_have_text('Expired')
+    await expect(page.locator('.session-credential-prompts .secret-access-request')).to_have_count(0)
+    await expect(page.locator('.session-view-messages .secret-access-request')).to_have_count(1)
     await expect(card.get_by_role('button')).to_have_count(0)
     await expect(card.locator('.secrets-verification')).to_have_count(0)
     await page.clock.fast_forward(6_000)

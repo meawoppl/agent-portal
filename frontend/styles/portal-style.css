@@ -18,7 +18,6 @@ body {
 .claude-message.assistant-message {
     background: transparent;
     border: 0;
-    border-top: 1px solid var(--portal-outline);
     border-radius: 0;
     margin-bottom: 1rem;
 }
