@@ -105,6 +105,11 @@ body {
     border-radius: 7px;
 }
 
+/* The shared tool card needs the same content inset as inline tool calls. */
+.tool-use-section {
+    padding: 0.5rem 0.75rem;
+}
+
 :is(.tool-use-header .tool-name, .muse-tool-name) {
     color: var(--text-primary);
 }
