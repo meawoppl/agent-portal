@@ -37,7 +37,7 @@ pub use user::{
 };
 
 #[cfg(test)]
-fn visible_text(node: &yew::Html) -> String {
+pub(super) fn visible_text(node: &yew::Html) -> String {
     use yew::virtual_dom::VNode;
     match node {
         VNode::VText(text) => text.text.to_string(),

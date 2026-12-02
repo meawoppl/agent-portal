@@ -160,6 +160,17 @@ pub(crate) fn render_identity_group_part(
     let json = message.content();
     let frame = AgentFrameRegistry::parse(json, agent_type);
     match frame {
+        AgentFrame::Claude(ClaudeMessage::System(msg)) if super::grouping::is_task_notice(&msg) => {
+            let timestamp = message.raw_iso().and_then(super::local_timestamp);
+            Some(renderers::render_system_message(&msg, timestamp.as_deref()))
+        }
+        AgentFrame::Claude(ClaudeMessage::RateLimitEvent(msg)) => {
+            let timestamp = message.raw_iso().and_then(super::local_timestamp);
+            Some(renderers::render_rate_limit_event(
+                &msg,
+                timestamp.as_deref(),
+            ))
+        }
         AgentFrame::Claude(ClaudeMessage::User(msg)) => {
             renderers::render_user_message_content(&msg, session_id)
         }

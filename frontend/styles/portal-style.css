@@ -22,13 +22,13 @@ body {
     margin-bottom: 1rem;
 }
 
-.claude-message.assistant-message .message-header {
+.claude-message.assistant-message > .message-header {
     background: transparent;
     border: 0;
     padding: 0.9rem 0 0.35rem;
 }
 
-.claude-message.assistant-message .message-body {
+.claude-message.assistant-message > .message-body {
     padding: 0.25rem 0 0.65rem;
 }
 

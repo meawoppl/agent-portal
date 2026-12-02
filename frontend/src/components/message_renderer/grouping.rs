@@ -308,6 +308,8 @@ pub(super) struct FrameFacts {
     pub(crate) counts_toward_render_limit: bool,
     /// Transport churn the transcript drops (see [`is_transcript_noise`]).
     pub(crate) transcript_noise: bool,
+    /// Notices that can appear inside an already open Claude reply.
+    inline_claude_notice: bool,
     /// What a command-lifecycle frame contributes to the transcript:
     /// `Some(command_uuid)` for a started scheduler wakeup (shown once per
     /// command), `None` for the plain acknowledgements that are hidden.
@@ -381,6 +383,11 @@ impl FrameFacts {
             counts_toward_render_limit: !is_thinking_marker
                 && kind != AgentFrameKind::ClaudeCommandLifecycle,
             transcript_noise: is_transcript_noise(&frame),
+            inline_claude_notice: match &frame {
+                AgentFrame::Claude(ClaudeMessage::System(msg)) => is_task_notice(msg),
+                AgentFrame::Claude(ClaudeMessage::RateLimitEvent(_)) => true,
+                _ => false,
+            },
             lifecycle_wakeup: match &frame {
                 AgentFrame::Claude(ClaudeMessage::CommandLifecycle(message)) => Some(
                     super::renderers::command_wakeup_label(message)
@@ -600,6 +607,13 @@ pub fn group_is_turn_terminator(group: &MessageGroup, agent_type: shared::AgentT
     }
 }
 
+pub(super) fn is_task_notice(message: &shared::SystemMessage) -> bool {
+    matches!(
+        message.subtype.as_str(),
+        "task_started" | "task_notification"
+    )
+}
+
 fn is_transcript_noise(frame: &AgentFrame) -> bool {
     match frame {
         // `vcs_state_changed` is the CLI telling hosts the repo's branch or
@@ -716,6 +730,22 @@ pub fn group_messages(
         if matches!(kind, AgentFrameKind::CodexTurnDiffUpdated) {
             continue;
         }
+        // Keep background-task and rate-limit cards in chronological order
+        // within an existing reply. Notices between turns still stand alone.
+        if agent_type == shared::AgentType::Claude
+            && facts.inline_claude_notice
+            && !matches!(
+                message.source(),
+                Some(shared::MessageSource::Agent { .. } | shared::MessageSource::Portal)
+            )
+        {
+            if let Some((identity, messages)) = current.as_mut() {
+                if identity.category == GroupCategory::Assistant {
+                    messages.push(message.clone());
+                    continue;
+                }
+            }
+        }
         match classify(message, agent_type, current_user_id) {
             Some(identity) => match current.as_mut() {
                 Some((cur_identity, msgs)) if *cur_identity == identity => {
@@ -739,7 +769,7 @@ pub fn group_messages(
 }
 
 /// A Claude run split by a card between a tool call and its result (a
-/// background-task notice, a rate-limit event) resumes with tool results
+/// standalone system notice) resumes with tool results
 /// only, so the continuation group has no assistant frame to name its model.
 /// Give it the last model label seen in the same turn, so one turn doesn't
 /// switch headers between "Claude - Opus 5.5" and a bare "Claude". A user
