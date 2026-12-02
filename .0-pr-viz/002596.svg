@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200" viewBox="0 0 2000 1200">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="52" font-family="monospace" font-size="24" fill="#a9b1d6">PR #2596 · Update claude-codes to 2.1.336</text>
+<text x="55" y="103" font-family="monospace" font-size="34" fill="#e6e9f5">Four Claude API errors used to share generic guidance.</text>
+<text x="55" y="146" font-family="monospace" font-size="34" fill="#e6e9f5">The portal now shows what to do for each error.</text>
+<path d="M55 175H1945 M1000 190V1140" stroke="#565f89" stroke-dasharray="8 8"/>
+<text x="55" y="230" font-family="monospace" font-size="22" fill="#f7768e">BEFORE</text>
+<rect x="55" y="275" width="890" height="174" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="79" y="323" font-family="monospace" font-size="26" fill="#7aa2f7">prompt_too_long</text>
+<text x="79" y="371" font-family="monospace" font-size="23" fill="#f7768e">Claude request failed</text>
+<text x="79" y="409" font-family="monospace" font-size="23" fill="#c0caf5">Review the error details below</text>
+<rect x="55" y="480" width="890" height="174" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="79" y="528" font-family="monospace" font-size="26" fill="#7aa2f7">request_too_large</text>
+<text x="79" y="576" font-family="monospace" font-size="23" fill="#f7768e">Claude request failed</text>
+<text x="79" y="614" font-family="monospace" font-size="23" fill="#c0caf5">Review the error details below</text>
+<rect x="55" y="685" width="890" height="174" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="79" y="733" font-family="monospace" font-size="26" fill="#7aa2f7">no_credential</text>
+<text x="79" y="781" font-family="monospace" font-size="23" fill="#f7768e">Claude request failed</text>
+<text x="79" y="819" font-family="monospace" font-size="23" fill="#c0caf5">Review the error details below</text>
+<rect x="55" y="890" width="890" height="174" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="79" y="938" font-family="monospace" font-size="26" fill="#7aa2f7">token_revoked</text>
+<text x="79" y="986" font-family="monospace" font-size="23" fill="#f7768e">Claude request failed</text>
+<text x="79" y="1024" font-family="monospace" font-size="23" fill="#c0caf5">Review the error details below</text>
+<text x="1055" y="230" font-family="monospace" font-size="22" fill="#9ece6a">AFTER</text>
+<rect x="1055" y="275" width="890" height="174" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="1079" y="323" font-family="monospace" font-size="26" fill="#7aa2f7">prompt_too_long</text>
+<text x="1079" y="371" font-family="monospace" font-size="23" fill="#9ece6a">Prompt is too long</text>
+<text x="1079" y="409" font-family="monospace" font-size="23" fill="#c0caf5">Shorten it or start a session with less context.</text>
+<rect x="1055" y="480" width="890" height="174" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="1079" y="528" font-family="monospace" font-size="26" fill="#7aa2f7">request_too_large</text>
+<text x="1079" y="576" font-family="monospace" font-size="23" fill="#9ece6a">Request is too large</text>
+<text x="1079" y="614" font-family="monospace" font-size="23" fill="#c0caf5">Reduce attachments and shorten the message.</text>
+<rect x="1055" y="685" width="890" height="174" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="1079" y="733" font-family="monospace" font-size="26" fill="#7aa2f7">no_credential</text>
+<text x="1079" y="781" font-family="monospace" font-size="23" fill="#9ece6a">Claude credentials missing</text>
+<text x="1079" y="819" font-family="monospace" font-size="23" fill="#c0caf5">Sign in or configure a credential on the session host.</text>
+<rect x="1055" y="890" width="890" height="174" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="1079" y="938" font-family="monospace" font-size="26" fill="#7aa2f7">token_revoked</text>
+<text x="1079" y="986" font-family="monospace" font-size="23" fill="#9ece6a">Claude sign-in revoked</text>
+<text x="1079" y="1024" font-family="monospace" font-size="23" fill="#c0caf5">Sign in again on the session host.</text>
+<text x="55" y="1172" font-family="monospace" font-size="22" fill="#a9b1d6">Recovery still requires action from the session user.</text>
+</svg>
