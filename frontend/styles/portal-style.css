@@ -127,3 +127,17 @@ body {
 .claude-message.assistant-message:has(+ .portal-activity) {
     margin-bottom: 0.25rem;
 }
+
+/* Leave a single compact gap when the next visible card is a user prompt. */
+.claude-message.assistant-message:has(+ .claude-message.user-message) {
+    margin-bottom: 0.5rem;
+}
+
+.claude-message.assistant-message:has(+ .claude-message.user-message)
+    > .grouped-message-body:has(> .grouped-message-part:last-child .result-message) {
+    padding-bottom: 0;
+}
+
+.claude-message.result-message:has(+ .claude-message.user-message) {
+    margin-bottom: 0.25rem;
+}
