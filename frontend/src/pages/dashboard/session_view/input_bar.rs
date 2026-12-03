@@ -38,6 +38,11 @@ use yew::prelude::*;
 const NOT_CONNECTED_NOTICE: &str =
     "Not connected to the server. Your draft is kept; send once it reconnects.";
 
+/// Shown when Wiggum or the work queue is used with files attached: only a
+/// normal Send uploads them.
+const ATTACHMENTS_NEED_SEND_NOTICE: &str =
+    "Attachments go out with Send. Remove them to use this option.";
+
 /// Inputs to the bar.
 #[derive(Properties, PartialEq)]
 pub struct InputBarProps {
@@ -210,7 +215,11 @@ pub enum InputBarMsg {
     HistoryDown,
     ToggleSendModeDropdown,
     CloseSendModeDropdown,
+    /// Files pasted, dropped or picked. They are staged beside the draft and
+    /// only uploaded when the message is sent.
     FilesSelected(Vec<web_sys::File>),
+    /// Remove one staged attachment by its index.
+    RemoveAttachment(usize),
     FileUploadProgress(f32),
     FileUploaded(String),
     FileUploadError(String),
@@ -236,6 +245,9 @@ thread_local! {
     // this tab's memory, scoped to portal/account/session; never persist drafts
     // to localStorage or send them to the server.
     static SESSION_DRAFTS: RefCell<std::collections::HashMap<String,String>> = RefCell::default();
+    // Attachments staged beside an unsent draft, kept the same way.
+    static SESSION_ATTACHMENTS: RefCell<std::collections::HashMap<String, Vec<web_sys::File>>> =
+        RefCell::default();
 }
 
 pub struct InputBar {
@@ -251,6 +263,8 @@ pub struct InputBar {
     file_input_ref: NodeRef,
     upload_progress: Option<f32>,
     upload_files: Vec<(String, u64)>,
+    /// Files waiting to go out with the next Send.
+    staged_files: Vec<web_sys::File>,
     upload_departing: bool,
     upload_dismiss_timer: Option<Timeout>,
     drag_hover: bool,
@@ -325,6 +339,10 @@ impl Component for InputBar {
             .as_ref()
             .and_then(|key| SESSION_DRAFTS.with(|drafts| drafts.borrow_mut().remove(key)))
             .unwrap_or_default();
+        let staged_files = draft_key
+            .as_ref()
+            .and_then(|key| SESSION_ATTACHMENTS.with(|staged| staged.borrow_mut().remove(key)))
+            .unwrap_or_default();
         Self {
             input_ref: NodeRef::default(),
             input_text,
@@ -339,6 +357,7 @@ impl Component for InputBar {
             file_input_ref: NodeRef::default(),
             upload_progress: None,
             upload_files: Vec::new(),
+            staged_files,
             upload_departing: false,
             upload_dismiss_timer: None,
             drag_hover: false,
@@ -367,6 +386,14 @@ impl Component for InputBar {
                 .cast::<HtmlTextAreaElement>()
                 .map(|el| el.value())
                 .unwrap_or_else(|| self.input_text.clone());
+            SESSION_ATTACHMENTS.with(|staged| {
+                let mut staged = staged.borrow_mut();
+                if self.staged_files.is_empty() {
+                    staged.remove(&key);
+                } else {
+                    staged.insert(key.clone(), std::mem::take(&mut self.staged_files));
+                }
+            });
             SESSION_DRAFTS.with(|drafts| {
                 let mut drafts = drafts.borrow_mut();
                 if text.is_empty() {
@@ -491,6 +518,10 @@ impl Component for InputBar {
                 if self.queue_pending.is_some() {
                     return true;
                 }
+                if !self.staged_files.is_empty() {
+                    self.queue_notice = Some((true, ATTACHMENTS_NEED_SEND_NOTICE.into()));
+                    return true;
+                }
                 let input = self.get_input_text();
                 if input.trim().chars().count() > 16_000 {
                     self.queue_notice = Some((
@@ -589,7 +620,27 @@ impl Component for InputBar {
                 }
             }
             InputBarMsg::FilesSelected(files) => {
-                self.start_upload(ctx, files);
+                // A pasted image can arrive as an empty `File` (the clipboard
+                // had not finished populating it). Refuse it here, so the
+                // agent is never told about a 0-byte file.
+                for file in files {
+                    if file.size() == 0.0 {
+                        ctx.props().on_upload_error.emit(format!(
+                            "{} is empty. Try pasting or attaching it again",
+                            file.name()
+                        ));
+                    } else {
+                        self.staged_files.push(file);
+                    }
+                }
+                self.focus_textarea();
+                true
+            }
+            InputBarMsg::RemoveAttachment(index) => {
+                if index < self.staged_files.len() {
+                    self.staged_files.remove(index);
+                }
+                self.focus_textarea();
                 true
             }
             InputBarMsg::FileUploadProgress(progress) => {
@@ -822,7 +873,14 @@ impl Component for InputBar {
                     .map(|file| stamp_generic_paste_name(&file).unwrap_or(file))
                     .collect();
                 if !files.is_empty() {
-                    e.prevent_default();
+                    // Let the browser paste any text that came with the files,
+                    // so text and images copied together both arrive.
+                    let has_text = data
+                        .get_data("text/plain")
+                        .is_ok_and(|text| !text.trim().is_empty());
+                    if !has_text {
+                        e.prevent_default();
+                    }
                     return InputBarMsg::FilesSelected(files);
                 }
             }
@@ -862,6 +920,7 @@ impl Component for InputBar {
         html! {
             <>
                 { self.render_upload_bar() }
+                { self.render_staged_attachments(ctx) }
                 if self.queue_pending.is_some() {
                     <div class="composer-queue-status" role="status">{ "Adding to work queue…" }</div>
                 } else if let Some((failed, notice)) = &self.queue_notice {
@@ -968,6 +1027,15 @@ impl InputBar {
         // the draft stays in the box.
         if !ctx.props().ws_connected {
             self.queue_notice = Some((true, NOT_CONNECTED_NOTICE.into()));
+            return true;
+        }
+        if !self.staged_files.is_empty() {
+            if mode != SendMode::Normal {
+                self.queue_notice = Some((true, ATTACHMENTS_NEED_SEND_NOTICE.into()));
+                return true;
+            }
+            let files = std::mem::take(&mut self.staged_files);
+            self.start_upload(ctx, files);
             return true;
         }
         let input = self.get_input_text().trim().to_string();
@@ -1276,6 +1344,35 @@ impl InputBar {
         }
     }
 
+    /// Chips for files waiting to go out with the next Send.
+    fn render_staged_attachments(&self, ctx: &Context<Self>) -> Html {
+        if self.staged_files.is_empty() {
+            return html! {};
+        }
+        let link = ctx.link();
+        html! {
+            <ul class="staged-attachments" aria-label="Attachments">
+                { for self.staged_files.iter().enumerate().map(|(index, file)| {
+                    let name = file.name();
+                    let label = format!("{} ({})", name, format_file_size(file.size() as u64));
+                    html! {
+                        <li class="staged-attachment" key={format!("{index}-{name}")}>
+                            <span class="staged-attachment-name" title={name.clone()}>{ label }</span>
+                            <button
+                                type="button"
+                                class="staged-attachment-remove"
+                                aria-label={format!("Remove {name}")}
+                                onclick={link.callback(move |_| InputBarMsg::RemoveAttachment(index))}
+                            >
+                                { "\u{2715}" }
+                            </button>
+                        </li>
+                    }
+                }) }
+            </ul>
+        }
+    }
+
     fn render_upload_bar(&self) -> Html {
         let Some(progress) = self.upload_progress else {
             return html! {};
@@ -1447,8 +1544,8 @@ impl InputBar {
                         title={if ws_connected { "" } else { "File uploads need the live connection" }}
                         onclick={on_attach_dropdown}
                     >
-                        { "Send with attachment(s)" }
-                        <span class="option-hint">{ "Upload files + message" }</span>
+                        { "Attach files" }
+                        <span class="option-hint">{ "Add files to this message" }</span>
                     </button>
                     <button
                         type="button"
