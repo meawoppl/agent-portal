@@ -147,20 +147,64 @@ fn progress_tick_does_not_split_the_assistant_run() {
     assert_eq!(groups.len(), 1);
 }
 
-/// A task card that lands between a tool call and its result splits the run;
-/// the continuation has only the tool result, yet keeps the model header.
 #[test]
-fn run_split_by_a_task_card_keeps_its_model_header() {
+fn task_and_rate_limit_notices_stay_in_one_reply_in_order() {
+    let frames = [
+        assistant_with_tool_use("tool-1", "Bash"),
+        task_started("t-1", "r-1"),
+        serde_json::json!({
+            "type": "rate_limit_event",
+            "session_id": "01890000-0000-7000-8000-000000000001",
+            "uuid": "rate-1",
+            "rate_limit_info": {"status": "allowed"}
+        })
+        .to_string(),
+        read_tool_result_user_message("tool-1"),
+        task_notification("t-1", "r-1", "completed", "Host reachable."),
+        assistant_with_tool_use("tool-2", "Bash"),
+    ];
+    let groups = group_for_tests(&frames);
+    let [MessageGroup::IdentityGroup {
+        messages, label, ..
+    }] = groups.as_slice()
+    else {
+        panic!("expected one assistant reply, got {groups:?}");
+    };
+    assert_eq!(label, "Claude - Sonnet 4.5");
+    assert_eq!(
+        messages
+            .iter()
+            .map(|message| message.content())
+            .collect::<Vec<_>>(),
+        frames.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    for (index, expected) in [
+        (1, "Task Started"),
+        (2, "Rate Limit"),
+        (4, "Task Completed"),
+    ] {
+        let rendered = super::super::dispatch::render_identity_group_part(
+            &messages[index],
+            shared::AgentType::Claude,
+            uuid::Uuid::nil(),
+            &Default::default(),
+            yew::Callback::noop(),
+            None,
+        )
+        .expect("notice should render inline");
+        assert!(super::super::renderers::visible_text(&rendered).contains(expected));
+    }
+}
+
+#[test]
+fn task_notice_after_a_result_stays_standalone() {
+    let notice = task_started("t-1", "r-1");
     let groups = group_for_tests(&[
         assistant_with_tool_use("tool-1", "Bash"),
-        completed("t-1", "r-1"),
-        read_tool_result_user_message("tool-1"),
+        result_message(),
+        notice.clone(),
     ]);
-    assert_eq!(groups.len(), 3);
-    assert_eq!(
-        assistant_labels(&groups),
-        vec!["Claude - Sonnet 4.5", "Claude - Sonnet 4.5"]
-    );
+    assert!(matches!(&groups[2], MessageGroup::Single(message) if message.content() == notice));
 }
 
 /// The carried label ends with the turn: a model-less group after a result
