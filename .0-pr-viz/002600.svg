@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200" viewBox="0 0 2000 1200">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="52" font-family="monospace" font-size="24" fill="#a9b1d6">PR #2600 · input_bar.rs</text>
+<text x="55" y="103" font-family="monospace" font-size="34" fill="#e6e9f5">Pasted and dropped files wait for Send</text>
+<text x="55" y="146" font-family="monospace" font-size="34" fill="#e6e9f5">Text and images can be gathered into one message</text>
+<path d="M55 175H1945 M1000 190V1140" stroke="#565f89" stroke-dasharray="8 8"/>
+<text x="55" y="230" font-family="monospace" font-size="22" fill="#f7768e">BEFORE</text>
+<rect x="55" y="300" width="890" height="200" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="79" y="345" font-family="monospace" font-size="26" fill="#7aa2f7">Paste, drop or attach</text>
+<text x="79" y="399" font-family="monospace" font-size="23" fill="#c0caf5">FilesSelected calls start_upload</text>
+<path d="M500 500v70" stroke="#565f89" stroke-width="3"/>
+<rect x="55" y="570" width="890" height="200" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="79" y="615" font-family="monospace" font-size="26" fill="#7aa2f7">Composer text</text>
+<text x="79" y="669" font-family="monospace" font-size="23" fill="#c0caf5">Taken and sent at once, unfinished</text>
+<path d="M500 770v70" stroke="#565f89" stroke-width="3"/>
+<rect x="55" y="840" width="890" height="200" rx="14" fill="#1e202e" stroke="#f7768e"/>
+<text x="79" y="885" font-family="monospace" font-size="26" fill="#f7768e">Text and image copied together</text>
+<text x="79" y="939" font-family="monospace" font-size="23" fill="#c0caf5">Paste kept the image, dropped the text</text>
+<text x="1055" y="230" font-family="monospace" font-size="22" fill="#9ece6a">AFTER</text>
+<rect x="1055" y="300" width="890" height="200" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="1079" y="345" font-family="monospace" font-size="26" fill="#7aa2f7">Paste, drop or Attach files</text>
+<text x="1079" y="399" font-family="monospace" font-size="23" fill="#c0caf5">Added to staged_files as chips</text>
+<path d="M1500 500v70" stroke="#565f89" stroke-width="3"/>
+<rect x="1055" y="570" width="890" height="200" rx="14" fill="#1e202e" stroke="#565f89"/>
+<text x="1079" y="615" font-family="monospace" font-size="26" fill="#7aa2f7">Send or Enter</text>
+<text x="1079" y="669" font-family="monospace" font-size="23" fill="#c0caf5">Uploads the chips with the text</text>
+<path d="M1500 770v70" stroke="#565f89" stroke-width="3"/>
+<rect x="1055" y="840" width="890" height="200" rx="14" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1079" y="885" font-family="monospace" font-size="26" fill="#9ece6a">Text and image copied together</text>
+<text x="1079" y="939" font-family="monospace" font-size="23" fill="#c0caf5">Text pasted, image staged</text>
+<text x="55" y="1172" font-family="monospace" font-size="22" fill="#a9b1d6">Checked in Chromium: no upload frames until Enter; each chip removes alone; drafts keep their chips.</text>
+</svg>
