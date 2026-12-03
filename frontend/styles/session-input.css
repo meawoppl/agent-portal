@@ -496,6 +496,53 @@
     color: var(--bg-dark);
 }
 
+/* Files staged for the next Send, shown above the input as removable chips. */
+.staged-attachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 6px 12px;
+    list-style: none;
+    border-top: 1px solid var(--border);
+    background: var(--bg-dark);
+}
+
+.staged-attachment {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 2px 4px 2px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--portal-surface);
+    font-size: 0.78rem;
+    color: var(--text-primary);
+}
+
+.staged-attachment-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.staged-attachment-remove {
+    flex-shrink: 0;
+    padding: 0 6px;
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    line-height: 1.6;
+    cursor: pointer;
+}
+
+.staged-attachment-remove:hover,
+.staged-attachment-remove:focus-visible {
+    color: var(--error);
+}
+
 /* Upload progress bar — appears above input when files are uploading */
 .upload-bar {
     padding: 6px 12px;
