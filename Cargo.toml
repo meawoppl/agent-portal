@@ -79,7 +79,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 # Claude Code integration
-claude-codes = { version = "2.1.338", default-features = false, features = ["types"] }
+# Pin the SDK source while claude-codes 2.1.340 awaits publication.
+claude-codes = { version = "2.1.340", git = "https://github.com/meawoppl/rust-code-agent-sdks", rev = "cc486d650c6b99c8dc0c320d5267a8f19580aacf", default-features = false, features = ["types"] }
 
 # Muse CLI integration
 muse-codes = { version = "1.4.25", default-features = false, features = ["types"] }
