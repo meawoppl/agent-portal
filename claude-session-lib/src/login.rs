@@ -134,7 +134,13 @@ fn run_flow(
     url_tx: &Sender<Result<String, String>>,
     outcome_tx: &Sender<AgentLoginOutcome>,
 ) {
-    let mut flow = match LoginFlow::start(LoginMode::ClaudeAi) {
+    // Portal presents the authorization URL in its own dialog. Prevent the
+    // Linux CLI from opening a second browser on the launcher host.
+    #[cfg(target_os = "linux")]
+    let login = LoginFlow::start_with_browser(LoginMode::ClaudeAi, "/usr/bin/true");
+    #[cfg(not(target_os = "linux"))]
+    let login = LoginFlow::start(LoginMode::ClaudeAi);
+    let mut flow = match login {
         Ok(flow) => flow,
         Err(e) => {
             let _ = url_tx.send(Err(login_error_message(&e).to_owned()));
