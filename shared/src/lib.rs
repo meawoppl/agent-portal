@@ -295,10 +295,12 @@ impl AgentType {
     ///
     /// Codex stays on npm: OpenAI publishes no curl installer, and its npm
     /// package bundles a native binary (no node-version cliff). It installs
-    /// with `--prefix "$HOME/.local"`, so the binary lands in `~/.local/bin`
-    /// like Claude's: the default global prefix is root-owned on distro node,
-    /// where a plain `npm install -g` fails with EACCES for the launcher's
-    /// user. `bash -c` is only there to expand `$HOME`; the line is static.
+    /// with `--prefix ~/.local`, so the binary lands in `~/.local/bin` like
+    /// Claude's: the default global prefix is root-owned on distro node, where
+    /// a plain `npm install -g` fails with EACCES for the launcher's user. npm
+    /// expands the leading `~/` itself, so no shell is involved and the
+    /// displayed line runs as shown. Windows uses
+    /// [`AgentType::windows_install_command`].
     pub fn install_command(self) -> AgentInstallCommand {
         match self {
             AgentType::Claude => AgentInstallCommand {
@@ -306,11 +308,8 @@ impl AgentType {
                 args: vec!["-c", "curl -fsSL https://claude.ai/install.sh | bash"],
             },
             AgentType::Codex => AgentInstallCommand {
-                program: "bash",
-                args: vec![
-                    "-c",
-                    "npm install -g --prefix \"$HOME/.local\" @openai/codex",
-                ],
+                program: "npm",
+                args: vec!["install", "-g", "--prefix", "~/.local", "@openai/codex"],
             },
             AgentType::Muse => AgentInstallCommand {
                 program: "bash",
@@ -323,6 +322,20 @@ impl AgentType {
                     "set -euo pipefail; tmp=$(mktemp -d); python3 -m pip download google-antigravity --no-deps -d \"$tmp\"; mkdir -p ~/.local/bin; unzip -o -j \"$tmp\"/*.whl 'google/antigravity/bin/localharness' -d ~/.local/bin; chmod +x ~/.local/bin/localharness",
                 ],
             },
+        }
+    }
+
+    /// The install command on a Windows launcher. Codex keeps npm's default
+    /// global prefix there: `%APPDATA%\npm` is already per-user and on PATH,
+    /// whereas `~/.local` would leave `codex` off PATH (npm puts Windows
+    /// shims in the prefix itself, not in `bin`).
+    pub fn windows_install_command(self) -> AgentInstallCommand {
+        match self {
+            AgentType::Codex => AgentInstallCommand {
+                program: "npm",
+                args: vec!["install", "-g", "@openai/codex"],
+            },
+            other => other.install_command(),
         }
     }
 }
@@ -1949,12 +1962,29 @@ mod install_command_tests {
 
     /// Codex stays on npm (no vendor curl installer; the package bundles a
     /// native binary) but installs per-user into `~/.local`, so it needs no
-    /// root on hosts whose global npm prefix is root-owned.
+    /// root on hosts whose global npm prefix is root-owned. npm is spawned
+    /// directly, and the displayed line is a runnable shell command.
     #[test]
     fn codex_installs_per_user_with_npm() {
+        let cmd = AgentType::Codex.install_command();
+        assert_eq!(cmd.program, "npm");
         assert_eq!(
-            AgentType::Codex.install_command().display(),
-            "bash -c npm install -g --prefix \"$HOME/.local\" @openai/codex"
+            cmd.display(),
+            "npm install -g --prefix ~/.local @openai/codex"
+        );
+    }
+
+    /// Windows keeps npm's own per-user global prefix, which is on PATH; the
+    /// other agents use the same command everywhere.
+    #[test]
+    fn windows_keeps_the_default_codex_prefix() {
+        assert_eq!(
+            AgentType::Codex.windows_install_command().display(),
+            "npm install -g @openai/codex"
+        );
+        assert_eq!(
+            AgentType::Claude.windows_install_command(),
+            AgentType::Claude.install_command()
         );
     }
 

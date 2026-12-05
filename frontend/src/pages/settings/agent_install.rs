@@ -189,7 +189,7 @@ mod tests {
     fn command_line_is_the_documented_installer() {
         assert_eq!(
             AgentType::Codex.install_command().display(),
-            "bash -c npm install -g --prefix \"$HOME/.local\" @openai/codex"
+            "npm install -g --prefix ~/.local @openai/codex"
         );
         // Claude uses the native installer (no node, no root) — see
         // AgentType::install_command for the full rationale.

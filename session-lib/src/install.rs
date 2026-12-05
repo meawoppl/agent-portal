@@ -28,7 +28,11 @@ const MESSAGE_TAIL: usize = 2000;
 /// from [`AgentType::install_command`] and are spawned directly (never a
 /// shell), so there is nothing to escape.
 pub fn install_agent(agent: AgentType) -> InstallResult {
-    let cmd = agent.install_command();
+    let cmd = if cfg!(windows) {
+        agent.windows_install_command()
+    } else {
+        agent.install_command()
+    };
     match Command::new(cmd.program).args(&cmd.args).output() {
         Ok(output) if output.status.success() => InstallResult {
             success: true,
