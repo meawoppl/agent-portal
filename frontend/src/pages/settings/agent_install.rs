@@ -43,6 +43,10 @@ enum Stage {
 pub fn agent_install_modal(props: &AgentInstallModalProps) -> Html {
     let stage = use_state(|| Stage::Confirm);
     let command = props.agent_type.install_command().display();
+    // The launcher's OS isn't known here, so when Windows runs a different
+    // line, both are shown, labelled.
+    let windows_command = Some(props.agent_type.windows_install_command().display())
+        .filter(|windows| *windows != command);
 
     let on_install = {
         let stage = stage.clone();
@@ -77,7 +81,14 @@ pub fn agent_install_modal(props: &AgentInstallModalProps) -> Html {
                 <p class="agent-login-instr">
                     { format!("This runs the following on {}:", props.host) }
                 </p>
-                <code class="agent-install-command">{ &command }</code>
+                if let Some(windows_command) = &windows_command {
+                    <p class="agent-login-instr">{ "macOS and Linux:" }</p>
+                    <code class="agent-install-command">{ &command }</code>
+                    <p class="agent-login-instr">{ "Windows:" }</p>
+                    <code class="agent-install-command">{ windows_command }</code>
+                } else {
+                    <code class="agent-install-command">{ &command }</code>
+                }
                 <button class="agent-login-submit" onclick={on_install}>{ "Install" }</button>
             </>
         },
