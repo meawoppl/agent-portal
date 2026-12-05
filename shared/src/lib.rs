@@ -294,7 +294,11 @@ impl AgentType {
     /// approve it.
     ///
     /// Codex stays on npm: OpenAI publishes no curl installer, and its npm
-    /// package bundles a native binary (no node-version cliff).
+    /// package bundles a native binary (no node-version cliff). It installs
+    /// with `--prefix "$HOME/.local"`, so the binary lands in `~/.local/bin`
+    /// like Claude's: the default global prefix is root-owned on distro node,
+    /// where a plain `npm install -g` fails with EACCES for the launcher's
+    /// user. `bash -c` is only there to expand `$HOME`; the line is static.
     pub fn install_command(self) -> AgentInstallCommand {
         match self {
             AgentType::Claude => AgentInstallCommand {
@@ -302,8 +306,11 @@ impl AgentType {
                 args: vec!["-c", "curl -fsSL https://claude.ai/install.sh | bash"],
             },
             AgentType::Codex => AgentInstallCommand {
-                program: "npm",
-                args: vec!["install", "-g", "@openai/codex"],
+                program: "bash",
+                args: vec![
+                    "-c",
+                    "npm install -g --prefix \"$HOME/.local\" @openai/codex",
+                ],
             },
             AgentType::Muse => AgentInstallCommand {
                 program: "bash",
@@ -1940,13 +1947,14 @@ mod install_command_tests {
         );
     }
 
-    /// Codex stays on npm: no vendor curl installer exists, and its npm
-    /// package bundles a native binary (no node-version cliff).
+    /// Codex stays on npm (no vendor curl installer; the package bundles a
+    /// native binary) but installs per-user into `~/.local`, so it needs no
+    /// root on hosts whose global npm prefix is root-owned.
     #[test]
-    fn codex_stays_on_npm() {
+    fn codex_installs_per_user_with_npm() {
         assert_eq!(
             AgentType::Codex.install_command().display(),
-            "npm install -g @openai/codex"
+            "bash -c npm install -g --prefix \"$HOME/.local\" @openai/codex"
         );
     }
 
