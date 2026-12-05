@@ -566,143 +566,22 @@ fn format_wiggum_status(state: &WiggumState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claude_codes::io::{ResultMessage, ResultSubtype};
+    use claude_codes::io::ResultMessage;
 
     fn result_message(result: &str) -> ResultMessage {
-        ResultMessage {
-            subtype: ResultSubtype::Success,
-            written_at: None,
-            code_mode_refusal: None,
-            is_error: false,
-            duration_ms: 0,
-            duration_api_ms: 0,
-            ttft_ms: None,
-            ttft_stream_ms: None,
-            first_content_frame_ms: None,
-            first_stream_post_ms: None,
-            first_stream_post_ack_ms: None,
-            first_stream_post_queue_wait_ms: None,
-            first_stream_post_queued_behind: None,
-            first_stream_post_wall_ms: None,
-            frame_received_wall_ms: None,
-            frame_enqueued_wall_ms: None,
-            frame_intake_phases_ms: None,
-            turn_started_wall_ms: None,
-            // Queue timing and resume kind are absent in this synthetic result.
-            first_text_post_queue_wait_ms: None,
-            first_text_post_queued_behind: None,
-            turn_start_resume_kind: None,
-            // Remote text-upload pacing is absent from synthetic local results.
-            text_post_count: None,
-            text_post_gap_over_500ms_count: None,
-            text_post_flush_timer_max_late_ms: None,
-            first_text_post_ms: None,
-            first_text_post_wall_ms: None,
-            time_to_request_ms: None,
-            // 2.1.286 remote/startup timing and terminal API error are optional.
-            time_to_request_phases_ms: None,
-            // Attachment diagnostics and feature-flag timing are absent in this fixture.
-            input_attachments_detail: None,
-            memory_check_detail: None,
-            // Request-build breakdowns added in 2.1.317 are absent in this fixture.
-            tool_schema_build_detail: None,
-            message_normalization_detail: None,
-            request_build_detail: None,
-            process_turn_states: None,
-            // Per-thread CPU samples are optional and absent from synthetic results.
-            process_turn_threads: None,
-            flag_fetch_kick: None,
-            process_turn_index: None,
-            time_to_request_cpu_ms: None,
-            time_to_request_loop_lag_ms: None,
-            time_to_request_major_faults: None,
-            turn_start_phases_ms: None,
-            turn_start_control_requests_ms: None,
-            api_error: None,
-            // Optional 2.1.325 diagnostics are absent from synthetic loop results.
-            api_error_type: None,
-            policy_answer: None,
-            policy_answer_reason: None,
-            restored_rewind: None,
-            invalid_config_file: None,
-            tool_pool_build_lapsed_count: None,
-            tool_pool_moved_at_lapse_count: None,
-            tool_pool_limit_ms: None,
-            // 2.1.300 API provenance and hosted-worker diagnostics are absent locally.
-            api_error_origin: None,
-            interrupted_by_shutdown: None,
-            handoff_intake_phases_ms: None,
-            process_rss_mib_turn_start: None,
-            process_anon_mib_turn_start: None,
-            process_rss_mib_result: None,
-            process_anon_mib_result: None,
-            process_peak_rss_mib: None,
-            process_cpu_ms_between_turns: None,
-            process_wall_ms_between_turns: None,
-            process_cpu_ms_turn: None,
-            process_wall_ms_turn: None,
-            // Shell accounting is optional and absent from synthetic results.
-            shell_cpu_ms_turn: None,
-            shell_cpu_ms_since_last_result: None,
-            shell_wall_ms_since_last_result: None,
-            // Streaming and startup telemetry are absent in this synthetic result.
-            process_wall_ms_streaming: None,
-            process_cpu_ms_streaming: None,
-            main_stream_count: None,
-            main_stream_event_count: None,
-            main_stream_chunk_count: None,
-            process_start_tuning: None,
-            process_start_purge_delay_ms: None,
-            process_garbage_collections: None,
-            num_turns: 1,
-            result: Some(result.to_string()),
-            subagent_stats: None,
-            session_id: "test-session".to_string(),
-            total_cost_usd: 0.0,
-            usage: None,
-            permission_denials: Vec::new(),
-            errors: Vec::new(),
-            uuid: None,
-            api_error_status: None,
-            api_error_code: None,
-            startup_failure_reason: None,
-            // Synthetic results do not carry a claude.ai credential expiry.
-            credential_expires_at: None,
-            // Remote timing and safety diagnostics are absent in synthetic results.
-            resume_store_confirm_detail: None,
-            safety_stops: None,
-            stopped_by_permission_check: None,
-            stop_reason: None,
-            terminal_reason: None,
-            message_undelivered: None,
-            fast_mode_state: None,
-            model_usage: None,
-            model_usage_since_last_result: None,
-            // 2.1.160 additions — all absent in a minimal test result.
-            time_to_request_from_spawn_ms: None,
-            warm_spare_claimed: None,
-            time_origin_ms: None,
-            structured_output: None,
-            deferred_tool_use: None,
-            origin: None,
-            // 2.1.163/2.1.164 additions — also absent here.
-            request_sent_wall_ms: None,
-            // Server receipt and prompt-size timing are absent in local results.
-            first_request_input_tokens: None,
-            first_request_cache_read_input_tokens: None,
-            tool_pool_build_count: None,
-            user_message_server_received_wall_ms: None,
-            user_message_uuid: None,
-            user_message_uuids: Vec::new(),
-            queued_turn_count: None,
-            runner_exit: None,
-            resume_reason: None,
-            result_index: None,
-            local_command: None,
-            fast_mode_disabled_reason: None,
-            begun_message_ids: None,
-            tool_hold_detail: None,
-        }
+        // Decode a minimal wire result so optional SDK fields can grow independently.
+        serde_json::from_value(serde_json::json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "duration_ms": 0,
+            "duration_api_ms": 0,
+            "num_turns": 1,
+            "result": result,
+            "session_id": "test-session",
+            "total_cost_usd": 0.0,
+        }))
+        .expect("minimal Claude result should decode")
     }
 
     fn error_result() -> ResultMessage {
