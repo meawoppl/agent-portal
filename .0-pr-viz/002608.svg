@@ -39,7 +39,7 @@
   <g>
     <rect x="1040" y="240" width="880" height="120" fill="#1e202e" stroke="#3d4666" stroke-width="1.5"/>
     <text x="1064" y="282" font-size="26" fill="#7aa2f7">AgentType::Codex.install_command()</text>
-    <text x="1064" y="322" font-size="21" fill="#a9b1d6">bash -c npm install -g --prefix "$HOME/.local" @openai/codex</text>
+    <text x="1064" y="322" font-size="21" fill="#a9b1d6">npm install -g --prefix ~/.local @openai/codex</text>
   </g>
   <line x1="1480" y1="360" x2="1480" y2="406" stroke="#9ece6a" stroke-width="1.5" marker-end="url(#arr-green)"/>
   <g>
@@ -49,5 +49,5 @@
     <text x="1064" y="528" font-size="23" fill="#a9b1d6">(path_with_local_bin), as for Claude</text>
   </g>
 
-  <text x="55" y="1172" font-size="22" fill="#565f89">bash -c only expands $HOME; the line is static, and the confirm modal still shows it whole.</text>
+  <text x="55" y="1172" font-size="22" fill="#565f89">npm expands ~/ itself: spawned directly, no shell, and the shown line runs as-is. Windows keeps npm install -g.</text>
 </svg>
