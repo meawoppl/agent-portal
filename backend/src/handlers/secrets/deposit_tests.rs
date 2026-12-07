@@ -718,10 +718,12 @@ async fn deletion_requires_explicit_owner_approval_and_keeps_the_version() {
     assert!(status.is_success(), "{info}");
     let id: Uuid = serde_json::from_value(info["items"][0]["secret_id"].clone()).unwrap();
     assert_eq!(info["items"][0]["delete"], true);
-    assert!(load(&mut state.conn().unwrap(), deletion)
-        .unwrap()
-        .envelopes
-        .is_none());
+    assert_eq!(
+        load(&mut state.conn().unwrap(), deletion)
+            .unwrap()
+            .envelopes,
+        Some(json!([]))
+    );
     let path = format!("/api/secrets/deposits/{deletion}/decision");
     let confirm = json!({"approve":true,"confirm_delete":id});
     assert_eq!(send(&router, &bound, &path, confirm.clone()).await.0, 403);

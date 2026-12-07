@@ -369,9 +369,7 @@ async fn create(
                     proposals::proxy_token_id.eq(process.token),
                     proposals::organization_id.eq(organization),
                     proposals::metadata.eq(encode(&items)?),
-                    proposals::envelopes.eq((!envelopes.is_empty())
-                        .then(|| encode(&envelopes))
-                        .transpose()?),
+                    proposals::envelopes.eq(Some(encode(&envelopes)?)),
                 ))
                 .execute(conn)?;
             let row = load(conn, request.request_id)?;
