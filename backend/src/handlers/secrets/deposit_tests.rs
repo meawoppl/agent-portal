@@ -685,3 +685,63 @@ async fn changed_version_acl_or_deletion_rolls_back_mixed_set_batch() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deletion_requires_explicit_owner_approval_and_keeps_the_version() {
+    let Some((_db, state, router, _owner, _other, _session, human, bound)) = setup() else {
+        return;
+    };
+    let set = Uuid::new_v4();
+    assert!(
+        send(&router, &bound, "/api/secrets/deposits", batch(set, false))
+            .await
+            .0
+            .is_success()
+    );
+    assert!(send(
+        &router,
+        &human,
+        &format!("/api/secrets/deposits/{set}/decision"),
+        json!({"approve":true})
+    )
+    .await
+    .0
+    .is_success());
+    let deletion = Uuid::new_v4();
+    let (status, info) = send(
+        &router,
+        &bound,
+        "/api/secrets/deposits",
+        json!({"request_id":deletion,"items":[],"delete_reference":"personal/FIRST"}),
+    )
+    .await;
+    assert!(status.is_success(), "{info}");
+    let id: Uuid = serde_json::from_value(info["items"][0]["secret_id"].clone()).unwrap();
+    assert_eq!(info["items"][0]["delete"], true);
+    assert!(load(&mut state.conn().unwrap(), deletion)
+        .unwrap()
+        .envelopes
+        .is_none());
+    let path = format!("/api/secrets/deposits/{deletion}/decision");
+    let confirm = json!({"approve":true,"confirm_delete":id});
+    assert_eq!(send(&router, &bound, &path, confirm.clone()).await.0, 403);
+    assert_eq!(
+        send(
+            &router,
+            &human,
+            &path,
+            json!({"approve":true,"confirm_updates":[id]})
+        )
+        .await
+        .0,
+        400
+    );
+    let before = lock(&mut state.conn().unwrap(), id).unwrap();
+    assert!(before.deleted_at.is_none());
+    let (status, info) = send(&router, &human, &path, confirm).await;
+    assert!(status.is_success(), "{info}");
+    let after = lock(&mut state.conn().unwrap(), id).unwrap();
+    assert!(after.deleted_at.is_some());
+    assert_eq!(after.current_version_id, before.current_version_id);
+    assert_eq!(after.acl_generation, before.acl_generation + 1);
+}

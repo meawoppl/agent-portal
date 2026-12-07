@@ -135,6 +135,7 @@ fn payload(args: &SetArgs) -> anyhow::Result<SecretDepositCreate> {
     Ok(SecretDepositCreate {
         request_id: args.request_id.unwrap_or_else(Uuid::new_v4),
         items,
+        delete_reference: None,
     })
 }
 pub(super) fn proposal_error(error: anyhow::Error, submitting: bool) -> anyhow::Error {
@@ -153,7 +154,7 @@ pub(super) fn proposal_error(error: anyhow::Error, submitting: bool) -> anyhow::
 }
 pub(super) async fn run(args: &SetArgs, dev: bool) -> anyhow::Result<()> {
     let agent = BoundAgent::from_env(dev)?;
-    let (id, mut info) = if let Some(id) = args.status {
+    let (id, info) = if let Some(id) = args.status {
         let info: SecretDepositInfo = agent
             .client
             .request::<_, ()>(Method::GET, &format!("/deposits/{id}"), None)
@@ -174,12 +175,53 @@ pub(super) async fn run(args: &SetArgs, dev: bool) -> anyhow::Result<()> {
         }
         (id, response.map_err(|e| proposal_error(e, true))?)
     };
+    wait_for_decision(&agent, id, info, args.wait).await
+}
+
+#[derive(Debug, Args)]
+pub struct DeleteArgs {
+    reference: Reference,
+    #[arg(long)]
+    request_id: Option<Uuid>,
+    #[arg(long)]
+    wait: bool,
+}
+
+pub(super) async fn delete(args: DeleteArgs, dev: bool) -> anyhow::Result<()> {
+    let agent = BoundAgent::from_env(dev)?;
+    let id = args.request_id.unwrap_or_else(Uuid::new_v4);
+    let request = SecretDepositCreate {
+        request_id: id,
+        items: Vec::new(),
+        delete_reference: Some(args.reference.to_string()),
+    };
+    eprintln!("Secret deletion proposal {id}; check: agent-portal secret set --status {id}");
+    let info: SecretDepositInfo = agent
+        .client
+        .request(Method::POST, "/deposits", Some(&request))
+        .await?;
+    if !matches!(info.items.as_slice(), [item] if item.delete && match &args.reference {
+        Reference::Id(id) => item.secret_id == *id,
+        Reference::Personal(name) => item.namespace == SecretNamespace::Personal && item.name == *name,
+        Reference::Organization(name) => item.namespace == SecretNamespace::Organization && item.name == *name,
+    }) {
+        bail!("Proposal does not match this deletion request; use a new request ID");
+    }
+    wait_for_decision(&agent, id, info, args.wait).await
+}
+
+async fn wait_for_decision(
+    agent: &BoundAgent,
+    id: Uuid,
+    mut info: SecretDepositInfo,
+    wait: bool,
+) -> anyhow::Result<()> {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(610);
     loop {
         if info.id != id || info.session_id != agent.session_id {
             bail!("Proposal response does not match this session");
         }
-        if !args.wait || info.state != "pending" || tokio::time::Instant::now() >= deadline {
+        if !wait || info.state != "pending" || tokio::time::Instant::now() >= deadline {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -189,7 +231,7 @@ pub(super) async fn run(args: &SetArgs, dev: bool) -> anyhow::Result<()> {
             .await?;
     }
     super::output(&info)?;
-    if args.wait && info.state != "approved" {
+    if wait && info.state != "approved" {
         bail!("Proposal was not approved; inspect its status before retrying");
     }
     Ok(())

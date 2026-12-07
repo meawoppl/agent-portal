@@ -94,17 +94,15 @@ fn settings_route() -> Html {
     let Some(navigator) = use_navigator() else {
         return html! {};
     };
-    let query = use_location()
+    let job_id = use_location()
         .and_then(|location| {
             location
                 .query::<std::collections::HashMap<String, String>>()
                 .ok()
         })
-        .unwrap_or_default();
-    let job_id = query.get("secret_job").cloned();
-    let delete_reference = query.get("secret_delete").cloned();
+        .and_then(|query| query.get("secret_job").cloned());
     let on_close = Callback::from(move |_| navigator.push(&Route::Dashboard));
-    html! { <SettingsPage on_close={on_close} secret_job_id={job_id} secret_delete_reference={delete_reference} /> }
+    html! { <SettingsPage on_close={on_close} secret_job_id={job_id} /> }
 }
 
 #[derive(Properties, PartialEq)]

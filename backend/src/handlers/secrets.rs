@@ -909,6 +909,31 @@ fn bump_acl(
         .execute(conn)?;
     store::audit(conn, user, Some(row.id), action, "allowed")
 }
+
+fn delete_locked(
+    conn: &mut PgConnection,
+    row: &SecretRow,
+    generation: i64,
+    user: Uuid,
+) -> Result<(), AppError> {
+    store::require_generation(row, generation)?;
+    if !store::rights(conn, row, user)?.manage {
+        return Err(AppError::Forbidden);
+    };
+    let mut tags = row.system_tags.clone();
+    if !tags.iter().flatten().any(|tag| tag == "deleted") {
+        tags.push(Some("deleted".into()))
+    };
+    diesel::update(secrets::table.find(row.id))
+        .set((
+            secrets::system_tags.eq(tags),
+            secrets::deleted_at.eq(Some(Utc::now())),
+            secrets::deleted_by.eq(Some(user)),
+        ))
+        .execute(conn)?;
+    bump_acl(conn, row, "delete", user)
+}
+
 async fn soft_delete(
     State(state): State<Arc<AppState>>,
     SecretPrincipal(principal): SecretPrincipal,
@@ -921,23 +946,7 @@ async fn soft_delete(
         let mut conn = state.conn()?;
         conn.transaction::<_, AppError, _>(|conn| {
             let row = lock(conn, id)?;
-            store::require_generation(&row, request.expected_generation)?;
-            if !store::rights(conn, &row, principal.user)?.manage {
-                return Err(AppError::Forbidden);
-            };
-            let mut tags = row.system_tags.clone();
-            if !tags.iter().flatten().any(|tag| tag == "deleted") {
-                tags.push(Some("deleted".into()))
-            };
-            diesel::update(secrets::table.find(id))
-                .set((
-                    secrets::system_tags.eq(tags),
-                    secrets::deleted_at.eq(Some(Utc::now())),
-                    secrets::deleted_by.eq(Some(principal.user)),
-                ))
-                .execute(conn)?;
-            bump_acl(conn, &row, "delete", principal.user)?;
-            Ok(())
+            delete_locked(conn, &row, request.expected_generation, principal.user)
         })?;
     };
     info(State(state), SecretPrincipal(principal), Path(id)).await
