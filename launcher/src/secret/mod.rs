@@ -18,6 +18,8 @@ pub enum Action {
     /// Create or update secrets through one owner-approved, write-only batch.
     #[command(alias = "propose")]
     Set(proposals::SetArgs),
+    /// Print the browser link to review and confirm deletion of one secret.
+    Delete { reference: input::Reference },
     /// Ask the session owner in the web UI to approve pinned secret access.
     Request(requests::RequestArgs),
     /// Render a template using an approved credential group; never prints values.
@@ -45,6 +47,15 @@ pub async fn run(action: Action, backend: Option<String>, dev: bool) -> anyhow::
     // login/config credentials or a human vault token as a fallback.
     match action {
         Action::List => list(dev).await,
+        Action::Delete { reference } => {
+            let agent = bindings::BoundAgent::from_env(dev)?;
+            let mut url = reqwest::Url::parse(&format!("{}/settings", agent.client.base))?;
+            url.query_pairs_mut()
+                .append_pair("tab", "secrets")
+                .append_pair("secret_delete", &reference.to_string());
+            println!("{url}");
+            Ok(())
+        }
         Action::Set(args) => proposals::run(&args, dev).await,
         Action::Request(args) => requests::run(&args, dev).await,
         Action::Run { binding, command } => bindings::execute(&binding, &command, dev).await,

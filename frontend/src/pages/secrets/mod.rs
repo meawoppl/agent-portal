@@ -164,6 +164,8 @@ pub struct SecretsProps {
     pub job_id: Option<String>,
     #[prop_or_default]
     pub embedded: bool,
+    #[prop_or_default]
+    pub delete_reference: Option<String>,
 }
 pub enum Msg {
     Load,
@@ -199,6 +201,7 @@ pub struct SecretsPage {
     load_generation: u64,
     response: Option<SecretListResponse>,
     selected: Option<Uuid>,
+    delete_reference: Option<String>,
     versions: Option<SecretVersionsResponse>,
     editing: Option<bool>,
     busy: bool,
@@ -239,7 +242,7 @@ impl SecretsPage {
 impl Component for SecretsPage {
     type Message = Msg;
     type Properties = SecretsProps;
-    fn create(_ctx: &Context<Self>) -> Self {
+    fn create(ctx: &Context<Self>) -> Self {
         Self {
             verified: false,
             show_deleted: false,
@@ -250,6 +253,7 @@ impl Component for SecretsPage {
             load_generation: 0,
             response: None,
             selected: None,
+            delete_reference: ctx.props().delete_reference.clone(),
             versions: None,
             editing: None,
             busy: false,
@@ -357,8 +361,31 @@ impl Component for SecretsPage {
                 self.confirm_delete = false;
                 match result {
                     Ok(data) => {
-                        self.response = Some(data);
                         self.error = None;
+                        if let Some(reference) = self.delete_reference.take() {
+                            let mut matches = data.secrets.iter().filter(|secret| {
+                                if !secret.can_manage {
+                                    return false;
+                                }
+                                match reference.split_once('/') {
+                                    Some(("id", id)) => id.parse::<Uuid>().ok() == Some(secret.id),
+                                    Some(("org", name)) => {
+                                        secret.namespace == SecretNamespace::Organization
+                                            && secret.name == name
+                                    }
+                                    Some(("personal", name)) => {
+                                        secret.namespace == SecretNamespace::Personal
+                                            && secret.name == name
+                                    }
+                                    _ => false,
+                                }
+                            });
+                            match (matches.next(), matches.next()) {
+                                (Some(secret), None) => ctx.link().send_message(Msg::Select(secret.id)),
+                                _ => self.error = Some("Could not find a unique secret you can delete. Check the reference or use id/UUID.".into()),
+                            }
+                        }
+                        self.response = Some(data);
                         if self.current().is_none() {
                             self.selected = None;
                             self.versions = None;

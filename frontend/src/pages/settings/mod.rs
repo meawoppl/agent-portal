@@ -70,6 +70,8 @@ fn initial_tab() -> SettingsTab {
 pub struct SettingsPageProps {
     #[prop_or_default]
     pub secret_job_id: Option<String>,
+    #[prop_or_default]
+    pub secret_delete_reference: Option<String>,
     pub on_close: Callback<()>,
 }
 
@@ -208,7 +210,7 @@ pub fn settings_page(props: &SettingsPageProps) -> Html {
                     <TokensPanel on_tokens_loaded={on_tokens_loaded} />
                 }
                 if *active_tab == SettingsTab::Secrets {
-                    <crate::pages::secrets::SecretsPage embedded={true} job_id={props.secret_job_id.clone()} />
+                    <crate::pages::secrets::SecretsPage embedded={true} job_id={props.secret_job_id.clone()} delete_reference={props.secret_delete_reference.clone()} />
                 }
                 if *active_tab == SettingsTab::Notifications {
                     <NotificationsPanel />
