@@ -912,10 +912,10 @@ fn bump_acl(
 fn delete_locked(
     conn: &mut PgConnection,
     row: &SecretRow,
-    generation: i64,
+    expected_generation: i64,
     user: Uuid,
 ) -> Result<(), AppError> {
-    store::require_generation(row, generation)?;
+    store::require_generation(row, expected_generation)?;
     if !store::rights(conn, row, user)?.manage {
         return Err(AppError::Forbidden);
     };
