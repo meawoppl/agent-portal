@@ -134,7 +134,7 @@ This path uses only the bound session context, without any general vault credent
 
 ## Redaction and archive cleanup
 
-Owner-scoped rules protect personal values. Merely sharing a value does not let its owner alter another person's records: a recipient becomes a redaction subject only after an explicit read/use. Organization secrets and explicitly curator-approved global cleanup rules apply organization-wide. Historical values continue to participate in their approved scope.
+Owner-scoped rules protect personal values. Merely sharing a value does not let its owner alter another person's records: a recipient becomes a redaction subject only after an explicit read/use. Organization secrets and explicitly curator-approved global cleanup rules apply organization-wide. Historical versions of active secrets continue to participate in their approved scope. Deleting a secret removes its versions from live matching except for versions explicitly approved for global cleanup. Restoring it reinstates the live rules. Already-masked messages and archived records remain unchanged.
 
 Matching covers raw values, ordinary JSON string escaping, base64 and bounded URL decoding. Streaming text/tool-argument delta payloads are withheld while applicable rules exist; completed records are sanitized. Provider/control identifiers remain intact, and explicit untrusted tool inputs/results receive semantic JSON redaction. Short or common values may mask unrelated text in the approved scope. Arbitrary transformations, screenshots and model/provider logs are not certified by matching.
 
