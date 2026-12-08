@@ -151,7 +151,6 @@ mod tests {
             "read",
             "share",
             "unshare",
-            "delete",
             "restore",
             "bind",
             "bindings",
@@ -183,6 +182,18 @@ mod tests {
         ])
         .is_err());
         assert!(crate::Args::try_parse_from(["agent-portal", "secret", "list"]).is_ok());
+        assert!(crate::Args::try_parse_from(["agent-portal", "secret", "delete"]).is_err());
+        assert!(crate::Args::try_parse_from([
+            "agent-portal",
+            "secret",
+            "delete",
+            "org/EXAMPLE",
+            "--wait",
+        ])
+        .is_ok());
+        assert!(
+            crate::Args::try_parse_from(["agent-portal", "secret", "delete", "EXAMPLE",]).is_err()
+        );
         let id = "00000000-0000-0000-0000-000000000001";
         assert!(crate::Args::try_parse_from([
             "agent-portal",
