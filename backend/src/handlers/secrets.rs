@@ -895,9 +895,8 @@ fn bump_acl(
     diesel::update(bindings::table.filter(bindings::secret_id.eq(row.id)))
         .set(bindings::revoked_at.eq(Some(Utc::now())))
         .execute(conn)?;
-    // ACL changes do not alter the retained redaction rule set. Keeping
-    // their outbox generation per key prevents a long archive publication
-    // fence from delaying grant revocation or reversible deletion.
+    // Grant changes keep the per-key ACL generation independent of the
+    // archive publication fence. Delete and restore also change live rules.
     use crate::schema::secret_outbox as outbox;
     diesel::insert_into(outbox::table)
         .values((
@@ -937,9 +936,11 @@ async fn soft_delete(
                 ))
                 .execute(conn)?;
             bump_acl(conn, &row, "delete", principal.user)?;
+            generation(conn, id, "redaction_delete")?;
             Ok(())
         })?;
     };
+    state.secrets.refresh_redaction(&state.db_pool).await?;
     info(State(state), SecretPrincipal(principal), Path(id)).await
 }
 async fn restore(
@@ -984,9 +985,11 @@ async fn restore(
                 ))
                 .execute(conn)?;
             bump_acl(conn, &row, "restore", principal.user)?;
+            generation(conn, id, "redaction_restore")?;
             Ok(())
         })?;
     };
+    state.secrets.refresh_redaction(&state.db_pool).await?;
     info(State(state), SecretPrincipal(principal), Path(id)).await
 }
 async fn no_store(request: axum::extract::Request, next: axum::middleware::Next) -> Response {

@@ -391,6 +391,24 @@ async fn vault_rotation_delete_restore_acl_and_browser_rights_are_enforced() {
     let consented =
         crate::secrets::redaction::snapshot_for_user(&mut state.conn().unwrap(), other).unwrap();
     assert_ne!(consented.redact_str("second-value"), "second-value");
+    // Pin only the old version as an explicitly approved global cleanup rule.
+    use crate::schema::secret_occurrences as occurrences;
+    let mut conn = state.conn().unwrap();
+    let old_version = secret_versions::table
+        .filter(secret_versions::secret_id.eq(id_uuid))
+        .filter(secret_versions::ordinal.eq(1))
+        .select(secret_versions::id)
+        .first::<Uuid>(&mut conn)
+        .unwrap();
+    diesel::insert_into(occurrences::table)
+        .values((
+            occurrences::rule_version_id.eq(old_version),
+            occurrences::record_kind.eq("global_redaction"),
+            occurrences::record_id.eq("global"),
+        ))
+        .execute(&mut conn)
+        .unwrap();
+    drop(conn);
     let (status, deleted) = request(
         &router,
         &token,
@@ -402,6 +420,17 @@ async fn vault_rotation_delete_restore_acl_and_browser_rights_are_enforced() {
     .await;
     assert!(status.is_success(), "{deleted}");
     assert_eq!(deleted["tags"], serde_json::json!(["deleted"]));
+    let after_delete =
+        crate::secrets::redaction::snapshot_for_user(&mut state.conn().unwrap(), other).unwrap();
+    assert!(after_delete.generation > consented.generation);
+    assert_eq!(
+        after_delete.redact_str("mock-second-value"),
+        "mock-second-value"
+    );
+    assert_ne!(
+        after_delete.redact_str("first-value-with-newline\n"),
+        "first-value-with-newline\n"
+    );
     for version in [serde_json::Value::Null, serde_json::json!(1)] {
         let (status, _) = request(
             &router,
@@ -455,6 +484,13 @@ async fn vault_rotation_delete_restore_acl_and_browser_rights_are_enforced() {
     )
     .await;
     assert!(status.is_success(), "{restored}");
+    let after_restore =
+        crate::secrets::redaction::snapshot_for_user(&mut state.conn().unwrap(), other).unwrap();
+    assert!(after_restore.generation > after_delete.generation);
+    assert_ne!(
+        after_restore.redact_str("mock-second-value"),
+        "mock-second-value"
+    );
     let (status, _) = request(
         &router,
         &token,
