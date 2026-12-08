@@ -717,6 +717,7 @@ $$
         portal_text_message("2026-07-20T04:00:28.000000Z", "Portal text message rendered through markdown.\n\n- reconnect notices\n- local system notices\n- general portal announcements"),
         portal_reminder("2026-07-20T04:00:30.000000Z"),
         portal_image("2026-07-20T04:00:32.000000Z"),
+        portal_document("2026-07-20T04:00:33.000000Z"),
         portal_continuation("2026-07-20T04:00:34.000000Z"),
         rate_limit("2026-07-20T04:00:36.000000Z"),
         claude_api_error("2026-07-20T04:00:38.000000Z"),
@@ -1297,6 +1298,33 @@ fn portal_image(created_at: &str) -> DemoMessage {
             file_path: Some("/demo/assets/wiggum.png".to_string()),
             file_size: Some(42_000),
             source_type: Some("url".to_string()),
+        }])
+        .to_json()
+        .to_string(),
+        meta: meta(created_at, Some(MessageSource::Portal)),
+    }
+}
+
+fn portal_document(created_at: &str) -> DemoMessage {
+    let markdown = (1..=12)
+        .map(|n| {
+            format!(
+                "### Finding {n}\n\nRoute `/api/sessions` p95 rose to {}0 ms.\n",
+                n + 2
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let markdown = format!(
+        "# Perf triage\n\n| Route | p95 |\n|---|---|\n| `/api/sessions` | 140 ms |\n\n{markdown}"
+    );
+    DemoMessage {
+        content: shared::PortalMessage::with_content(vec![shared::PortalContent::Document {
+            file_size: markdown.len() as u64,
+            markdown,
+            file_path: Some("reports/perf-triage.md".to_string()),
+            title: None,
+            collapsed: false,
         }])
         .to_json()
         .to_string(),

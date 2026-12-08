@@ -1,18 +1,23 @@
-//! `agent-portal show <file>` (alias `display`): display media in
-//! the calling session's transcript. A thin client over the backend's
-//! `POST /api/agent/sessions/{id}/media` endpoint, authenticated with the
-//! launcher's stored proxy token and attributed to the session the CLI is
-//! running inside — the same identity plumbing as `agent-portal message`.
+//! `agent-portal show <file>` (alias `display`): display media or a Markdown
+//! document in the calling session's transcript. A thin client over the
+//! backend's `POST /api/agent/sessions/{id}/media` and `/document` endpoints,
+//! authenticated with the launcher's stored proxy token and attributed to the
+//! session the CLI is running inside — the same identity plumbing as
+//! `agent-portal message`.
 //!
-//! Content type is detected from the file extension AND verified against the
-//! file's magic bytes, so a misnamed file fails fast with a clear message
-//! rather than rendering as a broken element in the transcript.
+//! Media content type is detected from the file extension AND verified against
+//! the file's magic bytes, so a misnamed file fails fast with a clear message
+//! rather than rendering as a broken element in the transcript. A document
+//! must be UTF-8 text; its body is sent, never printed, so it stays out of the
+//! agent's context.
 
 use std::path::Path;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 
-use shared::api::ShowMediaResponse;
+use shared::api::{
+    ShowDocumentRequest, ShowDocumentResponse, ShowMediaResponse, MAX_SHOW_DOCUMENT_BYTES,
+};
 use shared::media::{
     has_gif_magic, has_jpeg_magic, has_mp4_magic, has_png_magic, has_webm_magic, has_webp_magic,
     looks_like_svg, media_kind, MediaKind, SUPPORTED_FORMATS_HINT,
@@ -73,14 +78,47 @@ fn human_size(bytes: u64) -> String {
 }
 
 /// `agent-portal show <file>` — upload and display media in this session.
-pub async fn show(path_str: &str) -> Result<()> {
+/// Whether `path` names a Markdown document (`.md` / `.markdown`).
+fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+}
+
+/// A document's text, checked before it is sent: not empty, within the size
+/// limit, and UTF-8. Pure, so it is unit-testable.
+fn document_text(filename: &str, bytes: Vec<u8>) -> Result<String> {
+    if bytes.len() > MAX_SHOW_DOCUMENT_BYTES {
+        bail!(
+            "{filename} is {} — exceeds the {} KB limit for documents",
+            human_size(bytes.len() as u64),
+            MAX_SHOW_DOCUMENT_BYTES / 1024
+        );
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| anyhow!("{filename} is not UTF-8 text, so it can't be shown as Markdown"))?;
+    if text.trim().is_empty() {
+        bail!("{filename} is empty");
+    }
+    Ok(text)
+}
+
+pub async fn show(path_str: &str, title: Option<String>, collapsed: bool) -> Result<()> {
+    let path = Path::new(path_str);
+    if !is_markdown(path) && (title.is_some() || collapsed) {
+        bail!("--title and --collapsed apply only to Markdown documents (.md, .markdown)");
+    }
     let client = reqwest::Client::new();
     let (base, token) = crate::message::api_base()?;
     let session_id = crate::message::current_session_id(&client, &base, &token)
         .await
         .context("could not determine the calling session for `agent-portal show`")?;
 
-    let (data, filename, size, kind) = upload_media(&session_id, Path::new(path_str)).await?;
+    if is_markdown(path) {
+        return show_document(&client, &base, &token, &session_id, path, title, collapsed).await;
+    }
+
+    let (data, filename, size, kind) = upload_media(&session_id, path).await?;
     let kind_word = match kind {
         MediaKind::Image => "image",
         MediaKind::Video => "video",
@@ -92,6 +130,57 @@ pub async fn show(path_str: &str) -> Result<()> {
     );
     if !data.persisted {
         println!("warning: media was shown live but not durably persisted for replay");
+    }
+    Ok(())
+}
+
+/// Send a Markdown file as a document card. Prints only a summary line: the
+/// point of the command is that the text never passes through the agent.
+async fn show_document(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    session_id: &str,
+    path: &Path,
+    title: Option<String>,
+    collapsed: bool,
+) -> Result<()> {
+    let path_str = path.display().to_string();
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("document.md")
+        .to_string();
+    let bytes = std::fs::read(path).with_context(|| format!("could not read file `{path_str}`"))?;
+    let markdown = document_text(&filename, bytes)?;
+    let size = markdown.len() as u64;
+    let lines = markdown.lines().count();
+
+    let resp = client
+        .post(format!("{base}/api/agent/sessions/{session_id}/document"))
+        .bearer_auth(token)
+        .json(&ShowDocumentRequest {
+            markdown,
+            file_path: Some(filename.clone()),
+            title,
+            collapsed,
+        })
+        .send()
+        .await
+        .context("request to backend failed")?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(crate::message::backend_http_error(status, &body));
+    }
+    let data: ShowDocumentResponse = resp.json().await.context("malformed response")?;
+    println!(
+        "Displayed document {filename} ({}, {lines} lines) in session {}.",
+        human_size(size),
+        data.session_name
+    );
+    if !data.persisted {
+        println!("warning: document was shown live but not durably persisted for replay");
     }
     Ok(())
 }
@@ -251,5 +340,24 @@ mod tests {
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(1536), "1.5 KB");
         assert_eq!(human_size(1024 * 1024 + 512 * 1024), "1.5 MB");
+    }
+
+    #[test]
+    fn markdown_files_are_documents() {
+        assert!(is_markdown(Path::new("report.md")));
+        assert!(is_markdown(Path::new("docs/PLAN.Markdown")));
+        assert!(!is_markdown(Path::new("plot.png")));
+        assert!(!is_markdown(Path::new("md")));
+    }
+
+    #[test]
+    fn document_text_accepts_utf8_and_rejects_empty_binary_and_oversized() {
+        assert_eq!(document_text("a.md", "# Hi\n".into()).unwrap(), "# Hi\n");
+        let empty = document_text("a.md", b"  \n".to_vec()).unwrap_err();
+        assert!(empty.to_string().contains("empty"), "{empty}");
+        let binary = document_text("a.md", vec![0xff, 0xfe, 0x00]).unwrap_err();
+        assert!(binary.to_string().contains("not UTF-8"), "{binary}");
+        let big = document_text("a.md", vec![b'x'; MAX_SHOW_DOCUMENT_BYTES + 1]).unwrap_err();
+        assert!(big.to_string().contains("limit"), "{big}");
     }
 }

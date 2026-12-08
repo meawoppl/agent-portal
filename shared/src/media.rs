@@ -45,7 +45,7 @@ pub fn media_kind(content_type: &str) -> Option<MediaKind> {
 
 /// Human-readable list of supported formats, for CLI/backend error messages.
 pub const SUPPORTED_FORMATS_HINT: &str =
-    "png, jpg, jpeg, gif, webp, svg (images); mp4, webm (video)";
+    "png, jpg, jpeg, gif, webp, svg (images); mp4, webm (video); md, markdown (documents)";
 
 // --- Format probes ---
 //
