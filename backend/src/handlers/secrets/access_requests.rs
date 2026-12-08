@@ -212,6 +212,29 @@ fn info(conn: &mut PgConnection, row: &AccessRequest) -> Result<SecretAccessRequ
     })
 }
 fn resolve(conn: &mut PgConnection, user: Uuid, reference: &str) -> Result<SecretRow, AppError> {
+    let row = resolve_live(conn, user, reference)?;
+    let rights = store::rights(conn, &row, user)?;
+    if !rights.read || !rights.use_value {
+        return Err(AppError::Forbidden);
+    }
+    Ok(row)
+}
+pub(super) fn resolve_for_manage(
+    conn: &mut PgConnection,
+    user: Uuid,
+    reference: &str,
+) -> Result<SecretRow, AppError> {
+    let row = resolve_live(conn, user, reference)?;
+    if !store::rights(conn, &row, user)?.manage {
+        return Err(AppError::Forbidden);
+    }
+    Ok(row)
+}
+fn resolve_live(
+    conn: &mut PgConnection,
+    user: Uuid,
+    reference: &str,
+) -> Result<SecretRow, AppError> {
     let (namespace, name) = reference.split_once('/').ok_or(AppError::BadRequest(
         "Use personal/NAME, org/NAME or id/UUID",
     ))?;
@@ -241,10 +264,6 @@ fn resolve(conn: &mut PgConnection, user: Uuid, reference: &str) -> Result<Secre
         }
     };
     store::require_live(&row)?;
-    let rights = store::rights(conn, &row, user)?;
-    if !rights.read || !rights.use_value {
-        return Err(AppError::Forbidden);
-    }
     Ok(row)
 }
 pub(super) fn publish(

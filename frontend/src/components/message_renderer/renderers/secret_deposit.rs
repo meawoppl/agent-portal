@@ -163,19 +163,24 @@ fn review(props: &ReviewProps) -> Html {
                 busy.clone(),
                 alive.clone(),
             );
+            let confirm_delete = info
+                .as_ref()
+                .and_then(|v| v.items.iter().find(|item| item.delete))
+                .map(|item| item.secret_id);
             let decision = SecretDepositDecision {
+                confirm_delete,
                 approve,
                 confirm_updates: info
                     .as_ref()
                     .map(|v| {
                         v.items
                             .iter()
-                            .filter(|item| item.update.is_some())
+                            .filter(|item| item.update.is_some() && !item.delete)
                             .map(|item| item.secret_id)
                             .collect()
                     })
                     .unwrap_or_default(),
-                items: approve.then(|| (*draft).clone()),
+                items: (approve && confirm_delete.is_none()).then(|| (*draft).clone()),
             };
             wasm_bindgen_futures::spawn_local(async move {
                 let result = async {
@@ -241,13 +246,20 @@ fn review(props: &ReviewProps) -> Html {
     let expired = *expiry_seen.borrow();
     let pending = info.as_ref().is_some_and(|i| i.state == "pending") && !expired;
     let disabled = !pending || progress.is_some() || error.is_some();
+    let deleting = info
+        .as_ref()
+        .is_some_and(|v| v.items.iter().any(|item| item.delete));
     html! {
         <section class="permission-prompt secret-access-request secret-deposit-card" aria-busy={progress.is_some().to_string()}>
-            <strong>{"Set secrets"}</strong>
-            <p class="secret-access-summary">{"Values are encrypted and hidden. Approval saves the entire batch; it does not grant the agent read access."}</p>
+            <strong>{if deleting {"Delete secret"} else {"Set secrets"}}</strong>
+            <p class="secret-access-summary">{if deleting {"Approval revokes access and retains encrypted version history."} else {"Values are encrypted and hidden. Approval saves the entire batch; it does not grant the agent read access."}}</p>
             {if let Some(value)=info.as_ref() {html!{
                 <>
                 {for value.items.iter().enumerate().map(|(index,item)| {
+                    if item.delete {
+                        let namespace = if item.namespace == SecretNamespace::Personal { "personal" } else { "org" };
+                        return html! {<div class="secret-deposit-item"><strong>{format!("{namespace}/{}", item.name)}</strong><p>{&item.description}</p></div>};
+                    }
                     let edit=draft.get(index).cloned().unwrap_or_else(||SecretDepositEdit{name:item.name.clone(),description:item.description.clone(),recipients:item.recipients.iter().map(|r|r.user_id).collect()});
                     let onname={let draft=draft.clone(); Callback::from(move |e:InputEvent|{let mut next=(*draft).clone();if let Some(i)=next.get_mut(index){i.name=e.target_unchecked_into::<web_sys::HtmlInputElement>().value();}draft.set(next);})};
                     let ondescription={let draft=draft.clone(); Callback::from(move |e:InputEvent|{let mut next=(*draft).clone();if let Some(i)=next.get_mut(index){i.description=e.target_unchecked_into::<web_sys::HtmlInputElement>().value();}draft.set(next);})};
@@ -267,7 +279,7 @@ fn review(props: &ReviewProps) -> Html {
                     </div>}
                 })}
                 {if pending {html!{<div class="secret-access-actions">
-                    <button class="secret-button secret-button--primary" {disabled} onclick={let decide=decide.clone();Callback::from(move |_|decide.emit(true))}>{format!("Approve {} secret{}",value.items.len(),if value.items.len()==1 {""}else{"s"})}</button>
+                    <button class="secret-button secret-button--primary" {disabled} onclick={let decide=decide.clone();Callback::from(move |_|decide.emit(true))}>{if deleting {"Approve deletion".to_string()} else {format!("Approve {} secret{}",value.items.len(),if value.items.len()==1 {""}else{"s"})}}</button>
                     <button class="secret-button" {disabled} onclick={Callback::from(move |_|decide.emit(false))}>{"Deny"}</button>
                 </div>}} else {html!{<p role="status">{if value.state=="pending" && expired {"Expired".to_string()} else {value.state.clone()}}</p>}}}
                 </>
