@@ -2902,6 +2902,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shared",
+ "urlencoding",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",

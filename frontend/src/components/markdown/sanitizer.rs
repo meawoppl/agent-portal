@@ -40,7 +40,8 @@ fn portal_file_download_href(href: &str, session_id: Uuid) -> Option<String> {
     if path.is_empty() {
         return None;
     }
-    Some(session_file_pull_url(session_id, path))
+    let path = urlencoding::decode(path).ok()?;
+    Some(session_file_pull_url(session_id, &path))
 }
 
 /// URL that pulls a file, by path relative to the session's working
