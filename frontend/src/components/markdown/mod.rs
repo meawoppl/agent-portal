@@ -498,7 +498,7 @@ Where:\n\
 
         assert_eq!(
             classify_link_destination(
-                "portal://file/reports/final report (v2).md",
+                "portal://file/reports/final%20report%20(v2).md",
                 Some(session_id)
             ),
             LinkDestination::PortalDownload(

@@ -200,8 +200,8 @@ impl SecretsService {
         }
         Ok(Arc::new(redaction::Redactor::build(generation, values)?))
     }
-    /// Install all retained values, deleted keys included. A generation recheck
-    /// prevents publishing a matcher assembled across concurrent version writes.
+    /// Install retained values for active keys and explicitly global cleanup rules.
+    /// Recheck the generation before publishing a matcher assembled across queries.
     pub async fn refresh_redaction(&self, pool: &DbPool) -> Result<(), AppError> {
         {
             let mut conn = pool.get()?;
@@ -220,15 +220,6 @@ impl SecretsService {
                         secrets_generation::generation,
                     ))
                     .first::<(uuid::Uuid, i64)>(&mut conn)?;
-                let rows = secret_versions::table
-                    .inner_join(secrets::table.on(secrets::id.eq(secret_versions::secret_id)))
-                    .select((
-                        store::VersionRow::as_select(),
-                        secrets::organization_id,
-                        secrets::owner_user_id,
-                        secrets::namespace,
-                    ))
-                    .load::<(store::VersionRow, uuid::Uuid, uuid::Uuid, String)>(&mut conn)?;
                 use crate::schema::secret_occurrences as occurrences;
                 let readers = occurrences::table
                     .filter(occurrences::record_kind.eq("reader"))
@@ -247,6 +238,19 @@ impl SecretsService {
                     .load::<uuid::Uuid>(&mut conn)?
                     .into_iter()
                     .collect::<std::collections::BTreeSet<_>>();
+                let rows =
+                    secret_versions::table
+                        .inner_join(secrets::table.on(secrets::id.eq(secret_versions::secret_id)))
+                        .filter(secrets::deleted_at.is_null().or(
+                            secret_versions::id.eq_any(global.iter().copied().collect::<Vec<_>>()),
+                        ))
+                        .select((
+                            store::VersionRow::as_select(),
+                            secrets::organization_id,
+                            secrets::owner_user_id,
+                            secrets::namespace,
+                        ))
+                        .load::<(store::VersionRow, uuid::Uuid, uuid::Uuid, String)>(&mut conn)?;
                 (org, generation, rows, index, global)
             };
             self.prewarm(

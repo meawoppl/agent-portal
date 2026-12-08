@@ -40,6 +40,9 @@ const NOT_CONNECTED_NOTICE: &str =
 
 /// Shown when Wiggum or the work queue is used with files attached: only a
 /// normal Send uploads them.
+const UPLOAD_IN_FLIGHT_NOTICE: &str =
+    "Another upload is still on its way. Send these files once it finishes.";
+
 const ATTACHMENTS_NEED_SEND_NOTICE: &str =
     "Attachments go out with Send. Remove them to use this option.";
 
@@ -81,7 +84,8 @@ pub struct InputBarProps {
     /// the prompt until every upload commits on the proxy host (#939
     /// phase 4) — the agent must never be told about a file that isn't
     /// fully on disk.
-    pub on_upload_prompt: Callback<(String, Vec<String>, Option<ReasoningEffort>)>,
+    /// Composed prompt, upload ids, reasoning effort and total bytes.
+    pub on_upload_prompt: Callback<(String, Vec<String>, Option<ReasoningEffort>, u64)>,
     /// Composer contents streamed as an opaque secret drop. The callback only
     /// carries the upload id and byte count; secret bytes stay on upload frames.
     pub on_secret_drop: Callback<(String, u64, Option<ReasoningEffort>)>,
@@ -194,6 +198,12 @@ pub enum InputBarInbound {
     FocusTextarea,
     /// Replace the current Claude-provided next-prompt suggestion.
     PromptSuggestion(String),
+    /// The agent host saved every file of the upload in flight and its
+    /// message was sent.
+    UploadConfirmed,
+    /// The upload in flight failed or was never confirmed; its message was
+    /// not sent. Put the text and files back so the user can resend.
+    UploadFailed,
 }
 
 pub enum InputBarMsg {
@@ -265,6 +275,11 @@ pub struct InputBar {
     upload_files: Vec<(String, u64)>,
     /// Files waiting to go out with the next Send.
     staged_files: Vec<web_sys::File>,
+    /// The browser has sent the upload; waiting for the agent host to
+    /// confirm it saved the files before the message goes out.
+    awaiting_confirm: bool,
+    /// Text and files of the upload in flight, restored if it fails.
+    in_flight: Option<(String, Vec<web_sys::File>)>,
     upload_departing: bool,
     upload_dismiss_timer: Option<Timeout>,
     drag_hover: bool,
@@ -358,6 +373,8 @@ impl Component for InputBar {
             upload_progress: None,
             upload_files: Vec::new(),
             staged_files,
+            awaiting_confirm: false,
+            in_flight: None,
             upload_departing: false,
             upload_dismiss_timer: None,
             drag_hover: false,
@@ -486,6 +503,34 @@ impl Component for InputBar {
                 }
                 InputBarInbound::PromptSuggestion(suggestion) => {
                     self.pending_suggestion = (!suggestion.is_empty()).then_some(suggestion);
+                    true
+                }
+                InputBarInbound::UploadConfirmed => {
+                    self.awaiting_confirm = false;
+                    self.in_flight = None;
+                    self.upload_progress = Some(1.0);
+                    self.upload_departing = false;
+                    let link = ctx.link().clone();
+                    self.upload_dismiss_timer = Some(Timeout::new(2_000, move || {
+                        link.send_message(InputBarMsg::UploadDismiss);
+                    }));
+                    true
+                }
+                InputBarInbound::UploadFailed => {
+                    self.awaiting_confirm = false;
+                    self.upload_progress = None;
+                    self.upload_files.clear();
+                    self.upload_departing = false;
+                    self.upload_dismiss_timer = None;
+                    if let Some((text, mut files)) = self.in_flight.take() {
+                        if !text.is_empty() && self.get_input_text().trim().is_empty() {
+                            self.input_text = text.clone();
+                            self.set_input_text(&text);
+                        }
+                        files.append(&mut self.staged_files);
+                        self.staged_files = files;
+                    }
+                    self.focus_textarea();
                     true
                 }
             },
@@ -648,12 +693,11 @@ impl Component for InputBar {
                 true
             }
             InputBarMsg::FileUploaded(_filename) => {
+                // The browser is done; the message waits for the host to
+                // confirm (`InputBarInbound::UploadConfirmed`/`UploadFailed`).
                 self.upload_progress = Some(1.0);
                 self.upload_departing = false;
-                let link = ctx.link().clone();
-                self.upload_dismiss_timer = Some(Timeout::new(2_000, move || {
-                    link.send_message(InputBarMsg::UploadDismiss);
-                }));
+                self.awaiting_confirm = true;
                 true
             }
             InputBarMsg::UploadDismiss => {
@@ -1034,6 +1078,12 @@ impl InputBar {
                 self.queue_notice = Some((true, ATTACHMENTS_NEED_SEND_NOTICE.into()));
                 return true;
             }
+            // One upload at a time: the session view holds a single
+            // pending prompt, and a second would replace the first.
+            if self.in_flight.is_some() {
+                self.queue_notice = Some((true, UPLOAD_IN_FLIGHT_NOTICE.into()));
+                return true;
+            }
             let files = std::mem::take(&mut self.staged_files);
             self.start_upload(ctx, files);
             return true;
@@ -1075,6 +1125,7 @@ impl InputBar {
         if content.is_empty() {
             return;
         }
+        self.in_flight = Some((content.clone(), Vec::new()));
         let bytes = content.into_bytes();
         if bytes.len() as u64 > shared::protocol::MAX_SECRET_DROP_BYTES {
             ctx.link()
@@ -1123,18 +1174,21 @@ impl InputBar {
                     },
                 ));
         }
+        // Queue the waiting state before handing off, so a confirmation
+        // that arrives straight away is not overwritten by it.
+        ctx.link()
+            .send_message(InputBarMsg::FileUploaded("secret file".to_string()));
         ctx.props().on_secret_drop.emit((
             upload_id,
             total_size,
             self.effective_reasoning_effort(ctx),
         ));
-        ctx.link()
-            .send_message(InputBarMsg::FileUploaded("secret file".to_string()));
     }
 
     fn start_upload(&mut self, ctx: &Context<Self>, files: Vec<web_sys::File>) {
         self.send_mode_dropdown_open = false;
         self.drag_hover = false;
+        self.in_flight = Some((self.get_input_text().trim().to_string(), files.clone()));
         // A pasted image can arrive as an empty `File` (the clipboard had not
         // finished populating it). Refuse before clearing the composer, so the
         // user keeps their text and the agent is never told about a 0-byte
@@ -1245,8 +1299,9 @@ impl InputBar {
             // the parent dispatches it only once every upload above has
             // committed on the proxy host (#939 phase 4).
             let combined = build_upload_message(&user_input, &uploaded_files);
-            on_upload_prompt.emit((combined, upload_ids, reasoning_effort));
-
+            let total_bytes = uploaded_files.iter().map(|(_, size)| size).sum();
+            // Queue the waiting state before handing off, so a confirmation
+            // that arrives straight away is not overwritten by it.
             link.send_message(InputBarMsg::FileUploaded(
                 uploaded_files
                     .iter()
@@ -1254,6 +1309,7 @@ impl InputBar {
                     .collect::<Vec<_>>()
                     .join(", "),
             ));
+            on_upload_prompt.emit((combined, upload_ids, reasoning_effort, total_bytes));
         });
     }
 
@@ -1380,7 +1436,9 @@ impl InputBar {
 
         let complete = progress >= 1.0;
         let file_count = self.upload_files.len();
-        let header = if complete {
+        let header = if self.awaiting_confirm {
+            "Sent. Waiting for the agent's computer to save it...".to_string()
+        } else if complete {
             "Upload complete".to_string()
         } else if file_count == 1 {
             "Uploading 1 file...".to_string()
@@ -1479,7 +1537,7 @@ impl InputBar {
             "send-mode-dropdown"
         };
 
-        let is_uploading = self.upload_progress.is_some_and(|p| p < 1.0);
+        let is_uploading = self.upload_progress.is_some_and(|p| p < 1.0) || self.awaiting_confirm;
         let ws_connected = ctx.props().ws_connected;
 
         html! {

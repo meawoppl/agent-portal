@@ -784,7 +784,7 @@ async fn decision(
             load(conn, id)?.info()
         })?
     };
-    if info.state == "approved" && info.items.iter().all(|item| !item.delete) {
+    if info.state == "approved" {
         state.secrets.refresh_redaction(&state.db_pool).await?;
     }
     Ok(Json(info))

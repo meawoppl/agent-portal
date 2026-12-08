@@ -1,0 +1,283 @@
+//! Release only verified Claude text prefixes. Other delta payloads keep the
+//! normal transport redactor's suppression. Durable messages remain canonical.
+use super::OutboundRules;
+use crate::secrets::redaction::{MASK, STREAM_PREFIX_BYTES};
+use serde_json::Value;
+use shared::ServerToClient;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+// A URL-encoded prefix can occupy three wire bytes per matched byte. Keep
+// enough raw suffix to detect it even when a percent escape crosses frames.
+const LOOKAHEAD: usize = 3 * STREAM_PREFIX_BYTES;
+const MAX_CHUNK_BYTES: usize = 64 * 1024;
+type Binding = (Uuid, Option<Uuid>, i64);
+
+#[derive(Default)]
+pub(super) struct Stream {
+    binding: Option<Binding>,
+    message: Option<Message>,
+}
+
+struct Message {
+    id: String,
+    parent: Option<String>,
+    phase: Phase,
+}
+
+enum Phase {
+    AwaitingText,
+    Text {
+        index: u64,
+        pending: Zeroizing<String>,
+    },
+    Finished,
+}
+
+pub(super) enum Replacement {
+    None,
+    Start,
+    Delta(String),
+}
+
+impl Replacement {
+    pub(super) fn apply(self, frame: &mut ServerToClient) {
+        let ServerToClient::Ephemeral { payload } = frame else {
+            return;
+        };
+        let (path, text) = match self {
+            Self::None => return,
+            Self::Start => ("/event/content_block/text", MASK.to_owned()),
+            Self::Delta(text) => ("/event/delta/text", text),
+        };
+        if let Some(field) = payload.pointer_mut(path).filter(|field| field.is_string()) {
+            *field = Value::String(text);
+        }
+    }
+}
+
+impl Stream {
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        binding: Option<Binding>,
+        frame: &ServerToClient,
+        rules: &OutboundRules,
+    ) -> Replacement {
+        if self.binding != binding {
+            self.clear();
+            self.binding = binding;
+        }
+        let ServerToClient::Ephemeral { payload } = frame else {
+            if matches!(frame, ServerToClient::AgentOutput { .. }) {
+                self.message = None;
+            }
+            return Replacement::None;
+        };
+        if binding.is_none() || payload["type"].as_str() != Some("stream_event") {
+            return Replacement::None;
+        }
+
+        let event = &payload["event"];
+        let kind = event["type"].as_str();
+        let id = payload["api_message_id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 512);
+        let parent = payload["parent_tool_use_id"].as_str();
+        if kind == Some("message_start") {
+            self.message = id
+                .filter(|_| parent.is_none_or(|id| id.len() <= 512))
+                .map(|id| Message {
+                    id: id.to_owned(),
+                    parent: parent.map(str::to_owned),
+                    phase: Phase::AwaitingText,
+                });
+            return Replacement::None;
+        }
+
+        let initial = (kind == Some("content_block_start")
+            && event["content_block"]["type"].as_str() == Some("text"))
+        .then(|| event["content_block"]["text"].as_str())
+        .flatten();
+        let mut replacement = if initial.is_some_and(|text| !text.is_empty()) {
+            Replacement::Start
+        } else {
+            Replacement::None
+        };
+        let Some(message) = self.message.as_mut() else {
+            return replacement;
+        };
+        if id.is_none() && parent == message.parent.as_deref() {
+            // Older frames fall back to the most recent message in the
+            // browser. Never resume a checked block across such a gap.
+            message.phase = Phase::Finished;
+        }
+        if id != Some(&message.id) || parent != message.parent.as_deref() {
+            return replacement;
+        }
+        let index = event["index"].as_u64();
+        match (&mut message.phase, kind, index) {
+            (phase @ Phase::AwaitingText, Some("content_block_start"), Some(index))
+                if initial.is_some() =>
+            {
+                *phase = if initial == Some("") {
+                    Phase::Text {
+                        index,
+                        pending: Zeroizing::new(String::new()),
+                    }
+                } else {
+                    Phase::Finished
+                };
+            }
+            (
+                Phase::Text {
+                    index: active,
+                    pending,
+                },
+                Some("content_block_delta"),
+                Some(index),
+            ) if *active == index && event["delta"]["type"].as_str() == Some("text_delta") => {
+                if let Some(text) = event["delta"]["text"].as_str() {
+                    if let Some(safe) = append(pending, text, rules) {
+                        if !safe.is_empty() {
+                            replacement = Replacement::Delta(safe);
+                        }
+                    } else {
+                        message.phase = Phase::Finished;
+                    }
+                }
+            }
+            (Phase::Text { .. }, Some("content_block_start" | "content_block_stop"), _)
+            | (_, Some("message_stop"), _) => message.phase = Phase::Finished,
+            _ => {}
+        }
+        replacement
+    }
+}
+
+fn append(
+    pending: &mut Zeroizing<String>,
+    text: &str,
+    (viewer, owner): &OutboundRules,
+) -> Option<String> {
+    // JSON-shaped text and escapes can change meaning when the complete
+    // record is parsed. Fall back to displaying the completed message.
+    if text.len() > MAX_CHUNK_BYTES || text.contains('\\') {
+        return None;
+    }
+    pending.push_str(text);
+    if pending.trim_start().starts_with(['{', '['])
+        || viewer.matches_stream_prefix(pending.as_bytes())
+        || owner
+            .as_ref()
+            .is_some_and(|rules| rules.matches_stream_prefix(pending.as_bytes()))
+    {
+        return None;
+    }
+
+    let mut cut = pending.len().saturating_sub(LOOKAHEAD);
+    while !pending.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    if cut == 0 {
+        return Some(String::new());
+    }
+    let tail = Zeroizing::new(pending[cut..].to_owned());
+    let safe = pending[..cut].to_owned();
+    *pending = tail;
+    Some(safe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::redaction::Redactor;
+    use serde_json::json;
+    use shared::api::SecretValue;
+
+    fn rules(secret: &str) -> OutboundRules {
+        let viewer = Uuid::new_v4();
+        let owner = Uuid::new_v4();
+        let catalog = Redactor::build(
+            1,
+            vec![(Uuid::new_v4(), SecretValue(secret.to_owned()), Some(owner))],
+        )
+        .unwrap();
+        (catalog.scoped_for(viewer), Some(catalog.scoped_for(owner)))
+    }
+
+    fn frame(event: Value) -> ServerToClient {
+        ServerToClient::Ephemeral {
+            payload: json!({"type":"stream_event", "api_message_id":"msg_1", "event":event}),
+        }
+    }
+
+    fn begin(stream: &mut Stream, binding: Binding, rules: &OutboundRules) {
+        for event in [
+            json!({"type":"message_start"}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        ] {
+            stream.observe(Some(binding), &frame(event), rules);
+        }
+    }
+
+    fn deliver(stream: &mut Stream, binding: Binding, text: &str, rules: &OutboundRules) -> String {
+        let raw = frame(
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
+        );
+        let replacement = stream.observe(Some(binding), &raw, rules);
+        let mut safe = super::super::redact_outbound(&raw, rules.clone()).unwrap();
+        replacement.apply(&mut safe);
+        let ServerToClient::Ephemeral { payload } = safe else {
+            panic!("Claude delta must remain ephemeral");
+        };
+        payload["event"]["delta"]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn releases_safe_text_and_withholds_a_split_raw_or_encoded_value() {
+        let rules = rules("VALIDATION-CANARY");
+        let binding = (Uuid::new_v4(), None, 1);
+        for (start, finish) in [
+            ("VALI", "DATION-CANARY"),
+            ("%56A%4", "CIDATION-CANARY"),
+            ("VkFMSURB", "VElPTi1DQU5BUlk="),
+        ] {
+            let mut stream = Stream::default();
+            begin(&mut stream, binding, &rules);
+            let public = "This public sentence contains only ordinary text. ".repeat(3);
+            let shown = deliver(&mut stream, binding, &format!("{public}{start}"), &rules);
+            assert!(!shown.is_empty());
+            assert!(public.starts_with(&shown));
+            assert_eq!(deliver(&mut stream, binding, finish, &rules), MASK);
+            assert_eq!(deliver(&mut stream, binding, &public, &rules), MASK);
+        }
+    }
+
+    #[test]
+    fn rule_generation_changes_never_restart_a_partially_seen_block() {
+        let rules = rules("VALIDATION-CANARY");
+        let (mut stream, session) = (Stream::default(), Uuid::new_v4());
+        begin(&mut stream, (session, None, 1), &rules);
+        let public = "ordinary public text ".repeat(8);
+        assert_ne!(
+            deliver(&mut stream, (session, None, 1), &public, &rules),
+            MASK
+        );
+        assert_eq!(
+            deliver(&mut stream, (session, None, 2), &public, &rules),
+            MASK
+        );
+        begin(&mut stream, (session, None, 2), &rules);
+        assert_ne!(
+            deliver(&mut stream, (session, None, 2), &public, &rules),
+            MASK
+        );
+    }
+}

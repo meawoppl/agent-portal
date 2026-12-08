@@ -688,7 +688,7 @@ async fn changed_version_acl_or_deletion_rolls_back_mixed_set_batch() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deletion_requires_explicit_owner_approval_and_keeps_the_version() {
-    let Some((_db, state, router, _owner, _other, _session, human, bound)) = setup() else {
+    let Some((_db, state, router, owner, _other, _session, human, bound)) = setup() else {
         return;
     };
     let set = Uuid::new_v4();
@@ -740,10 +740,23 @@ async fn deletion_requires_explicit_owner_approval_and_keeps_the_version() {
     );
     let before = lock(&mut state.conn().unwrap(), id).unwrap();
     assert!(before.deleted_at.is_none());
+    let snapshot =
+        || crate::secrets::redaction::snapshot_for_user(&mut state.conn().unwrap(), owner).unwrap();
+    let before_rules = snapshot();
+    assert_ne!(
+        before_rules.redact_str("canary-first-DO-NOT-LOG"),
+        "canary-first-DO-NOT-LOG"
+    );
     let (status, info) = send(&router, &human, &path, confirm).await;
     assert!(status.is_success(), "{info}");
     let after = lock(&mut state.conn().unwrap(), id).unwrap();
     assert!(after.deleted_at.is_some());
     assert_eq!(after.current_version_id, before.current_version_id);
     assert_eq!(after.acl_generation, before.acl_generation + 1);
+    let after_rules = snapshot();
+    assert!(after_rules.generation > before_rules.generation);
+    assert_eq!(
+        after_rules.redact_str("canary-first-DO-NOT-LOG"),
+        "canary-first-DO-NOT-LOG"
+    );
 }

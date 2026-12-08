@@ -433,6 +433,8 @@ pub enum SessionViewMsg {
         content: String,
         upload_ids: Vec<String>,
         reasoning_effort: Option<ReasoningEffort>,
+        /// Total bytes uploaded, which sets how long to wait for the host.
+        total_bytes: u64,
     },
     /// InputBar refused or could not read an upload; nothing was sent.
     UploadError(String),
@@ -499,6 +501,18 @@ pub enum SessionViewMsg {
 }
 
 /// SessionView - Main terminal view for a single session
+/// How long to wait for the agent host to confirm an upload before giving up
+/// on the message. The file is relayed browser → backend → host after the
+/// browser has finished sending, so a fixed wait dropped large files that
+/// were still arriving. Allow 45 s plus 32 KiB/s, capped at 15 minutes.
+fn upload_commit_timeout_ms(total_bytes: u64) -> u32 {
+    const BASE_MS: u64 = 45_000;
+    const MIN_BYTES_PER_SEC: u64 = 32 * 1024;
+    const MAX_MS: u64 = 15 * 60 * 1000;
+    let transfer_ms = total_bytes.saturating_mul(1000) / MIN_BYTES_PER_SEC;
+    BASE_MS.saturating_add(transfer_ms).min(MAX_MS) as u32
+}
+
 /// A composed upload prompt held back until every file it references has
 /// been committed on the proxy host (#939 phase 4).
 struct PendingUploadPrompt {
@@ -1108,7 +1122,8 @@ impl Component for SessionView {
                 content,
                 upload_ids,
                 reasoning_effort,
-            } => self.handle_upload_prompt(ctx, content, upload_ids, reasoning_effort),
+                total_bytes,
+            } => self.handle_upload_prompt(ctx, content, upload_ids, reasoning_effort, total_bytes),
             SessionViewMsg::SecretDrop {
                 upload_id,
                 file_size,
@@ -2100,6 +2115,7 @@ impl SessionView {
         content: String,
         upload_ids: Vec<String>,
         reasoning_effort: Option<ReasoningEffort>,
+        total_bytes: u64,
     ) -> bool {
         let mut remaining: std::collections::HashSet<String> = upload_ids.into_iter().collect();
         let mut early_failure: Option<String> = None;
@@ -2119,11 +2135,12 @@ impl SessionView {
         }
         if remaining.is_empty() {
             self.dispatch_agent_input(serde_json::Value::String(content), None, reasoning_effort);
+            self.notify_input_bar(InputBarInbound::UploadConfirmed);
             return true;
         }
 
         let link = ctx.link().clone();
-        let timeout = Timeout::new(45_000, move || {
+        let timeout = Timeout::new(upload_commit_timeout_ms(total_bytes), move || {
             link.send_message(SessionViewMsg::UploadCommitTimeout);
         });
         self.pending_upload_prompt = Some(PendingUploadPrompt {
@@ -2156,6 +2173,7 @@ impl SessionView {
                         },
                     ]);
                     self.dispatch_agent_input(message.to_json(), None, pending.reasoning_effort);
+                    self.notify_input_bar(InputBarInbound::UploadConfirmed);
                 } else {
                     self.push_upload_error("secret-drop result did not include a path");
                 }
@@ -2179,6 +2197,7 @@ impl SessionView {
                                 None,
                                 done.reasoning_effort,
                             );
+                            self.notify_input_bar(InputBarInbound::UploadConfirmed);
                         }
                     }
                 } else {
@@ -2226,10 +2245,17 @@ impl SessionView {
     fn push_upload_error(&mut self, err: &str) {
         self.messages.edit().push(RenderedMessage::local(
             shared::LocalFrame::error(format!(
-                "File upload failed: {err} — your message was not sent"
+                "File upload failed: {err}. Your message was not sent; it is back in the message box."
             )),
             None,
         ));
+        self.notify_input_bar(InputBarInbound::UploadFailed);
+    }
+
+    fn notify_input_bar(&self, message: InputBarInbound) {
+        if let Some(dispatcher) = &self.input_bar_dispatcher {
+            dispatcher.emit(message);
+        }
     }
 
     /// Hydrate the message buffer + task panel from a REST history batch.
@@ -3124,7 +3150,7 @@ struct ChildCallbacks {
     send_text: Callback<(String, SendMode, Option<ReasoningEffort>)>,
     send_frame: Callback<ClientToServer>,
     queued: Callback<Vec<EditStackItem>>,
-    upload_prompt: Callback<(String, Vec<String>, Option<ReasoningEffort>)>,
+    upload_prompt: Callback<(String, Vec<String>, Option<ReasoningEffort>, u64)>,
     secret_drop: Callback<(String, u64, Option<ReasoningEffort>)>,
     upload_error: Callback<String>,
     live_status_register: Callback<Callback<LiveStatusSnapshot>>,
@@ -3150,11 +3176,12 @@ impl ChildCallbacks {
             }),
             send_frame: link.callback(SessionViewMsg::SendFrame),
             queued: link.callback(SessionViewMsg::EditStackLoaded),
-            upload_prompt: link.callback(|(content, upload_ids, reasoning_effort)| {
+            upload_prompt: link.callback(|(content, upload_ids, reasoning_effort, total_bytes)| {
                 SessionViewMsg::UploadPrompt {
                     content,
                     upload_ids,
                     reasoning_effort,
+                    total_bytes,
                 }
             }),
             secret_drop: link.callback(|(upload_id, file_size, reasoning_effort)| {
@@ -3192,5 +3219,27 @@ mod signin_notice_tests {
     fn only_a_later_launch_counts_as_a_restart() {
         assert!(!relaunched_since(3, 3));
         assert!(relaunched_since(3, 4));
+    }
+}
+
+#[cfg(test)]
+mod upload_timeout_tests {
+    use super::upload_commit_timeout_ms;
+
+    #[test]
+    fn small_uploads_keep_the_base_wait() {
+        assert_eq!(upload_commit_timeout_ms(0), 45_000);
+        assert_eq!(upload_commit_timeout_ms(32 * 1024), 46_000);
+    }
+
+    #[test]
+    fn large_uploads_get_time_to_arrive() {
+        // The 9.7 MB spreadsheet that timed out at 45 s gets over five minutes.
+        assert!(upload_commit_timeout_ms(9_739_727) > 5 * 60 * 1000);
+    }
+
+    #[test]
+    fn the_wait_is_capped() {
+        assert_eq!(upload_commit_timeout_ms(u64::MAX), 15 * 60 * 1000);
     }
 }

@@ -277,6 +277,7 @@ mod tests {
     fn turn(status: codex_codes::TurnStatus) -> Turn {
         Turn {
             id: "turn-1".into(),
+            client_turn_id: None,
             status,
             items: vec![
                 codex_codes::protocol::ThreadItem::untimed(

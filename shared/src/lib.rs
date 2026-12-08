@@ -1180,6 +1180,19 @@ pub enum PortalContent {
         title: String,
         body: String,
     },
+    /// A Markdown document an agent displayed with `agent-portal show
+    /// <file>.md`. The text is stored inline (not in a TTL media store), so the
+    /// card survives reloads, retention and archiving like any message.
+    Document {
+        markdown: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_path: Option<String>,
+        file_size: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default)]
+        collapsed: bool,
+    },
     /// Action card shown when Claude reports a hard session limit. The
     /// frontend may schedule a one-shot continuation for `reset_at`; the
     /// launcher only injects it if the original local process is still alive.
@@ -1308,6 +1321,20 @@ impl std::fmt::Debug for PortalContent {
                 .debug_struct("Reminder")
                 .field("title", title)
                 .field("body", &format_args!("<{} bytes>", body.len()))
+                .finish(),
+            Self::Document {
+                markdown,
+                file_path,
+                file_size,
+                title,
+                collapsed,
+            } => f
+                .debug_struct("Document")
+                .field("markdown", &format_args!("<{} bytes>", markdown.len()))
+                .field("file_path", file_path)
+                .field("file_size", file_size)
+                .field("title", title)
+                .field("collapsed", collapsed)
                 .finish(),
             Self::ContinuationPrompt {
                 continuation_id,
