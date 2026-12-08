@@ -13,6 +13,9 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 pub const MASK: &str = shared::SECRET_MASK;
+/// A live stream stops at the first matching prefix, even for very long
+/// values. This bounds both the lookahead latency and the per-socket buffer.
+pub(crate) const STREAM_PREFIX_BYTES: usize = 16;
 const MAX_RULE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CONTENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
@@ -205,6 +208,7 @@ pub fn snapshot(conn: &mut PgConnection) -> Result<Arc<Redactor>, AppError> {
 struct PatternSet {
     matcher: Option<AhoCorasick>,
     rule_ids: Vec<Vec<Uuid>>,
+    stream_prefixes: Option<AhoCorasick>,
 }
 impl PatternSet {
     fn build(patterns: BTreeMap<String, BTreeSet<Uuid>>) -> Result<Self, AppError> {
@@ -222,10 +226,24 @@ impl PatternSet {
                 .map(Some)
                 .map_err(|_| AppError::ServiceUnavailable("Cannot build secret redaction rules"))
         };
+        let stream_prefixes = if strings.is_empty() {
+            Ok(None)
+        } else {
+            let prefixes: BTreeSet<_> = strings
+                .iter()
+                .map(|value| &value.as_bytes()[..value.len().min(STREAM_PREFIX_BYTES)])
+                .collect();
+            AhoCorasickBuilder::new()
+                .kind(Some(AhoCorasickKind::ContiguousNFA))
+                .build(prefixes)
+                .map(Some)
+                .map_err(|_| unavailable())
+        };
         strings.zeroize();
         Ok(Self {
             matcher: built?,
             rule_ids: ids,
+            stream_prefixes: stream_prefixes?,
         })
     }
 }
@@ -344,6 +362,20 @@ impl Redactor {
                 .is_some_and(|matcher| matcher.is_match(input))
         })
     }
+    pub(crate) fn matches_stream_prefix(&self, input: &[u8]) -> bool {
+        let decoded = input
+            .contains(&b'%')
+            .then(|| Zeroizing::new(urlencoding::decode_binary(input).into_owned()));
+        self.groups().iter().any(|group| {
+            group.stream_prefixes.as_ref().is_some_and(|matcher| {
+                matcher.is_match(input)
+                    || decoded
+                        .as_ref()
+                        .is_some_and(|bytes| matcher.is_match(bytes.as_slice()))
+            })
+        })
+    }
+
     pub fn contains_bytes(&self, input: &[u8]) -> bool {
         if self.is_empty() {
             return false;
