@@ -136,6 +136,22 @@ fn render_portal_content(
         shared::PortalContent::Reminder { title, body } => {
             html! { <PortalReminder title={title.clone()} body={body.clone()} session_id={session_id} /> }
         }
+        shared::PortalContent::Document {
+            markdown,
+            file_path,
+            file_size,
+            title,
+            collapsed,
+        } => html! {
+            <PortalDocument
+                markdown={markdown.clone()}
+                file_path={file_path.clone().map(AttrValue::from)}
+                file_size={*file_size}
+                title={title.clone().map(AttrValue::from)}
+                collapsed={*collapsed}
+                session_id={session_id}
+            />
+        },
         shared::PortalContent::ContinuationPrompt {
             continuation_id,
             reset_at,
@@ -454,6 +470,88 @@ fn portal_reminder(props: &PortalReminderProps) -> Html {
                 <div class="portal-reminder-body">
                     { render_markdown_for_session(&props.body, props.session_id) }
                 </div>
+            }
+        </div>
+    }
+}
+
+/// A document longer than this many lines starts clipped, with "Show all".
+const DOCUMENT_FOLD_LINES: usize = 40;
+
+#[derive(Properties, PartialEq)]
+struct PortalDocumentProps {
+    markdown: AttrValue,
+    file_path: Option<AttrValue>,
+    file_size: u64,
+    title: Option<AttrValue>,
+    collapsed: bool,
+    session_id: Uuid,
+}
+
+/// The file name a document is downloaded as: the shown file's name, or
+/// `document.md`.
+fn document_download_name(file_path: Option<&str>) -> String {
+    file_path
+        .and_then(|path| path.rsplit(['/', '\\']).next())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("document.md")
+        .to_string()
+}
+
+/// A Markdown document shown with `agent-portal show <file>.md`. The header
+/// names it and folds the card; the body is the document rendered like any
+/// portal Markdown, clipped behind "Show all" when long.
+#[function_component(PortalDocument)]
+fn portal_document(props: &PortalDocumentProps) -> Html {
+    let open = use_state(|| !props.collapsed);
+    let show_all = use_state(|| false);
+    let on_toggle = {
+        let open = open.clone();
+        Callback::from(move |_: MouseEvent| open.set(!*open))
+    };
+    let on_show_all = {
+        let show_all = show_all.clone();
+        Callback::from(move |_: MouseEvent| show_all.set(true))
+    };
+    let heading = props
+        .title
+        .clone()
+        .or_else(|| props.file_path.clone())
+        .unwrap_or_else(|| AttrValue::from("Document"));
+    let long = props.markdown.lines().count() > DOCUMENT_FOLD_LINES;
+    let clipped = long && !*show_all;
+    let download_href = format!(
+        "data:text/markdown;charset=utf-8,{}",
+        String::from(js_sys::encode_uri_component(&props.markdown))
+    );
+    html! {
+        <div class="portal-document">
+            <div class="portal-document-header">
+                <button type="button" class="portal-document-toggle" onclick={on_toggle}
+                    aria-expanded={(*open).to_string()}>
+                    <span class="portal-document-chevron">{ if *open { "▾" } else { "▸" } }</span>
+                    <span class="portal-document-title">{ heading }</span>
+                </button>
+                if props.title.is_some() {
+                    if let Some(path) = &props.file_path {
+                        <span class="portal-document-path">{ path }</span>
+                    }
+                }
+                <span class="tool-meta">{ crate::utils::format_file_size(props.file_size) }</span>
+                <CopyButton text={props.markdown.clone()} title="Copy Markdown" />
+                <a class="portal-document-download" href={download_href}
+                    download={document_download_name(props.file_path.as_deref())}
+                    title="Download .md">{ "⤓" }</a>
+            </div>
+            if *open {
+                <div class={classes!("portal-document-body", clipped.then_some("clipped"))}>
+                    { render_markdown_for_session(&props.markdown, props.session_id) }
+                </div>
+                if clipped {
+                    <button type="button" class="portal-document-show-all" onclick={on_show_all}>
+                        { "Show all" }
+                    </button>
+                }
             }
         </div>
     }

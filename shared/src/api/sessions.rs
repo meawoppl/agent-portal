@@ -378,6 +378,37 @@ pub struct ShowMediaResponse {
     pub persisted: bool,
 }
 
+/// Request for `POST /api/agent/sessions/{id}/document` — `agent-portal show
+/// <file>.md` displays a Markdown document in a session's transcript. The CLI
+/// reads the file and sends it here directly, so the text never passes
+/// through the agent's own context.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShowDocumentRequest {
+    pub markdown: String,
+    /// The file name as given to `show`, shown in the card header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    /// Optional heading shown instead of the file name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Start the card folded to its header.
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
+/// Response for `POST /api/agent/sessions/{id}/document`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShowDocumentResponse {
+    /// The recipient session's display name, for the CLI confirmation line.
+    pub session_name: String,
+    /// True if the backend durably persisted the transcript row.
+    pub persisted: bool,
+}
+
+/// Largest Markdown document `agent-portal show` accepts, in bytes. Both the
+/// CLI (before reading it into a request) and the backend enforce it.
+pub const MAX_SHOW_DOCUMENT_BYTES: usize = 256 * 1024;
+
 #[cfg(test)]
 mod agent_session_wire_tests {
     use super::*;

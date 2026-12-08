@@ -378,6 +378,13 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
                 app_state.max_video_mb as usize * 1024 * 1024,
             )),
         )
+        // `agent-portal show <file>.md`: display a Markdown document. The
+        // handler caps the text at `MAX_SHOW_DOCUMENT_BYTES`, well inside
+        // axum's default body limit.
+        .route(
+            "/api/agent/sessions/{id}/document",
+            post(handlers::agent_comms::show_document),
+        )
         // `agent-portal progress`: create/update/clear a live progress bar.
         .route(
             "/api/agent/sessions/{id}/progress",
