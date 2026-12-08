@@ -90,7 +90,17 @@ fn is_markdown(path: &Path) -> bool {
 /// the regular-file check keeps a FIFO or device from blocking the CLI.
 fn read_bounded(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
-    let file = std::fs::File::open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // Opening a FIFO for reading blocks until a writer appears, before the
+    // regular-file check below could refuse it. O_NONBLOCK makes the open
+    // return at once; it has no effect on reading a regular file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -397,14 +407,9 @@ mod tests {
                 .status()
                 .unwrap();
             assert!(status.success());
-            // Opening a FIFO for reading blocks until a writer appears, so
-            // open it from another thread with a writer ready.
-            let writer_path = fifo.clone();
-            let writer = std::thread::spawn(move || {
-                let _ = std::fs::OpenOptions::new().write(true).open(writer_path);
-            });
+            // No writer: a blocking open would hang here forever, so this
+            // returning at all is the test that the open does not block.
             assert!(read_bounded(&fifo, 10).is_err(), "a FIFO is not a document");
-            writer.join().unwrap();
         }
     }
 }
