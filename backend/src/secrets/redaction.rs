@@ -1715,6 +1715,41 @@ mod context_boundary_tests {
         assert_eq!(tool["name"], "Bash");
         assert!(!tool.to_string().contains("REGISTERED_SECRET"));
     }
+    /// A document shown with `agent-portal show <file>.md` is stored through
+    /// `insert_message`, which redacts the serialized portal message. A saved
+    /// value in the Markdown or title must be masked, and the stored row must
+    /// still decode as the typed document card.
+    #[test]
+    fn shown_document_is_redacted_and_still_decodes_as_a_document_card() {
+        let rules = rules("REGISTERED_SECRET");
+        let portal = shared::PortalMessage::with_content(vec![shared::PortalContent::Document {
+            markdown: "# Deploy\n\nToken: `REGISTERED_SECRET`\n".into(),
+            file_path: Some("deploy.md".into()),
+            file_size: 38,
+            title: Some("Uses REGISTERED_SECRET".into()),
+            collapsed: true,
+        }]);
+        let stored = rules.redact_agent_content(&portal.to_json().to_string());
+        assert!(!stored.contains("REGISTERED_SECRET"), "{stored}");
+        let decoded: shared::PortalMessage = serde_json::from_str(&stored).unwrap();
+        match decoded.content.as_slice() {
+            [shared::PortalContent::Document {
+                markdown,
+                file_path,
+                file_size,
+                title,
+                collapsed,
+            }] => {
+                assert!(markdown.starts_with("# Deploy"), "{markdown}");
+                assert!(markdown.contains(MASK), "{markdown}");
+                assert_eq!(file_path.as_deref(), Some("deploy.md"));
+                assert_eq!(*file_size, 38);
+                assert!(title.as_deref().is_some_and(|t| t.contains(MASK)));
+                assert!(*collapsed);
+            }
+            other => panic!("expected one document card, got {other:?}"),
+        }
+    }
     #[test]
     fn known_claude_tool_and_sdk_validated_muse_payload_preserve_short_value_ids() {
         let rules = rules("a");

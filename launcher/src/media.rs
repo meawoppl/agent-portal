@@ -85,13 +85,29 @@ fn is_markdown(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
 }
 
+/// Read at most `limit + 1` bytes of a regular file. The extra byte lets the
+/// caller tell "at the limit" from "over it" without loading a huge file, and
+/// the regular-file check keeps a FIFO or device from blocking the CLI.
+fn read_bounded(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// A document's text, checked before it is sent: not empty, within the size
 /// limit, and UTF-8. Pure, so it is unit-testable.
 fn document_text(filename: &str, bytes: Vec<u8>) -> Result<String> {
     if bytes.len() > MAX_SHOW_DOCUMENT_BYTES {
         bail!(
-            "{filename} is {} — exceeds the {} KB limit for documents",
-            human_size(bytes.len() as u64),
+            "{filename} is larger than the {} KB limit for documents",
             MAX_SHOW_DOCUMENT_BYTES / 1024
         );
     }
@@ -151,7 +167,8 @@ async fn show_document(
         .and_then(|n| n.to_str())
         .unwrap_or("document.md")
         .to_string();
-    let bytes = std::fs::read(path).with_context(|| format!("could not read file `{path_str}`"))?;
+    let bytes = read_bounded(path, MAX_SHOW_DOCUMENT_BYTES)
+        .with_context(|| format!("could not read file `{path_str}`"))?;
     let markdown = document_text(&filename, bytes)?;
     let size = markdown.len() as u64;
     let lines = markdown.lines().count();
@@ -359,5 +376,35 @@ mod tests {
         assert!(binary.to_string().contains("not UTF-8"), "{binary}");
         let big = document_text("a.md", vec![b'x'; MAX_SHOW_DOCUMENT_BYTES + 1]).unwrap_err();
         assert!(big.to_string().contains("limit"), "{big}");
+    }
+
+    #[test]
+    fn bounded_read_stops_past_the_limit_and_refuses_non_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("big.md");
+        std::fs::write(&file, vec![b'x'; 100]).unwrap();
+        assert_eq!(read_bounded(&file, 10).unwrap().len(), 11);
+        assert_eq!(read_bounded(&file, 1000).unwrap().len(), 100);
+        assert!(
+            read_bounded(dir.path(), 10).is_err(),
+            "a directory is not a document"
+        );
+        #[cfg(unix)]
+        {
+            let fifo = dir.path().join("pipe.md");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            // Opening a FIFO for reading blocks until a writer appears, so
+            // open it from another thread with a writer ready.
+            let writer_path = fifo.clone();
+            let writer = std::thread::spawn(move || {
+                let _ = std::fs::OpenOptions::new().write(true).open(writer_path);
+            });
+            assert!(read_bounded(&fifo, 10).is_err(), "a FIFO is not a document");
+            writer.join().unwrap();
+        }
     }
 }
