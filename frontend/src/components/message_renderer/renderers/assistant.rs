@@ -209,7 +209,7 @@ pub fn render_assistant_message(
 
 /// A Claude reply that is still streaming (see `ClaudeLiveTurn`): only the
 /// blocks no durable `assistant` frame has delivered yet. `masked` means
-/// secret redaction emptied the deltas, so text blocks show a placeholder.
+/// secret redaction withheld deltas, so empty text blocks show a placeholder.
 pub fn render_live_assistant(
     live: &claude_codes::io::LiveMessage,
     masked: bool,
@@ -219,8 +219,8 @@ pub fn render_live_assistant(
     let label = assistant_label(live.model.as_deref().unwrap_or_default());
     let blocks = live.live_blocks().map(|(_, block)| match &block.content {
         LiveContent::Text { text, .. } if text.is_empty() && masked => html! {
-            <div class="assistant-text muted" title="Live text is hidden while secret redaction rules apply; the full reply appears when it completes.">
-                { "Streaming… (live text hidden by secret rules)" }
+            <div class="assistant-text muted" title="Portal checks live text for secrets. Withheld text is resolved when the reply completes.">
+                { "Streaming…" }
             </div>
         },
         LiveContent::Text { text, .. } => html! {
