@@ -1075,6 +1075,12 @@ mod tests {
             },
         );
 
+        let run_id = scheduler.run_id(&session_id).unwrap();
+        assert!(scheduler.is_current_run(&session_id, run_id));
+        assert!(!scheduler.is_current_run(&session_id, Uuid::new_v4()));
+        scheduler.mark_timed_out(&session_id);
+        assert!(!scheduler.is_current_run(&session_id, run_id));
+
         let info = scheduler.on_session_exited(&session_id);
         assert!(info.is_some());
         assert_eq!(info.unwrap().task_id, task_id);

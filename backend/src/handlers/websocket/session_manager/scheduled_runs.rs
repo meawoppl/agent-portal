@@ -136,7 +136,7 @@ impl SessionManager {
             Ok(Some((run.launcher, run.id, run.last_error, run.turns)))
         });
         if let Ok(Some((launcher, run_id, is_error, turns))) = decision {
-            if !self.send_to_launcher(
+            self.send_to_launcher(
                 &launcher,
                 shared::ServerToLauncher::EndScheduledRun {
                     session_id,
@@ -144,12 +144,33 @@ impl SessionManager {
                     is_error,
                     turns,
                 },
-            ) {
-                if let Some(mut run) = self.scheduled_runs.get_mut(&session_id) {
-                    if run.id == run_id {
-                        run.closing = false;
-                    }
+            );
+        }
+    }
+
+    /// A queued websocket send is not a delivery acknowledgement. Repeat a
+    /// fenced stop on heartbeats until the process is no longer advertised.
+    pub(crate) fn retry_scheduled_stops(&self, launcher: Uuid, running: &[Uuid], pool: &DbPool) {
+        for &session_id in running {
+            let state = self
+                .scheduled_runs
+                .get(&session_id)
+                .filter(|run| run.launcher == launcher && run.turns > 0)
+                .map(|run| (run.closing, run.id, run.last_error, run.turns));
+            match state {
+                Some((true, run_id, is_error, turns)) => {
+                    self.send_to_launcher(
+                        &launcher,
+                        shared::ServerToLauncher::EndScheduledRun {
+                            session_id,
+                            run_id,
+                            is_error,
+                            turns,
+                        },
+                    );
                 }
+                Some((false, ..)) => self.try_end_scheduled_run(session_id, pool),
+                None => {}
             }
         }
     }

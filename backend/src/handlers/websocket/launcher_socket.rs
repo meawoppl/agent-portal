@@ -771,6 +771,11 @@ fn handle_launcher_message(
             system,
             ..
         } => {
+            app_state.session_manager.retry_scheduled_stops(
+                launcher_id,
+                &running_sessions,
+                &app_state.db_pool,
+            );
             app_state
                 .session_manager
                 .update_launcher_running_sessions(launcher_id, running_sessions);
