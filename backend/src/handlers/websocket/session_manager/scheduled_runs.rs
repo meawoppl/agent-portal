@@ -30,7 +30,7 @@ impl ActiveRun {
         if let Some(error) = terminal {
             if self
                 .started
-                .contains(&(self.first_input + i64::from(self.turns)))
+                .remove(&(self.first_input + i64::from(self.turns)))
             {
                 self.turns += 1;
                 self.last_error = error;
@@ -53,34 +53,32 @@ impl SessionManager {
         id: Uuid,
         seq: i64,
     ) {
-        let mut run = self
-            .scheduled_runs
-            .entry(session_id)
-            .or_insert_with(|| ActiveRun {
-                launcher,
-                id,
-                first_input: seq,
-                started: BTreeSet::new(),
-                turns: 0,
-                last_error: false,
-                closing: false,
-            });
-        if run.id != id {
-            *run = ActiveRun {
-                launcher,
-                id,
-                first_input: seq,
-                started: BTreeSet::new(),
-                turns: 0,
-                last_error: false,
-                closing: false,
-            };
+        let run = self.scheduled_runs.entry(session_id);
+        let new_run = || ActiveRun {
+            launcher,
+            id,
+            first_input: seq,
+            started: BTreeSet::new(),
+            turns: 0,
+            last_error: false,
+            closing: false,
+        };
+        let mut existing = run.or_insert_with(new_run);
+        if existing.id != id {
+            *existing = new_run();
         }
     }
 
-    pub(crate) fn remove_scheduled_run(&self, session_id: Uuid, launcher: Uuid) {
-        self.scheduled_runs
-            .remove_if(&session_id, |_, run| run.launcher == launcher);
+    pub(crate) fn remove_scheduled_run(&self, session_id: Uuid, launcher: Uuid, id: Option<Uuid>) {
+        if self
+            .scheduled_runs
+            .remove_if(&session_id, |_, run| {
+                run.launcher == launcher && id.is_none_or(|id| id == run.id)
+            })
+            .is_some()
+        {
+            self.mark_turn_finished(session_id);
+        }
     }
 
     pub(super) fn scheduled_run_is_closing(&self, session_id: Uuid) -> bool {
@@ -154,5 +152,30 @@ impl SessionManager {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unrelated_terminal_and_queued_follow_up_do_not_finish_the_run() {
+        let manager = SessionManager::new();
+        let session_id = Uuid::new_v4();
+        manager.track_scheduled_input(session_id, Uuid::new_v4(), Uuid::new_v4(), 8);
+        let mut run = manager.scheduled_runs.get_mut(&session_id).unwrap();
+
+        run.record(Some(7), Some(false));
+        assert!(!run.drained(8));
+        run.record(Some(8), None);
+        run.record(Some(9), None);
+        run.record(None, Some(false));
+        assert!(run.drained(8));
+        assert!(!run.drained(9));
+        run.record(None, Some(true));
+        assert!(run.drained(9));
+        assert_eq!(run.turns, 2);
+        assert!(run.last_error);
     }
 }

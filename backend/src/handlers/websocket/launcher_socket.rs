@@ -1066,6 +1066,7 @@ fn handle_launcher_message(
         LauncherToServer::ScheduledRunStarted {
             task_id,
             session_id,
+            ..
         } => {
             info!(
                 "Scheduled run started: task={}, session={}",
@@ -1091,11 +1092,13 @@ fn handle_launcher_message(
             session_id,
             exit_code,
             duration_secs,
+            run_id,
+            outcome,
             ..
         } => {
             info!(
-                "Scheduled run completed: task={}, session={}, exit={:?}, duration={}s",
-                task_id, session_id, exit_code, duration_secs
+                "Scheduled run completed: task={}, session={}, exit={:?}, duration={}s, outcome={:?}",
+                task_id, session_id, exit_code, duration_secs, outcome
             );
 
             // Auto-delete completed scheduled sessions to avoid cluttering the UI.
@@ -1125,7 +1128,7 @@ fn handle_launcher_message(
 
             app_state
                 .session_manager
-                .remove_scheduled_run(session_id, launcher_id);
+                .remove_scheduled_run(session_id, launcher_id, run_id);
 
             // Continue-mode tasks resume the same conversation on the next
             // firing, so the session (and, for claude, its on-disk transcript)

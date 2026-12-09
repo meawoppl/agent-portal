@@ -476,6 +476,7 @@ mod tests {
         let msg = LauncherToServer::ScheduledRunStarted {
             task_id: Uuid::nil(),
             session_id: Uuid::nil(),
+            run_id: Some(Uuid::new_v4()),
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"ScheduledRunStarted""#));
@@ -489,6 +490,7 @@ mod tests {
             session_id: Uuid::nil(),
             exit_code: Some(0),
             duration_secs: 120,
+            run_id: Some(Uuid::new_v4()),
             outcome: Some(crate::api::ScheduledRunOutcome::Finished),
             turns: Some(1),
             last_error: None,

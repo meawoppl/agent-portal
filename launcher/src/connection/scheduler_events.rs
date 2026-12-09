@@ -60,6 +60,7 @@ pub(super) fn due_prompts(scheduler: &mut Scheduler) -> Vec<Delivery> {
         let started = LauncherToServer::ScheduledRunStarted {
             task_id,
             session_id,
+            run_id: scheduler.run_id(&session_id),
         };
         frames.push(started);
 

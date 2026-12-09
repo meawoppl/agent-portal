@@ -282,10 +282,9 @@ pub(super) async fn handle_message(
             is_error,
             turns,
         } => {
-            if scheduler.is_current_run(&session_id, run_id)
-                && process_manager.stop(&session_id).await
-            {
+            if scheduler.is_current_run(&session_id, run_id) {
                 scheduler.mark_terminal(&session_id, is_error, turns);
+                process_manager.stop(&session_id).await;
             }
         }
         ServerToLauncher::StopSession { session_id, .. } => {

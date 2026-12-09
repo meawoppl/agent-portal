@@ -343,7 +343,7 @@ fn handle_agent_output_inner(
         image_store,
     } = ctx;
     let AgentOutputFrame {
-        mut content,
+        content,
         seq,
         agent_type,
     } = frame;
@@ -446,7 +446,7 @@ fn handle_agent_output_inner(
     // than silently drop ownership: the original base64 just stays inline
     // in the broadcast (slower but correct), and nothing un-owned ever
     // lands in the cache.
-    let content = match owner_id {
+    let mut content = match owner_id {
         Some(uid) => extract_portal_images(content, image_store, uid, db_session_id),
         None => content,
     };
@@ -634,9 +634,7 @@ fn scheduled_terminal(agent_type: AgentType, content: &serde_json::Value) -> Opt
             Some(result.is_error)
         }
         AgentType::Codex if matches!(kind, Some("turn.completed" | "turn.failed")) => {
-            let status = content
-                .pointer("/turn/status")
-                .and_then(serde_json::Value::as_str);
+            let status = content.get("status").and_then(serde_json::Value::as_str);
             Some(kind == Some("turn.failed") || status.is_some_and(|status| status != "completed"))
         }
         AgentType::Muse => match content.get("payload_type")?.as_str()? {

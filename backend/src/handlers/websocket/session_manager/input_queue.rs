@@ -106,6 +106,19 @@ impl SessionManager {
                 if self.scheduled_run_is_closing(session_id) {
                     return Err(crate::errors::AppError::Conflict(RUN_CLOSING));
                 }
+                let track_run = if let Some((launcher, run_id)) = scheduled_run {
+                    // A resumed process may already be handling a prompt
+                    // replayed from its previous lifetime. Its terminal must
+                    // never be used as evidence for the new scheduled prompt.
+                    let older_pending = diesel::select(diesel::dsl::exists(
+                        pending_inputs::table.filter(pending_inputs::session_id.eq(session_id)),
+                    ))
+                    .get_result::<bool>(conn)?;
+                    (!older_pending && !self.is_turn_active(session_id))
+                        .then_some((launcher, run_id))
+                } else {
+                    None
+                };
                 let row = NewPendingInput {
                     session_id,
                     seq_num: seq,
@@ -119,7 +132,7 @@ impl SessionManager {
                 diesel::insert_into(pending_inputs::table)
                     .values(row)
                     .execute(conn)?;
-                if let Some((launcher, run_id)) = scheduled_run {
+                if let Some((launcher, run_id)) = track_run {
                     self.track_scheduled_input(session_id, launcher, run_id, seq);
                 }
                 Ok((seq, content))
@@ -145,6 +158,7 @@ impl SessionManager {
             }
         };
 
+        self.mark_turn_input_delivered(session_id);
         let (content, automated) = shared::PortalMessage::input_wire_parts(content);
         let sent = if seq > 0 {
             self.send_or_queue(
@@ -170,7 +184,6 @@ impl SessionManager {
                 },
             )
         };
-        self.mark_turn_input_delivered(session_id);
 
         EnqueueOutcome {
             seq,

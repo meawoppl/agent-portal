@@ -43,7 +43,8 @@ pub(super) async fn handle_next_event<A: Agent>(
     // sequenced replay buffer inline. The Claude output worker is aborted on
     // Exited; queuing a notice there can erase it before it is even sequenced.
     let portal_notice = matches!(&event, Some(SessionEvent::RawOutput(value))
-        if serde_json::from_value::<shared::PortalMessage>(value.clone())
+        if value.get(shared::SCHEDULED_INPUT_SEQUENCE).is_none()
+            && serde_json::from_value::<shared::PortalMessage>(value.clone())
             .is_ok_and(|message| message.message_type == shared::PortalMessage::MESSAGE_TYPE));
     if state.agent_type != shared::AgentType::Claude || portal_notice {
         if let Some(SessionEvent::RawOutput(ref value)) = event {

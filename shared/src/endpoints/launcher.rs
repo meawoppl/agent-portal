@@ -244,7 +244,12 @@ pub enum LauncherToServer {
     },
 
     /// Report that a scheduled task run has started
-    ScheduledRunStarted { task_id: Uuid, session_id: Uuid },
+    ScheduledRunStarted {
+        task_id: Uuid,
+        session_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<Uuid>,
+    },
 
     /// Report that a scheduled task run has completed. `outcome`, `turns` and
     /// `last_error` are optional so older launchers still parse; without an
@@ -254,6 +259,8 @@ pub enum LauncherToServer {
         session_id: Uuid,
         exit_code: Option<i32>,
         duration_secs: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<Uuid>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<crate::api::ScheduledRunOutcome>,
         /// Agent turns the run completed.
