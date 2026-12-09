@@ -788,10 +788,7 @@ mod tests {
         let cookies = tower_cookies::Cookies::default();
         cookies
             .signed(&state.cookie_key)
-            .add(tower_cookies::Cookie::new(
-                shared::protocol::SESSION_COOKIE_NAME,
-                owner.to_string(),
-            ));
+            .add(crate::auth::web_session::cookie(owner, true));
         let browser_request = |cookies: &tower_cookies::Cookies| {
             let cookie = cookies
                 .list()

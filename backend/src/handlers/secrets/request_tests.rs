@@ -35,10 +35,7 @@ async fn browser(
     let cookies = tower_cookies::Cookies::default();
     cookies
         .signed(&state.cookie_key)
-        .add(tower_cookies::Cookie::new(
-            shared::protocol::SESSION_COOKIE_NAME,
-            user.to_string(),
-        ));
+        .add(crate::auth::web_session::cookie(user, true));
     if recent {
         auth::record_verification(&cookies, state, user);
     }
