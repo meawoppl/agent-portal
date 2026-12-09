@@ -641,6 +641,16 @@ diesel::table! {
 }
 
 diesel::table! {
+    session_retention_queue (session_id) {
+        session_id -> Uuid,
+        generation -> Int8,
+        inserts -> Int8,
+        dirty_since -> Timestamptz,
+        last_attempted_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
     session_spawn_policies (session_id) {
         session_id -> Uuid,
         approval_mode -> Text,
@@ -896,6 +906,7 @@ diesel::joinable!(session_follow_messages -> sessions (session_id));
 diesel::joinable!(session_forwards -> sessions (session_id));
 diesel::joinable!(session_members -> sessions (session_id));
 diesel::joinable!(session_members -> users (user_id));
+diesel::joinable!(session_retention_queue -> sessions (session_id));
 diesel::joinable!(session_spawn_policies -> sessions (session_id));
 diesel::joinable!(sessions -> users (user_id));
 diesel::joinable!(turn_metrics -> messages (user_message_id));
@@ -953,6 +964,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     session_follow_messages,
     session_forwards,
     session_members,
+    session_retention_queue,
     session_spawn_policies,
     session_spawn_requests,
     sessions,
