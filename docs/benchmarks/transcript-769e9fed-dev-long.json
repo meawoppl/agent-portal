@@ -1,0 +1,73 @@
+{
+  "label": "769e9fed dev long text",
+  "width": 1440,
+  "height": 1000,
+  "browser_version": "159.0.8154.6",
+  "fixture_version": 4,
+  "text_repeat": 512,
+  "environment": {
+    "system": "Linux",
+    "machine": "x86_64",
+    "logical_cpus": 64,
+    "host_isolation": "not enforced"
+  },
+  "cache_policy": "fresh browser context per sample; replay reuses hydrated page",
+  "build_profile": "dev",
+  "dist": "/tmp/ap-r5-main-dist",
+  "samples": [
+    {
+      "markers": 0,
+      "iteration": 0,
+      "hydration_wall_ms": 1416.1,
+      "replay_wall_ms": 1531.5,
+      "dom_nodes": 968
+    },
+    {
+      "markers": 0,
+      "iteration": 1,
+      "hydration_wall_ms": 1285.1,
+      "replay_wall_ms": 1811.6,
+      "dom_nodes": 968
+    },
+    {
+      "markers": 0,
+      "iteration": 2,
+      "hydration_wall_ms": 1341.4,
+      "replay_wall_ms": 1643.9,
+      "dom_nodes": 968
+    },
+    {
+      "markers": 5000,
+      "iteration": 0,
+      "hydration_wall_ms": 2400.6,
+      "replay_wall_ms": 1943.2,
+      "dom_nodes": 972
+    },
+    {
+      "markers": 5000,
+      "iteration": 1,
+      "hydration_wall_ms": 2027,
+      "replay_wall_ms": 2000.3,
+      "dom_nodes": 972
+    },
+    {
+      "markers": 5000,
+      "iteration": 2,
+      "hydration_wall_ms": 1777.2,
+      "replay_wall_ms": 1839.1,
+      "dom_nodes": 972
+    }
+  ],
+  "medians": [
+    {
+      "markers": 0,
+      "hydration_wall_ms": 1341.4,
+      "replay_wall_ms": 1643.9
+    },
+    {
+      "markers": 5000,
+      "hydration_wall_ms": 2027,
+      "replay_wall_ms": 1943.2
+    }
+  ]
+}
