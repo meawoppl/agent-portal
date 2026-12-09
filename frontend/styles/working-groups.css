@@ -1,0 +1,222 @@
+/* ==========================================================================
+   Working groups (opt-in, desktop) — the group strip and lane columns.
+   Lanes are the ordinary `.session-view-wrapper`s of the group's sessions,
+   laid out as grid columns while `.group-mode` is on.
+   ========================================================================== */
+
+.group-strip {
+    order: -1;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.35rem 0.75rem;
+    background: var(--bg-darker);
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    flex: 0 0 auto;
+}
+
+.group-strip-label {
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-right: 0.25rem;
+}
+
+.group-chip,
+.group-strip-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.2rem 0.65rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.group-chip:hover,
+.group-strip-action:hover {
+    color: var(--text-primary);
+    border-color: var(--accent);
+}
+
+.group-chip.active {
+    color: var(--bg-dark);
+    background: var(--accent);
+    border-color: var(--accent);
+}
+
+.group-chip-count {
+    font-size: 0.7rem;
+    opacity: 0.75;
+}
+
+.group-strip-action {
+    border-style: dashed;
+}
+
+/* Group mode: strip across the top, one column per lane below. */
+.session-views-container.group-mode {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-auto-flow: column;
+    overflow-x: auto;
+}
+
+.session-views-container.group-mode > .group-strip {
+    grid-row: 1;
+    grid-column: 1 / -1;
+}
+
+.session-view-wrapper.lane {
+    grid-row: 2;
+    min-height: 0;
+    border-right: 1px solid var(--border);
+}
+
+.session-view-wrapper.lane-focused {
+    box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.lane-header-slot {
+    flex: 0 0 auto;
+    cursor: pointer;
+}
+
+.lane-header {
+    padding: 0.4rem 0.75rem;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-darker);
+    min-width: 0;
+}
+
+.lane-title {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+.lane-role {
+    font-size: 0.65rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 0 0.3rem;
+}
+
+.lane-header.lead .lane-role {
+    color: var(--warning);
+    border-color: var(--warning);
+}
+
+.lane-name {
+    color: var(--text-primary);
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Status is one line by contract (80 chars server-side); clip anyway. */
+.lane-status {
+    margin-top: 0.15rem;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.lane-status.fallback {
+    color: var(--text-muted);
+    font-style: italic;
+}
+
+/* Editor dialog */
+.group-editor textarea {
+    resize: vertical;
+}
+
+.group-editor-label {
+    display: block;
+    margin-bottom: 0.4rem;
+}
+
+.group-editor-sessions {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 40vh;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+
+.group-editor-session {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0.6rem;
+    border-bottom: 1px solid var(--border);
+}
+
+.group-editor-session:last-child {
+    border-bottom: none;
+}
+
+/* Override `.launch-field`'s full-width inputs and block labels. */
+.group-editor-session input[type="checkbox"] {
+    width: auto;
+    flex: 0 0 auto;
+    margin: 0;
+}
+
+.group-editor-session label {
+    flex: 1;
+    margin: 0;
+    display: flex;
+    gap: 0.5rem;
+    align-items: baseline;
+    min-width: 0;
+    cursor: pointer;
+}
+
+.group-editor-session-name {
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.group-editor-session-host {
+    color: var(--text-muted);
+    font-size: 0.75rem;
+}
+
+.group-editor-lead {
+    padding: 0.1rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.group-editor-lead.active {
+    color: var(--warning);
+    border-color: var(--warning);
+}
+
+.group-editor-delete {
+    margin-right: auto;
+    color: var(--error);
+}

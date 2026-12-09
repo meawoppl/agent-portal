@@ -282,6 +282,7 @@ pub async fn handle_web_client_socket(
     let mut dashboard_ids = std::collections::HashSet::new();
     let mut compatibility_checked = false;
     let mut session_list_updates = false;
+    let mut working_group_updates = false;
     let mut pending_replay: Option<tokio::sync::mpsc::Receiver<std::io::Result<String>>> = None;
     let mut session_key: Option<SessionId> = None;
     let mut verified_session_id: Option<Uuid> = None;
@@ -353,6 +354,9 @@ pub async fn handle_web_client_socket(
                 if matches!(frame, ServerToClient::SessionListChanged) && !session_list_updates {
                     continue;
                 }
+                if matches!(frame, ServerToClient::WorkingGroupsChanged) && !working_group_updates {
+                    continue;
+                }
                 if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), false, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { lifetime.reason = "auth"; break; }
                 let Some(msg) = with_socket_redaction(&app_state, frame_session(verified_session_id, frame), |checked| {
                     let binding = verified_session_id.map(|id| (id, checked.owner, checked.catalog.generation));
@@ -384,6 +388,7 @@ pub async fn handle_web_client_socket(
                             if let ClientToServer::Hello { capabilities, .. } = &client_msg {
                                 let rejected = error.is_some();
                                 session_list_updates = capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_SESSION_LIST);
+                                working_group_updates = capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_WORKING_GROUPS);
                                 if ws_sender.send(ServerToClient::HelloAck {
                                     protocol_version: shared::protocol::PROTOCOL_VERSION,
                                     success: !rejected,

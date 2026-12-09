@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="52" font-size="24" fill="#565f89">PR #2638 · Add experimental working groups with side-by-side lanes</text>
+<text x="55" y="100" font-size="34" fill="#e6e9f5">Related sessions could only be watched one at a time; a working group now</text>
+<text x="55" y="140" font-size="34" fill="#e6e9f5">lays them out as lanes, each headed by a short status line its agent sets.</text>
+<path d="M55 165h1890" stroke="#3d4666"/><path d="M1000 190v945" stroke="#3d4666" stroke-dasharray="2 6"/>
+<text x="55" y="215" font-size="22" fill="#f7768e" font-weight="bold" letter-spacing="4">BEFORE</text>
+<rect x="55" y="285" width="900" height="150" rx="12" fill="#1e202e" stroke="#3d4666"/>
+<text x="89" y="339" font-size="29" fill="#7aa2f7">SessionRail lists every session</text>
+<text x="89" y="385" font-size="23" fill="#a9b1d6">No record of which sessions work on the same goal.</text>
+<path d="M505 435v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="55" y="529" width="900" height="150" rx="12" fill="#1e202e" stroke="#f7768e"/>
+<text x="89" y="583" font-size="29" fill="#f7768e">One focused session-view-wrapper</text>
+<text x="89" y="629" font-size="23" fill="#a9b1d6">Every other mounted SessionView stays hidden.</text>
+<path d="M505 679v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="55" y="773" width="900" height="150" rx="12" fill="#1e202e" stroke="#f7768e"/>
+<text x="89" y="827" font-size="29" fill="#f7768e">Progress means switching and scrolling</text>
+<text x="89" y="873" font-size="23" fill="#a9b1d6">No one-line summary of what each agent is doing.</text>
+<text x="1040" y="215" font-size="22" fill="#9ece6a" font-weight="bold" letter-spacing="4">AFTER</text>
+<rect x="1040" y="285" width="900" height="150" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1074" y="339" font-size="29" fill="#9ece6a">working_groups + working_group_lanes</text>
+<text x="1074" y="385" font-size="23" fill="#a9b1d6">/api/groups CRUD; WorkingGroupsChanged refetches.</text>
+<path d="M1490 435v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="1040" y="529" width="900" height="150" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1074" y="583" font-size="29" fill="#9ece6a">GroupStrip opens group-mode lanes</text>
+<text x="1074" y="629" font-size="23" fill="#a9b1d6">Members' mounted views become grid columns, lead first.</text>
+<path d="M1490 679v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="1040" y="773" width="900" height="150" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1074" y="827" font-size="29" fill="#9ece6a">LaneHeader shows the agent's status_line</text>
+<text x="1074" y="873" font-size="23" fill="#a9b1d6">agent-portal group status: 80 chars, redacted on write.</text>
+<text x="55" y="1172" font-size="22" fill="#565f89">Off by default (Appearance toggle), desktop only. No lead synthesis or handoff yet; a session sits in one group.</text>
+</svg>

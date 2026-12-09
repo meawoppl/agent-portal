@@ -7,6 +7,7 @@ pub(crate) const BUILD_INFO: shared::build_info::BuildInfo = shared::build_info!
 mod config;
 mod connection;
 mod forward;
+mod group;
 mod history_restore;
 mod imports;
 mod login_registry;
@@ -171,6 +172,11 @@ enum Command {
     Schedule {
         #[command(subcommand)]
         action: scheduled_report::ScheduleCommand,
+    },
+    /// Work with the working group this session's lane belongs to.
+    Group {
+        #[command(subcommand)]
+        action: group::GroupCommand,
     },
     /// Show or update a live progress bar in this session's web view.
     ///
@@ -745,6 +751,7 @@ async fn main() -> anyhow::Result<()> {
             return media::show(&file, title, collapsed).await;
         }
         Some(Command::Schedule { action }) => return scheduled_report::run(action).await,
+        Some(Command::Group { action }) => return group::run(action).await,
         Some(Command::Progress {
             value,
             label,

@@ -394,6 +394,11 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             "/api/agent/sessions/{id}/progress",
             post(handlers::agent_comms::post_agent_progress),
         )
+        // `agent-portal group status`: the lane's one-line status.
+        .route(
+            "/api/agent/sessions/{id}/group-status",
+            post(handlers::agent_comms::post_group_status),
+        )
         // Serve videos shown via `agent-portal show`, with HTTP Range support.
         .route("/api/media/{id}", get(handlers::media_store::serve_media))
         // Voice recordings post the whole utterance as the body; the handler
@@ -479,6 +484,16 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         .route(
             "/api/sessions/{id}/files/pull",
             get(handlers::files::pull_session_file),
+        )
+        // Working groups (sessions arranged side by side as lanes)
+        .route(
+            "/api/groups",
+            get(handlers::working_groups::list_groups).post(handlers::working_groups::create_group),
+        )
+        .route(
+            "/api/groups/{id}",
+            axum::routing::patch(handlers::working_groups::update_group)
+                .delete(handlers::working_groups::delete_group),
         )
         // Scheduled task management endpoints
         .route(
