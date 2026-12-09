@@ -1,27 +1,27 @@
-//! Working groups (opt-in, desktop): the group strip above the session views
-//! and the dialog that creates and edits a group.
+//! Working groups (opt-in, desktop): the group strip, the worker cards, and
+//! the dialog that creates and edits a group.
 //!
-//! Group mode itself adds no views. The dashboard already keeps one
-//! `SessionView` mounted per activated session; opening a group shows its
-//! members' wrappers side by side as lanes (see `page.rs`), so a lane is the
-//! full session view with its live transcript and input bar, and leaving the
-//! group never remounts anything.
+//! An open group shows its lead's conversation (the lead's ordinary, already
+//! mounted `SessionView`) beside a stationary card per worker; see `page.rs`.
+//! Cards read only the group record and the attention feed, so a worker's
+//! session view is never mounted just to draw its card.
 
 use super::types::PortalSession;
-use crate::components::FloatingPane;
+use crate::components::{FloatingPane, LaunchDialog};
 use crate::hooks::use_client_websocket;
-use crate::portal_client::use_portal;
+use crate::portal_client::{use_portal, ConnId};
 use crate::utils::{self, On401};
 use shared::api::{
-    CreateWorkingGroupRequest, GroupLane, LaneAssignment, LaneRole, UpdateWorkingGroupRequest,
-    WorkingGroupInfo, WorkingGroupListResponse, MAX_GROUP_LANES,
+    CreateWorkingGroupRequest, GroupLane, LaneAssignment, LaneRole, SessionAttention,
+    UpdateWorkingGroupRequest, WorkingGroupInfo, WorkingGroupListResponse,
+    DEFAULT_SUMMARIZER_MODEL, MAX_GROUP_LANES,
 };
 use shared::SessionRole;
 use std::cell::Cell;
 use std::rc::Rc;
 use uuid::Uuid;
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{HtmlInputElement, HtmlTextAreaElement};
+use web_sys::{HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement};
 use yew::prelude::*;
 
 pub(super) struct UseWorkingGroups {
@@ -83,7 +83,8 @@ pub(super) fn use_working_groups(enabled: bool) -> UseWorkingGroups {
 #[derive(Properties, PartialEq)]
 pub(super) struct GroupStripProps {
     pub groups: Rc<Vec<WorkingGroupInfo>>,
-    pub open: Option<Uuid>,
+    /// The group whose view is on screen.
+    pub showing: Option<Uuid>,
     /// `None` returns to the normal single-session view.
     pub on_open: Callback<Option<Uuid>>,
     pub on_new: Callback<()>,
@@ -96,7 +97,7 @@ pub(super) fn group_strip(props: &GroupStripProps) -> Html {
         <nav class="group-strip" aria-label="Working groups">
             <span class="group-strip-label">{ "Groups" }</span>
             { for props.groups.iter().map(|group| {
-                let active = props.open == Some(group.id);
+                let active = props.showing == Some(group.id);
                 let id = group.id;
                 let on_open = props.on_open.clone();
                 let onclick = Callback::from(move |_: MouseEvent| {
@@ -116,7 +117,7 @@ pub(super) fn group_strip(props: &GroupStripProps) -> Html {
                     </button>
                 }
             }) }
-            if let Some(id) = props.open {
+            if let Some(id) = props.showing {
                 <button
                     type="button"
                     class="group-strip-action"
@@ -144,47 +145,134 @@ pub(super) fn group_strip(props: &GroupStripProps) -> Html {
 }
 
 #[derive(Properties, PartialEq)]
-pub(super) struct LaneHeaderProps {
-    pub name: AttrValue,
-    pub lane: GroupLane,
-    /// The session's latest reply preview, shown while the agent has not set
-    /// a status line of its own.
-    pub fallback: Option<AttrValue>,
+pub(super) struct WorkerCardsProps {
+    pub group: WorkingGroupInfo,
+    pub sessions: Vec<PortalSession>,
+    pub attention: std::collections::HashMap<crate::portal_client::SessionKey, SessionAttention>,
+    /// Opens a worker's full session view.
+    pub on_open: Callback<crate::portal_client::SessionKey>,
 }
 
-#[function_component(LaneHeader)]
-pub(super) fn lane_header(props: &LaneHeaderProps) -> Html {
-    let (status, from_agent) = match &props.lane.status_line {
-        Some(line) => (Some(AttrValue::from(line.clone())), true),
-        None => (
-            props
-                .fallback
-                .clone()
-                .map(first_line)
-                .filter(|line| !line.is_empty()),
-            false,
-        ),
-    };
+/// One stationary card per worker, in lane order.
+#[function_component(WorkerCards)]
+pub(super) fn worker_cards(props: &WorkerCardsProps) -> Html {
+    let workers: Vec<&GroupLane> = props
+        .group
+        .lanes
+        .iter()
+        .filter(|lane| lane.role == LaneRole::Worker)
+        .collect();
     html! {
-        <div class={classes!("lane-header", (props.lane.role == LaneRole::Lead).then_some("lead"))}>
-            <div class="lane-title">
-                <span class="lane-role">
-                    { if props.lane.role == LaneRole::Lead { "Lead" } else { "Worker" } }
-                </span>
-                <span class="lane-name">{ &props.name }</span>
-            </div>
-            <div
-                class={classes!("lane-status", (!from_agent).then_some("fallback"))}
-                title={status.clone().unwrap_or_default()}
-            >
-                { status.unwrap_or(AttrValue::Static("No status yet")) }
-            </div>
-        </div>
+        <aside class={classes!("group-cards", props.group.lead().is_none().then_some("leadless"))} aria-label="Workers">
+            if let Some(goal) = &props.group.goal {
+                <p class="group-goal" title={goal.clone()}>{ goal }</p>
+            }
+            if workers.is_empty() {
+                <p class="group-cards-empty">{ "No workers yet. Add sessions with Edit." }</p>
+            }
+            { for workers.into_iter().map(|lane| {
+                let key = crate::portal_client::SessionKey::home(lane.session_id);
+                let session = props.sessions.iter().find(|s| s.key == key);
+                html! {
+                    <WorkerCard
+                        key={lane.session_id.to_string()}
+                        lane={lane.clone()}
+                        session={session.cloned()}
+                        attention={props.attention.get(&key).cloned()}
+                        on_open={{ let on_open = props.on_open.clone(); Callback::from(move |()| on_open.emit(key)) }}
+                    />
+                }
+            }) }
+        </aside>
     }
 }
 
-fn first_line(text: AttrValue) -> AttrValue {
-    AttrValue::from(text.lines().next().unwrap_or("").trim().to_string())
+#[derive(Properties, PartialEq)]
+struct WorkerCardProps {
+    lane: GroupLane,
+    session: Option<PortalSession>,
+    attention: Option<SessionAttention>,
+    on_open: Callback<()>,
+}
+
+#[function_component(WorkerCard)]
+fn worker_card(props: &WorkerCardProps) -> Html {
+    let Some(session) = &props.session else {
+        return html! {
+            <div class="worker-card unavailable">
+                <div class="worker-card-summary">{ "This session is no longer available." }</div>
+            </div>
+        };
+    };
+    let info = &session.info;
+    let (state, state_class) = match &props.attention {
+        Some(row) if row.needs_approval => ("Needs approval", "needs-approval"),
+        Some(row) if row.working => ("Working", "working"),
+        Some(row) if !row.connected => ("Offline", "offline"),
+        Some(_) => ("Idle", "idle"),
+        None => ("Unknown", "offline"),
+    };
+    // The agent's own status line wins; otherwise the start of its latest
+    // reply stands in until the summarizer has written one.
+    let (summary, updated_at, from_status) = match &props.lane.status_line {
+        Some(line) => (
+            Some(line.clone()),
+            props.lane.status_updated_at.clone(),
+            true,
+        ),
+        None => (
+            props
+                .attention
+                .as_ref()
+                .map(|row| row.preview.trim().to_string())
+                .filter(|preview| !preview.is_empty()),
+            props
+                .attention
+                .as_ref()
+                .and_then(|row| row.reply_at.clone()),
+            false,
+        ),
+    };
+    let model = info.last_model.clone().unwrap_or_default();
+    let onclick = {
+        let on_open = props.on_open.clone();
+        Callback::from(move |_: MouseEvent| on_open.emit(()))
+    };
+    html! {
+        <button type="button" class="worker-card" {onclick} title="Open this session">
+            <div class="worker-card-top">
+                <span class="worker-card-name">{ &info.session_name }</span>
+                <span class={classes!("worker-card-state", state_class)}>{ state }</span>
+            </div>
+            <div class="worker-card-meta">
+                { info.agent_type.display_name() }
+                if !model.is_empty() { { " · " }{ model } }
+                { " · " }{ &info.hostname }
+            </div>
+            <div class={classes!("worker-card-summary", (!from_status).then_some("fallback"))}>
+                { summary.unwrap_or_else(|| "No summary yet".to_string()) }
+            </div>
+            if let Some(at) = updated_at.as_deref().map(relative_time).filter(|t| !t.is_empty()) {
+                <div class="worker-card-updated">{ format!("Updated {at}") }</div>
+            }
+        </button>
+    }
+}
+
+fn relative_time(at: &str) -> String {
+    let Ok(time) = chrono::DateTime::parse_from_rfc3339(at) else {
+        return String::new();
+    };
+    let seconds = ((js_sys::Date::now() / 1000.0) as i64 - time.timestamp()).max(0);
+    if seconds < 60 {
+        "just now".into()
+    } else if seconds < 3600 {
+        format!("{}m ago", seconds / 60)
+    } else if seconds < 86400 {
+        format!("{}h ago", seconds / 3600)
+    } else {
+        format!("{}d ago", seconds / 86400)
+    }
 }
 
 #[derive(Properties, PartialEq)]
@@ -192,64 +280,89 @@ pub(super) struct GroupEditorProps {
     /// The group being edited; `None` creates one.
     pub group: Option<WorkingGroupInfo>,
     pub sessions: Vec<PortalSession>,
+    pub launcher_refresh: u32,
     pub on_close: Callback<()>,
     /// The saved group's id, or `None` once it is deleted.
     pub on_saved: Callback<Option<Uuid>>,
 }
 
-/// Lanes as the editor holds them: display order, one optional lead.
-fn initial_lanes(group: Option<&WorkingGroupInfo>) -> Vec<LaneAssignment> {
-    group
-        .map(|group| {
-            group
-                .lanes
-                .iter()
-                .map(|lane| LaneAssignment {
-                    session_id: lane.session_id,
-                    role: lane.role,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 #[function_component(GroupEditor)]
 pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
     let portal = use_portal();
-    let name = use_state(|| {
-        props
-            .group
-            .as_ref()
-            .map(|g| g.name.clone())
+    let group = props.group.as_ref();
+    let group_id = group.map(|g| g.id);
+    let name = use_state(|| group.map(|g| g.name.clone()).unwrap_or_default());
+    let goal = use_state(|| group.and_then(|g| g.goal.clone()).unwrap_or_default());
+    let lead = use_state(|| group.and_then(|g| g.lead()).map(|l| l.session_id));
+    let workers = use_state(|| {
+        group
+            .map(|g| {
+                g.lanes
+                    .iter()
+                    .filter(|l| l.role == LaneRole::Worker)
+                    .map(|l| l.session_id)
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default()
     });
-    let goal = use_state(|| {
-        props
-            .group
-            .as_ref()
-            .and_then(|g| g.goal.clone())
-            .unwrap_or_default()
+    let summarize = use_state(|| group.is_none_or(|g| g.summarizer_model.is_some()));
+    let summarizer_model = use_state(|| {
+        group
+            .and_then(|g| g.summarizer_model.clone())
+            .unwrap_or_else(|| DEFAULT_SUMMARIZER_MODEL.to_string())
     });
-    let lanes = use_state(|| initial_lanes(props.group.as_ref()));
+    let brief_lead = use_state(|| true);
+    let launching_lead = use_state(|| false);
     let busy = use_state(|| false);
     let error = use_state(|| None::<String>);
-    let group_id = props.group.as_ref().map(|g| g.id);
 
     // Only sessions the user owns can join a group (the server refuses the
     // rest), and only home sessions: groups live on the home portal.
     let candidates: Vec<&PortalSession> = props
         .sessions
         .iter()
-        .filter(|s| s.key.conn == crate::portal_client::ConnId::HOME)
-        .filter(|s| s.info.my_role == SessionRole::Owner)
+        .filter(|s| s.key.conn == ConnId::HOME && s.info.my_role == SessionRole::Owner)
         .collect();
+    let session_name = |id: Uuid| -> String {
+        props
+            .sessions
+            .iter()
+            .find(|s| s.key.conn == ConnId::HOME && s.info.id == id)
+            .map_or_else(
+                || "New session (starting)".to_string(),
+                |s| s.info.session_name.clone(),
+            )
+    };
+
+    if *launching_lead {
+        let on_launched = {
+            let (lead, workers, launching_lead) =
+                (lead.clone(), workers.clone(), launching_lead.clone());
+            Callback::from(move |id: Uuid| {
+                workers.set(workers.iter().copied().filter(|w| *w != id).collect());
+                lead.set(Some(id));
+                launching_lead.set(false);
+            })
+        };
+        let on_close = {
+            let launching_lead = launching_lead.clone();
+            Callback::from(move |()| launching_lead.set(false))
+        };
+        return html! {
+            <LaunchDialog {on_close} {on_launched} launcher_refresh={props.launcher_refresh} />
+        };
+    }
 
     let close = props.on_close.clone();
     let submit = {
-        let (name, goal, lanes, busy, error) = (
+        let (name, goal, lead, workers, summarize, summarizer_model, brief_lead, busy, error) = (
             name.clone(),
             goal.clone(),
-            lanes.clone(),
+            lead.clone(),
+            workers.clone(),
+            summarize.clone(),
+            summarizer_model.clone(),
+            brief_lead.clone(),
             busy.clone(),
             error.clone(),
         );
@@ -268,11 +381,27 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
             busy.set(true);
             error.set(None);
             let goal_text = goal.trim().to_string();
-            let lanes_value = (*lanes).clone();
+            let lanes: Vec<LaneAssignment> = lead
+                .iter()
+                .map(|id| LaneAssignment {
+                    session_id: *id,
+                    role: LaneRole::Lead,
+                })
+                .chain(workers.iter().map(|id| LaneAssignment {
+                    session_id: *id,
+                    role: LaneRole::Worker,
+                }))
+                .collect();
+            let model = if *summarize {
+                summarizer_model.trim().to_string()
+            } else {
+                String::new()
+            };
             let request = match group_id {
                 Some(id) => portal.patch(&format!("/api/groups/{id}")),
                 None => portal.post("/api/groups"),
             };
+            let brief = *brief_lead && lead.is_some();
             let (busy, error, on_saved) = (busy.clone(), error.clone(), on_saved.clone());
             spawn_local(async move {
                 let sent = match group_id {
@@ -280,7 +409,8 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
                         let body = UpdateWorkingGroupRequest {
                             name: Some(trimmed),
                             goal: Some(goal_text),
-                            lanes: Some(lanes_value),
+                            lanes: Some(lanes),
+                            summarizer_model: Some(model),
                         };
                         utils::send_json(request, &body).await
                     }
@@ -288,7 +418,9 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
                         let body = CreateWorkingGroupRequest {
                             name: trimmed,
                             goal: (!goal_text.is_empty()).then_some(goal_text),
-                            lanes: lanes_value,
+                            lanes,
+                            summarizer_model: (!model.is_empty()).then_some(model),
+                            brief_lead: brief,
                         };
                         utils::send_json(request, &body).await
                     }
@@ -339,14 +471,28 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
         })
     });
 
-    let full = lanes.len() >= MAX_GROUP_LANES;
+    let on_lead_select = {
+        let (lead, workers) = (lead.clone(), workers.clone());
+        Callback::from(move |e: Event| {
+            let value = e.target_unchecked_into::<HtmlSelectElement>().value();
+            let id = Uuid::parse_str(&value).ok();
+            if let Some(id) = id {
+                workers.set(workers.iter().copied().filter(|w| *w != id).collect());
+            }
+            lead.set(id);
+        })
+    };
+    let lane_count = workers.len() + usize::from(lead.is_some());
+    let full = lane_count >= MAX_GROUP_LANES;
+    // A freshly launched lead is not in the session list until its next poll.
+    let lead_listed = lead.is_none_or(|id| candidates.iter().any(|s| s.info.id == id));
 
     html! {
         <FloatingPane overlay_class="launch-dialog-backdrop" pane_class="launch-dialog group-editor" on_close={props.on_close.clone()}>
             <form onsubmit={submit} aria-label={if group_id.is_some() { "Edit working group" } else { "New working group" }}>
                 <h3>{ if group_id.is_some() { "Edit working group" } else { "New working group" } }</h3>
                 <p class="launch-info">
-                    { "Sessions in a group show side by side. A session belongs to one group at a time; adding it here moves it." }
+                    { "The lead is your conversation; it tasks the workers, which show as cards. A session belongs to one group at a time." }
                 </p>
                 <div class="launch-field">
                     <label for="group-name">{ "Name" }</label>
@@ -354,65 +500,83 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
                         oninput={{ let name = name.clone(); Callback::from(move |e: InputEvent| name.set(e.target_unchecked_into::<HtmlInputElement>().value())) }} />
                 </div>
                 <div class="launch-field">
-                    <label for="group-goal">{ "Goal (optional)" }</label>
-                    <textarea id="group-goal" rows="2" value={(*goal).clone()} disabled={*busy}
+                    <label for="group-goal">{ "Goal" }</label>
+                    <textarea id="group-goal" rows="3" value={(*goal).clone()} disabled={*busy}
+                        placeholder="What should this group get done?"
                         oninput={{ let goal = goal.clone(); Callback::from(move |e: InputEvent| goal.set(e.target_unchecked_into::<HtmlTextAreaElement>().value())) }} />
                 </div>
                 <div class="launch-field">
-                    <span class="group-editor-label">{ format!("Sessions ({}/{MAX_GROUP_LANES})", lanes.len()) }</span>
+                    <label for="group-lead">{ "Lead" }</label>
+                    <div class="group-editor-lead-row">
+                        <select id="group-lead" disabled={*busy} onchange={on_lead_select}>
+                            <option value="" selected={lead.is_none()}>{ "No lead" }</option>
+                            if !lead_listed {
+                                if let Some(id) = *lead {
+                                    <option value={id.to_string()} selected=true>{ session_name(id) }</option>
+                                }
+                            }
+                            { for candidates.iter().map(|s| html! {
+                                <option value={s.info.id.to_string()} selected={*lead == Some(s.info.id)}>
+                                    { format!("{} ({})", s.info.session_name, s.info.hostname) }
+                                </option>
+                            }) }
+                        </select>
+                        <button type="button" class="launch-button-cancel" disabled={*busy}
+                            onclick={{ let launching_lead = launching_lead.clone(); Callback::from(move |_| launching_lead.set(true)) }}>
+                            { "Launch new lead…" }
+                        </button>
+                    </div>
+                    if group_id.is_none() && lead.is_some() {
+                        <label class="group-editor-check">
+                            <input type="checkbox" checked={*brief_lead} disabled={*busy}
+                                onchange={{ let brief_lead = brief_lead.clone(); Callback::from(move |e: Event| brief_lead.set(e.target_unchecked_into::<HtmlInputElement>().checked())) }} />
+                            { "Send the lead the goal and its workers as a first message" }
+                        </label>
+                    }
+                </div>
+                <div class="launch-field">
+                    <span class="group-editor-label">{ format!("Workers ({} of {})", workers.len(), MAX_GROUP_LANES - usize::from(lead.is_some())) }</span>
                     <ul class="group-editor-sessions">
-                        { for candidates.iter().map(|session| {
+                        { for candidates.iter().filter(|s| *lead != Some(s.info.id)).map(|session| {
                             let id = session.info.id;
-                            let lane = lanes.iter().find(|l| l.session_id == id).map(|l| l.role);
+                            let checked = workers.contains(&id);
                             let on_toggle = {
-                                let lanes = lanes.clone();
+                                let workers = workers.clone();
                                 Callback::from(move |_: Event| {
-                                    let mut next = (*lanes).clone();
-                                    if let Some(at) = next.iter().position(|l| l.session_id == id) {
+                                    let mut next = (*workers).clone();
+                                    if let Some(at) = next.iter().position(|w| *w == id) {
                                         next.remove(at);
-                                    } else if next.len() < MAX_GROUP_LANES {
-                                        next.push(LaneAssignment { session_id: id, role: LaneRole::Worker });
+                                    } else {
+                                        next.push(id);
                                     }
-                                    lanes.set(next);
-                                })
-                            };
-                            let on_lead = {
-                                let lanes = lanes.clone();
-                                Callback::from(move |_: MouseEvent| {
-                                    let make_lead = lanes.iter().any(|l| l.session_id == id && l.role != LaneRole::Lead);
-                                    let mut next: Vec<LaneAssignment> = lanes.iter().map(|l| LaneAssignment {
-                                        session_id: l.session_id,
-                                        role: if make_lead && l.session_id == id { LaneRole::Lead } else { LaneRole::Worker },
-                                    }).collect();
-                                    // The lead's lane is shown first.
-                                    if let Some(at) = next.iter().position(|l| l.role == LaneRole::Lead) {
-                                        let lead = next.remove(at);
-                                        next.insert(0, lead);
-                                    }
-                                    lanes.set(next);
+                                    workers.set(next);
                                 })
                             };
                             let checkbox_id = format!("group-member-{id}");
                             html! {
                                 <li key={id.to_string()} class="group-editor-session">
-                                    <input type="checkbox" id={checkbox_id.clone()} checked={lane.is_some()}
-                                        disabled={*busy || (lane.is_none() && full)} onchange={on_toggle} />
+                                    <input type="checkbox" id={checkbox_id.clone()} {checked}
+                                        disabled={*busy || (!checked && full)} onchange={on_toggle} />
                                     <label for={checkbox_id}>
                                         <span class="group-editor-session-name">{ &session.info.session_name }</span>
                                         <span class="group-editor-session-host">{ &session.info.hostname }</span>
                                     </label>
-                                    if lane.is_some() {
-                                        <button type="button"
-                                            class={classes!("group-editor-lead", (lane == Some(LaneRole::Lead)).then_some("active"))}
-                                            aria-pressed={(lane == Some(LaneRole::Lead)).to_string()}
-                                            disabled={*busy} onclick={on_lead}>
-                                            { "Lead" }
-                                        </button>
-                                    }
                                 </li>
                             }
                         }) }
                     </ul>
+                </div>
+                <div class="launch-field">
+                    <label class="group-editor-check">
+                        <input type="checkbox" checked={*summarize} disabled={*busy}
+                            onchange={{ let summarize = summarize.clone(); Callback::from(move |e: Event| summarize.set(e.target_unchecked_into::<HtmlInputElement>().checked())) }} />
+                        { "Summarize worker cards with a cheap model" }
+                    </label>
+                    if *summarize {
+                        <input id="group-summarizer" aria-label="Summarizer model" value={(*summarizer_model).clone()} disabled={*busy}
+                            oninput={{ let summarizer_model = summarizer_model.clone(); Callback::from(move |e: InputEvent| summarizer_model.set(e.target_unchecked_into::<HtmlInputElement>().value())) }} />
+                        <p class="setting-description">{ "Runs on each worker's own machine, using that machine's agent login." }</p>
+                    }
                 </div>
                 if let Some(message) = &*error { <p class="launch-error" role="alert">{ message }</p> }
                 <div class="launch-actions">

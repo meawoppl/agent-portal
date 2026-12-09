@@ -824,6 +824,7 @@ diesel::table! {
         goal -> Nullable<Text>,
         created_at -> Timestamp,
         updated_at -> Timestamp,
+        summarizer_model -> Nullable<Text>,
     }
 }
 

@@ -1,9 +1,10 @@
-//! Working groups: a user's sessions arranged side by side as lanes.
+//! Working groups: a lead session that tasks a set of worker sessions.
 //!
-//! Grouping is purely presentational. Adding a session to a group writes a
-//! lane row and nothing else: the session is not restarted, messaged or
-//! re-prompted. A group and its lanes belong to one user, and only sessions
-//! that user owns can be placed in it.
+//! Adding a session to a group writes a lane row and nothing else: the
+//! session is not restarted, messaged or re-prompted. The one exception is
+//! opt-in: creating a group with `brief_lead` sends the lead a first message
+//! with the goal and its workers. A group and its lanes belong to one user,
+//! and only sessions that user owns can be placed in it.
 
 use axum::{
     extract::{Path, State},
@@ -12,9 +13,9 @@ use axum::{
 use chrono::NaiveDateTime;
 use diesel::prelude::*;
 use shared::api::{
-    normalize_status_line, validate_lanes, CreateWorkingGroupRequest, GroupLane, LaneAssignment,
-    LaneRole, UpdateWorkingGroupRequest, WorkingGroupInfo, WorkingGroupListResponse,
-    MAX_GROUP_GOAL_LEN, MAX_GROUP_NAME_LEN,
+    normalize_status_line, validate_lanes, validate_summarizer_model, CreateWorkingGroupRequest,
+    GroupLane, LaneAssignment, LaneRole, UpdateWorkingGroupRequest, WorkingGroupInfo,
+    WorkingGroupListResponse, MAX_GROUP_GOAL_LEN, MAX_GROUP_NAME_LEN,
 };
 use std::sync::Arc;
 use uuid::Uuid;
@@ -46,6 +47,13 @@ pub async fn create_group(
 ) -> Result<Json<WorkingGroupInfo>, AppError> {
     let name = validate_name(&req.name)?;
     let goal = validate_goal(req.goal.as_deref())?;
+    let summarizer_model = req
+        .summarizer_model
+        .as_deref()
+        .map(validate_summarizer_model)
+        .transpose()
+        .map_err(AppError::BadRequest)?
+        .flatten();
     validate_lanes(&req.lanes).map_err(AppError::BadRequest)?;
     let mut conn = app_state.conn()?;
     let group_id = conn.transaction::<_, AppError, _>(|conn| {
@@ -54,6 +62,7 @@ pub async fn create_group(
                 groups::owner_id.eq(user_id),
                 groups::name.eq(name),
                 groups::goal.eq(goal),
+                groups::summarizer_model.eq(summarizer_model),
             ))
             .returning(groups::id)
             .get_result(conn)?;
@@ -61,10 +70,78 @@ pub async fn create_group(
         Ok(id)
     })?;
     let group = load_group(&mut conn, user_id, group_id)?;
+    if req.brief_lead {
+        if let Some(lead) = group.lead() {
+            let brief = lead_brief(&mut conn, &group)?;
+            app_state.session_manager.set_last_input_sender(
+                lead.session_id,
+                user_id,
+                "Working group".to_string(),
+            );
+            app_state.session_manager.enqueue_input(
+                &app_state.db_pool,
+                &lead.session_id.to_string(),
+                lead.session_id,
+                crate::handlers::websocket::EnqueueInput {
+                    content: serde_json::Value::String(brief),
+                    send_mode: None,
+                    reasoning_effort: None,
+                    client_msg_id: None,
+                },
+            );
+        }
+    }
     app_state
         .session_manager
         .broadcast_to_user(&user_id, shared::ServerToClient::WorkingGroupsChanged);
     Ok(Json(group))
+}
+
+/// The lead's first message: the goal, its workers, and how to task them
+/// with the existing agent-to-agent commands.
+fn lead_brief(conn: &mut PgConnection, group: &WorkingGroupInfo) -> Result<String, AppError> {
+    let worker_ids: Vec<Uuid> = group
+        .lanes
+        .iter()
+        .filter(|lane| lane.role == LaneRole::Worker)
+        .map(|lane| lane.session_id)
+        .collect();
+    let names: Vec<(Uuid, String)> = sessions::table
+        .filter(sessions::id.eq_any(&worker_ids))
+        .select((sessions::id, sessions::session_name))
+        .load(conn)?;
+    let mut brief = format!(
+        "You are the lead of the working group \"{}\" in Agent Portal. The user \
+         talks to you here; the other sessions in the group are your workers.\n",
+        group.name
+    );
+    if let Some(goal) = &group.goal {
+        brief.push_str(&format!("\nGoal:\n{goal}\n"));
+    }
+    if worker_ids.is_empty() {
+        brief.push_str(
+            "\nThe group has no workers yet. Ask the user to add sessions to it, \
+             or work on the goal directly.\n",
+        );
+    } else {
+        brief.push_str("\nWorkers:\n");
+        for id in &worker_ids {
+            let name = names
+                .iter()
+                .find(|(sid, _)| sid == id)
+                .map_or("unnamed", |(_, name)| name.as_str());
+            brief.push_str(&format!("- {name} ({id})\n"));
+        }
+        brief.push_str(
+            "\nBreak the goal into tasks and keep each worker busy. Task a worker \
+             with `agent-portal message send <session-id> \"...\"`, and check on \
+             one without interrupting it with `agent-portal message peek \
+             <session-id>`. Their replies arrive here as agent messages. Keep \
+             the user informed with short progress reports in this conversation.\n",
+        );
+    }
+    brief.push_str("\nStart by planning the work, then hand out the first tasks.");
+    Ok(brief)
 }
 
 /// `PATCH /api/groups/{id}`.
@@ -83,6 +160,12 @@ pub async fn update_group(
     if let Some(lanes) = &req.lanes {
         validate_lanes(lanes).map_err(AppError::BadRequest)?;
     }
+    let summarizer_model = req
+        .summarizer_model
+        .as_deref()
+        .map(validate_summarizer_model)
+        .transpose()
+        .map_err(AppError::BadRequest)?;
     let mut conn = app_state.conn()?;
     conn.transaction::<_, AppError, _>(|conn| {
         let owned = groups::table
@@ -104,6 +187,11 @@ pub async fn update_group(
         if let Some(goal) = goal {
             diesel::update(target)
                 .set(groups::goal.eq(goal))
+                .execute(conn)?;
+        }
+        if let Some(model) = summarizer_model {
+            diesel::update(target)
+                .set(groups::summarizer_model.eq(model))
                 .execute(conn)?;
         }
         if let Some(lanes) = &req.lanes {
@@ -262,12 +350,17 @@ fn load_groups(
     let mut query = groups::table
         .filter(groups::owner_id.eq(user_id))
         .order((groups::created_at.asc(), groups::id.asc()))
-        .select((groups::id, groups::name, groups::goal))
+        .select((
+            groups::id,
+            groups::name,
+            groups::goal,
+            groups::summarizer_model,
+        ))
         .into_boxed();
     if let Some(id) = only {
         query = query.filter(groups::id.eq(id));
     }
-    let rows: Vec<(Uuid, String, Option<String>)> = query.load(conn)?;
+    let rows: Vec<(Uuid, String, Option<String>, Option<String>)> = query.load(conn)?;
     let ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
     let lane_rows: Vec<LaneRow> = lanes::table
         .filter(lanes::group_id.eq_any(&ids))
@@ -282,10 +375,11 @@ fn load_groups(
         .load(conn)?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, goal)| WorkingGroupInfo {
+        .map(|(id, name, goal, summarizer_model)| WorkingGroupInfo {
             id,
             name,
             goal,
+            summarizer_model,
             lanes: lane_rows
                 .iter()
                 .filter(|lane| lane.0 == id)
@@ -325,6 +419,48 @@ mod tests {
             .returning(groups::id)
             .get_result(conn)
             .unwrap()
+    }
+
+    #[test]
+    fn the_lead_brief_names_the_goal_and_every_worker() {
+        let Some(pool) = shared_pool() else { return };
+        let mut conn = pool.get().unwrap();
+        let user = insert_user(&mut conn, "groups");
+        let (lead, w1, w2) = (
+            insert_session(&mut conn, user.id, "planner"),
+            insert_session(&mut conn, user.id, "backend-worker"),
+            insert_session(&mut conn, user.id, "frontend-worker"),
+        );
+        let group = new_group(&mut conn, user.id, "Auth rewrite");
+        diesel::update(groups::table.find(group))
+            .set((
+                groups::goal.eq("Move login to identities"),
+                groups::summarizer_model.eq("haiku"),
+            ))
+            .execute(&mut conn)
+            .unwrap();
+        replace_lanes(
+            &mut conn,
+            user.id,
+            group,
+            &[
+                lane(lead.id, LaneRole::Lead),
+                lane(w1.id, LaneRole::Worker),
+                lane(w2.id, LaneRole::Worker),
+            ],
+        )
+        .unwrap();
+        let info = load_group(&mut conn, user.id, group).unwrap();
+        assert_eq!(info.summarizer_model.as_deref(), Some("haiku"));
+        assert_eq!(info.lead().map(|l| l.session_id), Some(lead.id));
+
+        let brief = lead_brief(&mut conn, &info).unwrap();
+        assert!(brief.contains("\"Auth rewrite\""));
+        assert!(brief.contains("Move login to identities"));
+        assert!(brief.contains(&format!("- backend-worker ({})", w1.id)));
+        assert!(brief.contains(&format!("- frontend-worker ({})", w2.id)));
+        assert!(!brief.contains(&lead.id.to_string()));
+        assert!(brief.contains("agent-portal message send"));
     }
 
     #[test]
