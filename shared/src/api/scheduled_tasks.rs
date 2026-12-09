@@ -100,6 +100,9 @@ pub struct ScheduledTaskInfo {
     pub enabled: bool,
     pub last_session_id: Option<uuid::Uuid>,
     pub last_run_at: Option<String>,
+    /// First expected cron slot missed since the last launch or task edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed_fire_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

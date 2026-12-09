@@ -399,6 +399,12 @@ fn recent_runs_table(tasks: &[TaskRuns]) -> Html {
                             <td>
                                 if task_actions.insert(task.id) {
                                     <RunNow task_id={task.id} enabled={task.enabled} />
+                                    if let Some(missed) = &task.missed_fire_at {
+                                        <span class={classes!("schedule-run-host", "schedule-run-awaiting")}
+                                            title={format!("Expected {} · {}", day_label(&local_date(missed)), time_label(missed))}>
+                                            { "Overdue" }
+                                        </span>
+                                    }
                                 }
                             </td>
                         </tr>

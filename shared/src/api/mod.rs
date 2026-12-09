@@ -587,6 +587,7 @@ mod tests {
             enabled: true,
             last_session_id: None,
             last_run_at: Some("2026-01-01T00:00:00+00:00".to_string()),
+            missed_fire_at: None,
             created_at: "2026-01-01T00:00:00+00:00".to_string(),
             updated_at: "2026-01-01T00:00:00+00:00".to_string(),
         };

@@ -59,6 +59,7 @@ fn task_to_fields(t: &ScheduledTask) -> ScheduledTaskFields {
 
 /// Convert a ScheduledTask model to a ScheduledTaskInfo API response.
 fn task_to_info(t: ScheduledTask) -> ScheduledTaskInfo {
+    let missed_fire_at = missed_fire_at(&t, Utc::now()).map(|time| time.to_rfc3339());
     ScheduledTaskInfo {
         id: t.id,
         fields: task_to_fields(&t),
@@ -66,9 +67,29 @@ fn task_to_info(t: ScheduledTask) -> ScheduledTaskInfo {
         enabled: t.enabled,
         last_session_id: t.last_session_id,
         last_run_at: t.last_run_at.map(|dt| dt.and_utc().to_rfc3339()),
+        missed_fire_at,
         created_at: t.created_at.and_utc().to_rfc3339(),
         updated_at: t.updated_at.and_utc().to_rfc3339(),
     }
+}
+
+fn missed_fire_at(task: &ScheduledTask, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if !task.enabled {
+        return None;
+    }
+    let cron = Cron::from_str(&task.cron_expression).ok()?;
+    let canonical = shared::timezone::canonicalize_timezone(&task.timezone);
+    let timezone = canonical.parse::<chrono_tz::Tz>().unwrap_or(chrono_tz::UTC);
+    // An edit or re-enable starts a new expectation. Leave two minutes after
+    // the expected tick for the launcher to provision and register the proxy.
+    let baseline = task
+        .last_run_at
+        .map_or(task.updated_at, |last| last.max(task.updated_at));
+    let next = cron
+        .find_next_occurrence(&baseline.and_utc().with_timezone(&timezone), false)
+        .ok()?
+        .with_timezone(&Utc);
+    (now >= next + Duration::minutes(2)).then_some(next)
 }
 
 fn validate_cron_expression(cron_expression: &str) -> Result<(), AppError> {
@@ -574,6 +595,25 @@ mod tests {
     #[test]
     fn valid_cron_validation_accepts_five_fields() {
         validate_cron_expression("*/5 * * * *").unwrap();
+    }
+
+    #[test]
+    fn overdue_starts_after_the_next_cron_tick_and_launch_grace() {
+        let at = |time| {
+            DateTime::parse_from_rfc3339(time)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let mut schedule = task("0 9 * * *", "America/Los_Angeles");
+        schedule.updated_at = at("2026-09-02T15:00:00Z").naive_utc();
+        schedule.last_run_at = Some(at("2026-09-01T16:00:00Z").naive_utc());
+        assert_eq!(missed_fire_at(&schedule, at("2026-09-02T16:01:59Z")), None);
+        assert_eq!(
+            missed_fire_at(&schedule, at("2026-09-02T16:02:00Z")),
+            Some(at("2026-09-02T16:00:00Z"))
+        );
+        schedule.enabled = false;
+        assert_eq!(missed_fire_at(&schedule, at("2026-09-03T16:02:00Z")), None);
     }
 
     #[test]
