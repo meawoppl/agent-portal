@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Write deploy/.env for docker compose: asks for the domain and a login
 # provider, generates every secret, and prints the exact OAuth callback URL to
-# register. Refuses to overwrite an existing .env — its secrets sign every
-# cookie and token, and its database password is baked into the db volume.
+# register. Preserve the database password and the separately generated
+# signing keys across restarts.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -43,7 +43,6 @@ secret() {
 
 # Generate first: a failure here must not leave a half-written .env.
 postgres_password=$(secret 48 40)
-session_secret=$(secret 96 64)
 
 # The image for a main-branch commit is tagged major.minor.<commit count>,
 # the same version the portal reports, so a checkout knows its own tag.
@@ -76,6 +75,7 @@ allowed_domain=$(ask "Allowed email domain" "^[^'[:space:]]+$" "-")
 # never interpolated. ask/ask_secret reject values containing a quote.
 line() { printf "%s='%s'\n" "$1" "$2"; }
 
+./generate-signing-keys.sh
 umask 077
 tmp=$(mktemp .env.XXXXXX)
 trap 'rm -f "$tmp"' EXIT
@@ -85,7 +85,7 @@ trap 'rm -f "$tmp"' EXIT
   line ACME_EMAIL "$acme_email"
   line PORTAL_VERSION "$version"
   line POSTGRES_PASSWORD "$postgres_password"
-  line SESSION_SECRET "$session_secret"
+  line PORTAL_SIGNING_ENV_FILE .signing.env
   line "${prefix}_CLIENT_ID" "$client_id"
   line "${prefix}_CLIENT_SECRET" "$client_secret"
   line "${prefix}_REDIRECT_URI" "https://$domain/api/auth/$provider/callback"
