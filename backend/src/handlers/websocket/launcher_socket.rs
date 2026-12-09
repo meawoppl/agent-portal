@@ -26,6 +26,38 @@ fn discard_scheduled_session(
         && outcome == shared::api::ScheduledRunOutcome::Finished
 }
 
+fn launcher_server_capabilities(managed_human_checkpoints: bool) -> Vec<String> {
+    let mut capabilities = vec![
+        shared::SERVER_CAPABILITY_SYSTEM_STATS.to_string(),
+        shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS.into(),
+        shared::SERVER_CAPABILITY_DURABLE_LAUNCH.into(),
+    ];
+    if managed_human_checkpoints {
+        capabilities.push(shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS.into());
+    }
+    capabilities
+}
+
+#[cfg(test)]
+#[test]
+fn durable_receipts_do_not_depend_on_human_checkpoint_opt_in() {
+    for enabled in [false, true] {
+        let capabilities = launcher_server_capabilities(enabled);
+        for receipt in [
+            shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS,
+            shared::SERVER_CAPABILITY_DURABLE_LAUNCH,
+        ] {
+            assert!(capabilities.iter().any(|cap| cap == receipt));
+        }
+        assert_eq!(
+            capabilities
+                .iter()
+                .any(|cap| cap == shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS),
+            enabled,
+        );
+    }
+}
+
 const LAUNCHER_TOKEN_TTL_DAYS: u32 = 30;
 const TOKEN_REFRESH_GRACE_MINUTES: i64 = 10;
 const TOKEN_REFRESH_MINT_COOLDOWN_HOURS: i64 = 1;
@@ -534,19 +566,11 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
         }
     }
 
-    let mut capabilities = vec![
-        shared::SERVER_CAPABILITY_SYSTEM_STATS.to_string(),
-        shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS.into(),
-        shared::SERVER_CAPABILITY_DURABLE_LAUNCH.into(),
-    ];
-    if app_state.managed_human_checkpoints {
-        capabilities.push(shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS.into());
-    }
     // Send RegisterAck
     let _ = ws_sender
         .send(ServerToLauncher::LauncherRegisterAck {
             protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
-            capabilities,
+            capabilities: launcher_server_capabilities(app_state.managed_human_checkpoints),
             success: true,
             launcher_id,
             error: None,
