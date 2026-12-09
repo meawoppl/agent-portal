@@ -318,6 +318,7 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
     let brief_lead = use_state(|| true);
     let launching_lead = use_state(|| false);
     let busy = use_state(|| false);
+    let confirm_delete = use_state(|| false);
     let error = use_state(|| None::<String>);
 
     // Only sessions the user owns can join a group (the server refuses the
@@ -451,12 +452,18 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
 
     let delete = group_id.map(|id| {
         let (busy, error) = (busy.clone(), error.clone());
+        let confirm_delete = confirm_delete.clone();
         let portal = portal.clone();
         let on_saved = props.on_saved.clone();
         Callback::from(move |_: MouseEvent| {
             if *busy {
                 return;
             }
+            if !*confirm_delete {
+                confirm_delete.set(true);
+                return;
+            }
+            confirm_delete.set(false);
             busy.set(true);
             let request = portal.delete(&format!("/api/groups/{id}"));
             let (busy, error, on_saved) = (busy.clone(), error.clone(), on_saved.clone());
@@ -585,7 +592,9 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
                 if let Some(message) = &*error { <p class="launch-error" role="alert">{ message }</p> }
                 <div class="launch-actions">
                     if let Some(delete) = delete {
-                        <button type="button" class="launch-button-cancel group-editor-delete" disabled={*busy} onclick={delete}>{ "Delete group" }</button>
+                        <button type="button" class={classes!("launch-button-cancel", "group-editor-delete", confirm_delete.then_some("confirming"))} disabled={*busy} onclick={delete}>
+                            { if *confirm_delete { "Click again to confirm" } else { "Delete group" } }
+                        </button>
                     }
                     <button type="button" class="launch-button-cancel" disabled={*busy} onclick={Callback::from(move |_| close.emit(()))}>{ "Cancel" }</button>
                     <button type="submit" class="launch-button" disabled={*busy}>{ if *busy { "Saving…" } else { "Save" } }</button>

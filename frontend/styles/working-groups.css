@@ -337,3 +337,8 @@
     margin-right: auto;
     color: var(--error);
 }
+
+.group-editor-delete.confirming {
+    background: rgba(247, 118, 142, 0.2);
+    font-weight: 600;
+}
