@@ -41,7 +41,7 @@ use crate::AppState;
 fn url_prefix(kind: MediaKind) -> &'static str {
     match kind {
         MediaKind::Image => "images",
-        MediaKind::Video => "media",
+        MediaKind::Video | MediaKind::Audio => "media",
     }
 }
 
@@ -49,6 +49,7 @@ fn kind_str(kind: MediaKind) -> &'static str {
     match kind {
         MediaKind::Image => "image",
         MediaKind::Video => "video",
+        MediaKind::Audio => "audio",
     }
 }
 

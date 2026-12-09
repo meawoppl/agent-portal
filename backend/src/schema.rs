@@ -247,6 +247,7 @@ diesel::table! {
         stop_reason -> Nullable<Varchar>,
         report_required -> Bool,
         reported_success -> Nullable<Bool>,
+        report_summary -> Nullable<Text>,
     }
 }
 

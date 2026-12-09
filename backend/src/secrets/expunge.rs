@@ -360,6 +360,7 @@ fn cleanup(
         ("session_continuations", "id", "source_message", false),
         ("session_continuations", "id", "last_error", false),
         ("scheduled_tasks", "id", "prompt", false),
+        ("scheduled_task_runs", "id", "report_summary", false),
         ("session_edit_stack_items", "id", "title", false),
         ("session_edit_stack_items", "id", "body", false),
         ("session_edit_stack_items", "id", "context", false),
@@ -374,7 +375,7 @@ fn cleanup(
         let mut after = String::new();
         loop {
             let owned = match table {
-                "scheduled_tasks" | "sessions" => "user_id=$2",
+                "scheduled_tasks" | "scheduled_task_runs" | "sessions" => "user_id=$2",
                 "working_groups" => "owner_id=$2",
                 _ => "session_id IN (SELECT id FROM sessions WHERE user_id=$2)",
             };
