@@ -26,6 +26,7 @@ mod sessions;
 mod settings;
 mod spawn;
 mod users;
+mod working_groups;
 
 pub use auth::*;
 pub use dashboard::*;
@@ -51,6 +52,7 @@ pub use sessions::*;
 pub use settings::*;
 pub use spawn::*;
 pub use users::*;
+pub use working_groups::*;
 
 #[cfg(test)]
 mod tests {

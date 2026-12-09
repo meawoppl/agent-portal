@@ -12,9 +12,10 @@ use super::session_view::SessionView;
 use super::types::{
     load_group_by_host, load_header_collapsed, load_hidden_sessions, load_inactive_hidden,
     load_nav_mode_shortcut, load_pill_width, load_rail_position, load_reading_width,
-    load_side_rail_width, reading_width_css, save_header_collapsed, save_hidden_sessions,
-    save_inactive_hidden, PortalSession,
+    load_side_rail_width, load_working_groups_enabled, reading_width_css, save_header_collapsed,
+    save_hidden_sessions, save_inactive_hidden, PortalSession,
 };
+use super::working_groups::{use_working_groups, GroupEditor, GroupStrip, LaneHeader};
 use crate::components::{
     ConfirmModal, ConfirmModalStyle, HelpOverlay, LaunchDialog, OnboardingTutorial, ServiceMonitor,
 };
@@ -87,6 +88,21 @@ fn find_session(sessions: &[PortalSession], key: SessionKey) -> Option<&PortalSe
 
 /// The home portal plus each other portal the dashboard holds sessions on,
 /// once each.
+/// Grid columns for an open group: one per lane present on this dashboard,
+/// in lane order, the lead's wider. The group strip spans them all.
+fn lane_columns(group: Option<&shared::api::WorkingGroupInfo>, present: &[SessionKey]) -> String {
+    let columns: Vec<&str> = group
+        .iter()
+        .flat_map(|group| group.lanes.iter())
+        .filter(|lane| present.contains(&SessionKey::home(lane.session_id)))
+        .map(|lane| match lane.role {
+            shared::api::LaneRole::Lead => "minmax(420px, 1.5fr)",
+            shared::api::LaneRole::Worker => "minmax(340px, 1fr)",
+        })
+        .collect();
+    format!("grid-template-columns: {}", columns.join(" "))
+}
+
 fn distinct_portals(home: PortalClient, sessions: &[PortalSession]) -> Vec<PortalClient> {
     let mut portals = vec![home];
     for session in sessions {
@@ -126,6 +142,7 @@ pub fn dashboard_page() -> Html {
     let pill_width = use_state(load_pill_width);
     let side_rail_width = use_state(load_side_rail_width);
     let reading_width = use_state(load_reading_width);
+    let working_groups_enabled = use_state(load_working_groups_enabled);
 
     // Push-driven session refresh: the backend broadcasts
     // `ServerToClient::LaunchSessionResult` the moment the launcher's
@@ -406,6 +423,7 @@ pub fn dashboard_page() -> Html {
         let pill_width = pill_width.clone();
         let side_rail_width = side_rail_width.clone();
         let reading_width = reading_width.clone();
+        let working_groups_enabled = working_groups_enabled.clone();
         Callback::from(move |_: ()| {
             // The Appearance panel may have changed this; re-sync from
             // localStorage so the dashboard picks up the new value when
@@ -415,6 +433,7 @@ pub fn dashboard_page() -> Html {
             pill_width.set(load_pill_width());
             side_rail_width.set(load_side_rail_width());
             reading_width.set(load_reading_width());
+            working_groups_enabled.set(load_working_groups_enabled());
             ui_state.dispatch(DashboardUiAction::CloseSettings);
         })
     };
@@ -675,6 +694,90 @@ pub fn dashboard_page() -> Html {
         .iter()
         .filter(|id| !effective_hidden_sessions.contains(id))
         .count();
+    // Working groups (opt-in, desktop only). An open group shows its members'
+    // already-mounted views side by side while one of them has focus;
+    // focusing a session outside the group shows the normal view again.
+    let groups_on = *working_groups_enabled && !is_mobile_dashboard;
+    let working_groups = use_working_groups(groups_on);
+    let open_group_id = use_state(|| None::<Uuid>);
+    // `Some(None)` creates a group, `Some(Some(id))` edits one.
+    let group_editor = use_state(|| None::<Option<Uuid>>);
+    let open_group = groups_on
+        .then(|| {
+            working_groups
+                .groups
+                .iter()
+                .find(|g| Some(g.id) == *open_group_id)
+                .cloned()
+        })
+        .flatten();
+    let lane_index = |session_id: SessionKey| -> Option<usize> {
+        let group = open_group.as_ref()?;
+        if session_id.conn != crate::portal_client::ConnId::HOME {
+            return None;
+        }
+        group
+            .lanes
+            .iter()
+            .position(|lane| lane.session_id == session_id.id)
+    };
+    let group_view = session_state
+        .focused_id
+        .is_some_and(|focused| lane_index(focused).is_some());
+    let group_members: Vec<SessionKey> = open_group
+        .iter()
+        .flat_map(|group| group.lanes.iter())
+        .map(|lane| SessionKey::home(lane.session_id))
+        .filter(|key| active_sessions.iter().any(|s| s.key == *key))
+        .collect();
+    // Opening a group moves focus into it once its lanes are known; a group
+    // just created is only known after the refetch its save triggers.
+    let focus_group_pending = use_mut_ref(|| false);
+    let group_open_count = use_state(|| 0u32);
+    {
+        let session_state = session_state.clone();
+        let pending = focus_group_pending.clone();
+        let on_select = focus.on_select_session.clone();
+        let active_sessions = active_sessions.clone();
+        use_effect_with(
+            (group_members.clone(), *group_open_count),
+            move |(members, _)| {
+                for key in members {
+                    session_state.dispatch(DashboardSessionAction::Activate(*key));
+                }
+                if !members.is_empty() && pending.replace(false) {
+                    let focused_in_group = session_state
+                        .focused_id
+                        .is_some_and(|f| members.contains(&f));
+                    let first = active_sessions.iter().position(|s| s.key == members[0]);
+                    if let (false, Some(index)) = (focused_in_group, first) {
+                        on_select.emit(index);
+                    }
+                }
+            },
+        );
+    }
+    let on_open_group = {
+        let open_group_id = open_group_id.clone();
+        let pending = focus_group_pending.clone();
+        let group_open_count = group_open_count.clone();
+        Callback::from(move |id: Option<Uuid>| {
+            *pending.borrow_mut() = id.is_some();
+            open_group_id.set(id);
+            group_open_count.set(group_open_count.wrapping_add(1));
+        })
+    };
+    let on_group_saved = {
+        let group_editor = group_editor.clone();
+        let refresh = working_groups.refresh.clone();
+        let on_open_group = on_open_group.clone();
+        Callback::from(move |saved: Option<Uuid>| {
+            group_editor.set(None);
+            refresh.emit(());
+            on_open_group.emit(saved);
+        })
+    };
+
     // SessionView creation starts its REST history query and then its websocket
     // subscription. This order is deliberately independent of the pill order:
     // new views are created focused session first, then the sessions the user
@@ -903,6 +1006,15 @@ pub fn dashboard_page() -> Html {
                 />
             }
 
+            if let Some(editing) = *group_editor {
+                <GroupEditor
+                    group={editing.and_then(|id| working_groups.groups.iter().find(|g| g.id == id).cloned())}
+                    sessions={active_sessions.clone()}
+                    on_close={{ let group_editor = group_editor.clone(); Callback::from(move |()| group_editor.set(None)) }}
+                    on_saved={on_group_saved.clone()}
+                />
+            }
+
             if loading {
                 <div class="loading">
                     <div class="spinner"></div>
@@ -962,18 +1074,83 @@ pub fn dashboard_page() -> Html {
                         } else {
                             None
                         },
-                    )}>
+                        groups_on.then_some("has-group-strip"),
+                        group_view.then_some("group-mode"),
+                    )} style={group_view.then(|| lane_columns(open_group.as_ref(), &group_members))}>
+                        // Always one child here, so toggling the strip never
+                        // shifts the keyed session views below.
+                        {
+                            if groups_on {
+                                html! {
+                                    <GroupStrip
+                                        groups={working_groups.groups.clone()}
+                                        open={(*open_group_id).filter(|_| group_view)}
+                                        on_open={on_open_group.clone()}
+                                        on_new={{ let group_editor = group_editor.clone(); Callback::from(move |()| group_editor.set(Some(None))) }}
+                                        on_edit={{ let group_editor = group_editor.clone(); Callback::from(move |id| group_editor.set(Some(Some(id)))) }}
+                                    />
+                                }
+                            } else {
+                                html! {}
+                            }
+                        }
                         {
                             session_view_order.iter().filter_map(|&index| {
                                 let session = active_sessions.get(index)?;
                                 let is_focused = index == focus.focused_index;
                                 let is_activated = session_state.activated_sessions.contains(&session.key);
+                                let lane = if group_view {
+                                    lane_index(session.key).and_then(|at| {
+                                        let lane = open_group.as_ref()?.lanes.get(at)?.clone();
+                                        Some((at, lane))
+                                    })
+                                } else {
+                                    None
+                                };
                                 Some(if is_activated {
+                                    let visibility = if lane.is_some() {
+                                        "lane"
+                                    } else if is_focused && !group_view {
+                                        "focused"
+                                    } else {
+                                        "hidden"
+                                    };
+                                    let header = match &lane {
+                                        Some((_, lane)) => {
+                                            let on_select = focus.on_select_session.clone();
+                                            html! {
+                                                <div class="lane-header-slot" onclick={Callback::from(move |_: MouseEvent| on_select.emit(index))}>
+                                                    <LaneHeader
+                                                        name={session.info.session_name.clone()}
+                                                        lane={lane.clone()}
+                                                        fallback={attention.rows.get(&session.key).map(|row| AttrValue::from(row.preview.clone()))}
+                                                    />
+                                                </div>
+                                            }
+                                        }
+                                        None => html! {},
+                                    };
+                                    let onfocusin = lane.is_some().then(|| {
+                                        let on_select = focus.on_select_session.clone();
+                                        Callback::from(move |_: FocusEvent| {
+                                            if !is_focused {
+                                                on_select.emit(index);
+                                            }
+                                        })
+                                    });
                                     html! {
                                         <div
                                             key={session.key.to_string()}
-                                            class={classes!("session-view-wrapper", if is_focused { "focused" } else { "hidden" })}
+                                            class={classes!(
+                                                "session-view-wrapper",
+                                                visibility,
+                                                (lane.is_some() && is_focused).then_some("lane-focused"),
+                                                lane.as_ref().filter(|(_, l)| l.role == shared::api::LaneRole::Lead).map(|_| "lane-lead"),
+                                            )}
+                                            style={lane.as_ref().map(|(at, _)| format!("order: {at}"))}
+                                            {onfocusin}
                                         >
+                                            { header }
                                             <SessionView
                                                 on_renamed={sessions_hook.refresh.clone()}
                                                 session={session.info.clone()}

@@ -843,6 +843,30 @@ pub async fn post_agent_progress(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `agent-portal group status`: set or clear the one-line status of the
+/// working-group lane this session fills.
+pub async fn post_group_status(
+    State(app_state): State<Arc<AppState>>,
+    Path(target_id): Path<Uuid>,
+    headers: HeaderMap,
+    cookies: Cookies,
+    Json(req): Json<shared::api::GroupStatusRequest>,
+) -> Result<StatusCode, AppError> {
+    let user_id = resolve_user(&app_state, &headers, &cookies)?;
+    let mut conn = app_state.conn()?;
+    crate::handlers::session_access::verify_session_mutator(&mut conn, target_id, user_id)?;
+    let owner = crate::handlers::working_groups::set_status_line(
+        &mut conn,
+        target_id,
+        req.line.as_deref(),
+    )?;
+    drop(conn);
+    app_state
+        .session_manager
+        .broadcast_to_user(&owner, shared::ServerToClient::WorkingGroupsChanged);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 fn pending_input_count(
     conn: &mut crate::db::DbConnection,
     session_id: Uuid,
