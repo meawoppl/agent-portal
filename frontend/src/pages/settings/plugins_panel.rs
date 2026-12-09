@@ -109,7 +109,7 @@ fn policy_control(
         <label class="plugin-policy-control" title={format!("Applies to new sessions in {directory} and below")}>
             { "In this project" }
             <select {onchange} {disabled}>
-                { option(PluginPolicy::Ask, "Load when detected") }
+                { option(PluginPolicy::Ask, "Load when listed in project config") }
                 { option(PluginPolicy::Always, "Always load") }
                 { option(PluginPolicy::Never, "Never load") }
             </select>
