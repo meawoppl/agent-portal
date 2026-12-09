@@ -819,6 +819,11 @@ async fn scheduled_run_prompts_once_for_a_missing_report_before_completing() {
     if std::env::var("DATABASE_URL").is_err() {
         return;
     }
+    scheduled_run_report_workflow(true).await;
+    scheduled_run_report_workflow(false).await;
+}
+
+async fn scheduled_run_report_workflow(use_fallback: bool) {
     use backend::schema::{scheduled_task_runs, scheduled_tasks, sessions};
     use diesel::prelude::*;
     use shared::{LauncherEndpoint, LauncherToServer, ServerToLauncher};
@@ -967,12 +972,17 @@ async fn scheduled_run_prompts_once_for_a_missing_report_before_completing() {
     assert!(content.as_str().unwrap().contains("Do not repeat the task"));
     let mut echo = shared::PortalMessage::automated_prompt("Report the result".into()).to_json();
     echo[shared::SCHEDULED_INPUT_SEQUENCE] = reminder_seq.into();
+    let reply = if use_fallback {
+        format!("Could not validate the work.\nPORTAL_SCHEDULE_REPORT {run_id} failure")
+    } else {
+        "No outcome supplied.".into()
+    };
     for (seq, content) in [
         (4, echo),
         (
             5,
             serde_json::json!({"type":"item.completed","item":{"type":"agent_message",
-            "text":format!("Could not validate the work.\nPORTAL_SCHEDULE_REPORT {run_id} failure")}}),
+            "text":reply}}),
         ),
         (
             6,
@@ -1049,15 +1059,23 @@ async fn scheduled_run_prompts_once_for_a_missing_report_before_completing() {
         ))
         .first::<(Option<String>, Option<i32>, Option<i64>)>(&mut conn)
         .unwrap();
-    assert_eq!(record, (Some("errored".to_string()), Some(2), Some(6)));
+    let outcome = if use_fallback {
+        "errored"
+    } else {
+        "missing_report"
+    };
+    assert_eq!(record, (Some(outcome.to_string()), Some(2), Some(6)));
     assert_eq!(
         sessions::table
             .find(session_id)
             .count()
             .get_result::<i64>(&mut conn)
             .unwrap(),
-        0
+        i64::from(!use_fallback)
     );
+    diesel::delete(sessions::table.find(session_id))
+        .execute(&mut conn)
+        .unwrap();
     diesel::delete(scheduled_tasks::table.find(task_id))
         .execute(&mut conn)
         .unwrap();
