@@ -147,6 +147,50 @@ fn progress_tick_does_not_split_the_assistant_run() {
     assert_eq!(groups.len(), 1);
 }
 
+fn task_updated(task_id: &str) -> String {
+    serde_json::json!({
+        "type": "system",
+        "subtype": "task_updated",
+        "session_id": "s-1",
+        "task_id": task_id,
+        "patch": {"status": "running"}
+    })
+    .to_string()
+}
+
+fn background_tasks_changed(task_id: &str) -> String {
+    serde_json::json!({
+        "type": "system",
+        "subtype": "background_tasks_changed",
+        "session_id": "s-1",
+        "tasks": [{"task_id": task_id, "status": "running", "description": TEXT}]
+    })
+    .to_string()
+}
+
+/// Task-state bookkeeping frames are hidden without splitting the reply, and
+/// the started/completed cards around them still render.
+#[test]
+fn task_state_frames_are_hidden_without_splitting_the_reply() {
+    let started = task_started("t-1", "r-1");
+    let done = task_notification("t-1", "r-1", "completed", "Host reachable.");
+    let groups = group_for_tests(&[
+        assistant_with_tool_use("tool-1", "Bash"),
+        started.clone(),
+        task_updated("t-1"),
+        background_tasks_changed("t-1"),
+        read_tool_result_user_message("tool-1"),
+        done.clone(),
+    ]);
+    let [MessageGroup::IdentityGroup { messages, .. }] = groups.as_slice() else {
+        panic!("expected one assistant reply, got {groups:?}");
+    };
+    let contents: Vec<&str> = messages.iter().map(|message| message.content()).collect();
+    assert_eq!(contents.len(), 4);
+    assert_eq!(contents[1], started);
+    assert_eq!(contents[3], done);
+}
+
 #[test]
 fn task_and_rate_limit_notices_stay_in_one_reply_in_order() {
     let frames = [
