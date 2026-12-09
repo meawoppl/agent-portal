@@ -260,7 +260,7 @@ enum PluginAction {
     Preview {
         /// Plugin directory containing agent-portal-plugin.toml
         path: PathBuf,
-        /// Report whether the plugin's detect rules match this directory
+        /// Report whether the project explicitly lists this plugin
         #[arg(long)]
         cwd: Option<PathBuf>,
         /// Print JSON

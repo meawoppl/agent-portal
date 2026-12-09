@@ -16,7 +16,6 @@ use serde::Serialize;
 use toml::{Table, Value};
 
 use crate::plugin::MANIFEST;
-use crate::plugin_detect::DetectRule;
 
 /// Placeholders the launcher expands in manifest command strings.
 const KNOWN_PLACEHOLDERS: &[&str] = &[
@@ -616,33 +615,6 @@ pub(crate) fn parse_frontmatter(contents: &str) -> Option<BTreeMap<String, Strin
         }
     }
     None
-}
-
-/// `[[detect]]` rules as the detection module consumes them. Malformed entries
-/// are skipped; `validate_dir` reports them.
-pub(crate) fn detect_rules(manifest: &Table) -> Vec<DetectRule> {
-    let Some(entries) = manifest.get("detect").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    entries
-        .iter()
-        .filter_map(Value::as_table)
-        .filter_map(|entry| {
-            Some(DetectRule {
-                name: entry.get("name")?.as_str()?.to_string(),
-                any: entry
-                    .get("any")
-                    .and_then(Value::as_array)
-                    .map(|any| {
-                        any.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-            })
-        })
-        .collect()
 }
 
 fn unknown_keys(table: &Table, known: &[&str], prefix: &str, report: &mut Report) {

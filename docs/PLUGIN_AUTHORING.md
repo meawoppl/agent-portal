@@ -170,14 +170,6 @@ agents = ["claude", "codex"]
 name = "bringup"
 path = "prompts/bringup.md"
 
-[[detect]]
-name = "esp-idf"
-any = ["sdkconfig", "sdkconfig.defaults", "idf_component.yml"]
-
-[[detect]]
-name = "fpga"
-any = ["*.sv", "*.v", "*.xdc", "*.pcf"]
-
 [capabilities]
 domain = "embedded-development"
 surface = "lab-workbench"
@@ -486,12 +478,14 @@ firmware_dir = "firmware"
 gateware_dir = "gateware"
 ```
 
-This file is repo intent, not installed code. It tells Portal what to suggest
-and gives plugins project-specific config. The plugin should validate any config
-it consumes.
+The launcher reads the nearest `.portal/plugins.toml` in the session directory
+or its ancestors. Entries match installed plugin names exactly. An empty list
+opts out of any inherited list. An unreadable or invalid file has the same
+effect. Automatic matching uses only the `name` field. Install and enable
+plugins on the launcher separately.
 
-Prefer `.portal/plugins.toml` over hidden plugin-specific dotfiles when the goal
-is "this repo works best with these Portal abilities."
+Session choices and explicit project policies still take precedence. Legacy
+`[[detect]]` entries in installed manifests are ignored for matching.
 
 ## Authoring Workflow
 
@@ -545,9 +539,8 @@ only, so a pattern containing `/` never fires). Add `--json` for
 `preview` renders what Portal will show: the plugin card, skills with their
 frontmatter descriptions and byte/estimated-token sizes, prompts, commands
 (and whether they accept arguments), surface dock metadata, and the total
-context estimate. With `--cwd` it reports whether the `[[detect]]` rules would
-suggest the plugin in that directory and why, using the same matching as the
-Portal backend. It ends with the `validate` findings. `--json` prints the same
+context estimate. With `--cwd` it reports whether the nearest project
+configuration lists that plugin, using the same matching as the launcher. It ends with the `validate` findings. `--json` prints the same
 data as JSON.
 
 ## Runtime JSON Expectations

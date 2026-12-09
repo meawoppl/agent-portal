@@ -50,7 +50,7 @@ combination of:
 - command-line tools the agent can run;
 - MCP servers or other typed tool providers;
 - skills and instructions for agents;
-- project detection rules;
+- project plugin declarations;
 - setup, health, and teardown commands;
 - static assets or templates.
 
@@ -303,14 +303,6 @@ agents = ["claude", "codex"]
 name = "session"
 path = "prompts/session.md"
 
-[[detect]]
-name = "kicad"
-any = ["*.kicad_pro", "*.kicad_pcb", "*.kicad_sch"]
-
-[[detect]]
-name = "gerber-package"
-any = ["*.gbr", "*.gtl", "*.gbl", "*.drl", "*.zip"]
-
 [[mcp]]
 name = "kicad-pcb"
 command = "bin/kicad-pcb"
@@ -401,20 +393,11 @@ reason = "Manufacturing packages in releases/ should be inspectable in Portal."
 required = false
 ```
 
-Semantics:
-
-- `.portal/plugins.toml` is repo intent, not installed code.
-- `name` matches the plugin install name under `agent-portal-plugins/<name>`.
-- `source` tells `agent-portal plugin install` where to fetch a missing plugin.
-- `reason` is user-facing text shown in the suggestion/installer UI.
-- `required = true` means the repo's workflow expects the plugin, but install
-  still requires user confirmation.
-- `suggested_plugins.config` is plugin-specific structured config. Portal stores
-  and passes it through; the plugin validates the keys it understands.
-
-The launcher reads `.portal/plugins.toml` before manifest glob detection. A
-matching repo config should produce a stronger suggestion than inferred file
-patterns because it is explicit project intent.
+The launcher checks the session directory and its ancestors for the nearest
+`.portal/plugins.toml`. Its `suggested_plugins[].name` entries match installed
+plugin names exactly. An empty or invalid declaration suppresses inherited
+matches. Other entry fields describe project intent and do not affect matching
+or install plugins. Legacy manifest `[[detect]]` globs are ignored.
 
 ## Runtime Model
 
@@ -510,26 +493,10 @@ For the KiCad PCB plugin, the guidance should say things like:
 
 ## Discovery and Activation
 
-Installed plugins can activate in three ways:
-
-1. **Manual**: user or agent runs `agent-portal plugin open kicad-pcb`.
-2. **Repo-suggested**: launcher finds `.portal/plugins.toml` in the session cwd
-   or an ancestor and exposes install/open suggestions for listed plugins.
-3. **Detected**: launcher sees manifest `detect` rules matching the session cwd
-   and exposes a suggested surface chip.
-4. **Requested by agent**: the agent follows plugin instructions and asks the
-   launcher to start the plugin.
-
-Suggestion priority:
-
-1. `.portal/plugins.toml` entry for the plugin;
-2. installed plugin manifest `detect` rule;
-3. agent request based on plugin guidance;
-4. manual command.
-
-Detection should be cheap and local. It should not run expensive setup, network
-calls, package-manager installs, or heavyweight scans. Deep analysis belongs to
-the plugin after user or agent activation.
+Installed plugins can be started manually or by an agent request. The
+launcher suggests a plugin when the nearest `.portal/plugins.toml` lists it.
+An explicit session selection takes precedence over project policy, and
+project policy takes precedence over the configured default.
 
 Suggested plugins are represented separately from active plugin services:
 
@@ -652,7 +619,7 @@ agent-portal-plugins/kicad-pcb/
 
 Its service owns:
 
-- KiCad project detection beyond the cheap manifest globs;
+- deeper analysis of KiCad projects by the plugin;
 - board/schematic/Gerber/BOM parsing;
 - DRC/ERC/check/export commands;
 - a polished web workbench for the Portal split surface;
