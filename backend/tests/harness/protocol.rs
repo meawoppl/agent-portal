@@ -1199,8 +1199,29 @@ async fn continuation_receipt_replays_after_lost_ack_without_requeueing_input() 
     assert_eq!(seq, 1, "the cancelled continuation allocated no sequence");
 
     // The queue commit succeeded, but the launcher did not consume its receipt.
-    // Start a new AppState to discard every in-memory delivery claim.
+    // Retry with the original proxy still connected, then with a new AppState
+    // that has discarded every in-memory delivery claim.
     launcher.close().await.unwrap();
+    let mut retry = register(url).await;
+    retry.send(apply.clone()).await.unwrap();
+    receive::<LauncherEndpoint>(&mut retry, |frame| {
+        matches!(frame, ServerToLauncher::ContinuationReceipt {
+            continuation_id: seen, receipt: ContinuationReceipt::Applied { input_seq },
+        } if *seen == continuation_id && *input_seq == seq)
+    })
+    .await;
+    let duplicate = tokio::time::timeout(Duration::from_millis(150), async {
+        while let Some(frame) = proxy.recv().await {
+            if matches!(frame, Ok(ServerToProxy::SequencedInput { .. })) {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert!(!matches!(duplicate, Ok(true)), "duplicate live agent input");
+    retry.close().await.unwrap();
+
     let mut replacement = register(format!("ws://{}", spawn_test_app().await)).await;
     replacement.send(apply).await.unwrap();
     receive::<LauncherEndpoint>(&mut replacement, |frame| {
