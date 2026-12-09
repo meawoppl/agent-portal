@@ -265,6 +265,64 @@ mod db_tests {
         );
     }
 
+    #[tokio::test]
+    async fn agent_message_media_and_document_routes_enforce_editor_access() {
+        use axum::{
+            body::Body,
+            http::{header, Request, StatusCode},
+        };
+        use tower::ServiceExt;
+
+        let Some(pool) = crate::test_support::shared_pool() else {
+            return;
+        };
+        let state = std::sync::Arc::new(crate::test_support::test_app_state(pool.clone()));
+        let mut conn = pool.get().unwrap();
+        let owner = crate::test_support::insert_user(&mut conn, "owner");
+        let member = crate::test_support::insert_user(&mut conn, "member");
+        let session = make_session(&mut conn, owner.id);
+        add_member(&mut conn, session.id, member.id, "viewer");
+        let jar = tower_cookies::Cookies::default();
+        jar.signed(&state.cookie_key)
+            .add(crate::auth::web_session::cookie(member.id, true));
+        let cookie = jar.get(shared::protocol::SESSION_COOKIE_NAME).unwrap();
+        let signed = format!("{}={}", cookie.name(), cookie.value());
+        let app = crate::routes::build_router(state).unwrap();
+
+        for (suffix, content_type, body) in [
+            ("message", "application/json", r#"{"message":"hello"}"#),
+            ("media", "image/png", "data"),
+            ("document", "application/json", r#"{"markdown":"notes"}"#),
+        ] {
+            let request = Request::post(format!("/api/agent/sessions/{}/{suffix}", session.id))
+                .header(header::COOKIE, &signed)
+                .header(header::CONTENT_TYPE, content_type)
+                .body(Body::from(body))
+                .unwrap();
+            assert_eq!(
+                app.clone().oneshot(request).await.unwrap().status(),
+                StatusCode::NOT_FOUND,
+                "{suffix}"
+            );
+        }
+        use crate::schema::session_members;
+        diesel::update(
+            session_members::table
+                .filter(session_members::session_id.eq(session.id))
+                .filter(session_members::user_id.eq(member.id)),
+        )
+        .set(session_members::role.eq("editor"))
+        .execute(&mut conn)
+        .unwrap();
+        let request = Request::post(format!("/api/agent/sessions/{}/document", session.id))
+            .header(header::COOKIE, &signed)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"markdown":"notes"}"#))
+            .unwrap();
+        assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
+        cleanup(&mut conn, session.id, &[owner.id, member.id]);
+    }
+
     #[test]
     fn non_member_cannot_mutate() {
         let Some(pool) = crate::test_support::shared_pool() else {
