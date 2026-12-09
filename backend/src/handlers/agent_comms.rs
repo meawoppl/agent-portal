@@ -552,7 +552,7 @@ pub async fn show_media(
     // Per-kind size cap.
     let cap_bytes = match kind {
         MediaKind::Image => app_state.max_image_mb as usize * 1024 * 1024,
-        MediaKind::Video => app_state.max_video_mb as usize * 1024 * 1024,
+        MediaKind::Video | MediaKind::Audio => app_state.max_video_mb as usize * 1024 * 1024,
     };
     if body.len() > cap_bytes {
         return Err(AppError::PayloadTooLarge(format!(
@@ -562,6 +562,7 @@ pub async fn show_media(
             match kind {
                 MediaKind::Image => "images",
                 MediaKind::Video => "videos",
+                MediaKind::Audio => "audio files",
             },
         )));
     }
@@ -595,20 +596,28 @@ pub async fn show_media(
                 id,
             )
         }
-        MediaKind::Video => {
+        MediaKind::Video | MediaKind::Audio => {
             let id = app_state
                 .media_store
                 .store_bytes(&content_type, &body, user_id, Some(target_id))
-                .map_err(|e| AppError::Internal(format!("store video: {e}")))?;
-            (
-                PortalMessage::video_with_info(
+                .map_err(|e| AppError::Internal(format!("store media: {e}")))?;
+            let url = format!("/api/media/{id}");
+            let portal = if kind == MediaKind::Audio {
+                PortalMessage::audio_with_info(
                     content_type.clone(),
-                    format!("/api/media/{id}"),
+                    url,
                     filename.clone(),
                     Some(file_size),
-                ),
-                id,
-            )
+                )
+            } else {
+                PortalMessage::video_with_info(
+                    content_type.clone(),
+                    url,
+                    filename.clone(),
+                    Some(file_size),
+                )
+            };
+            (portal, id)
         }
     };
 
