@@ -73,7 +73,7 @@ pub enum RestartOutcome {
     /// [`await_replacement`].
     Requested,
     /// No restart could be requested. The caller keeps running its current
-    /// version: exiting instead would leave a systemd unit down, because
+    /// version. Exiting could leave an older systemd unit down because
     /// `Restart=on-failure` does not respawn a clean exit.
     Failed,
 }
@@ -123,7 +123,7 @@ pub fn restart_launcher() -> RestartOutcome {
 /// After [`RestartOutcome::Requested`], wait for the service manager to stop
 /// this process instead of carrying on with the old binary. If nothing stops
 /// it within [`REPLACEMENT_GRACE`], exit non-zero: systemd
-/// (`Restart=on-failure`) and launchd (`KeepAlive`) both then start the new
+/// (`Restart=always`, or `Restart=on-failure` on older units) and launchd (`KeepAlive`) both then start the new
 /// binary.
 pub async fn await_replacement() -> ! {
     tracing::info!("Restart requested; waiting for the service manager to replace this process");
@@ -214,7 +214,7 @@ Wants=network-online.target
 Type=simple
 Environment=PATH={path}
 ExecStart={binary_path}
-Restart=on-failure
+Restart=always
 RestartSec=5
 OOMPolicy=continue
 ManagedOOMPreference=avoid
@@ -998,6 +998,17 @@ esac
                 "unit PATH missing exe dir: {path_line}"
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unit_restarts_after_a_clean_launcher_exit() {
+        let unit = super::generate_unit("/home/u/.local/bin/agent-portal");
+        assert_eq!(
+            unit.lines().find(|line| line.starts_with("Restart=")),
+            Some("Restart=always")
+        );
+        assert!(unit.lines().any(|line| line == "RestartSec=5"));
     }
 
     /// One OOM-killed build must not take every session down with it (#2230).
