@@ -353,6 +353,75 @@ mod tests {
         assert!(supervisor.pending.is_empty());
     }
     #[tokio::test]
+    async fn durable_launch_replays_same_id_only_until_terminal_receipt() {
+        let original = task();
+        let id = Uuid::new_v4();
+        let mut supervisor = LauncherConnectionSupervisor::default();
+        supervisor.observe(&shared::ServerToLauncher::ScheduleSync {
+            tasks: vec![original.clone()],
+        });
+        supervisor.extend([Delivery {
+            label: "durable launch".into(),
+            identity: WorkIdentity::Task {
+                id: original.id,
+                fields: original.fields.clone(),
+            },
+            frames: vec![LauncherToServer::RequestLaunch {
+                durable: true,
+                request_id: id,
+                working_directory: "/tmp".into(),
+                session_name: None,
+                claude_args: vec![],
+                agent_type: shared::AgentType::Codex,
+                scheduled_task_id: Some(original.id),
+                last_session_id: None,
+                continuation_id: None,
+                worktree: shared::WorktreeMode::None,
+            }],
+        }]);
+        assert!(
+            !supervisor
+                .flush(async |_| Err("connection failed before confirmation"))
+                .await
+        );
+        supervisor.reconnect();
+        supervisor.replay_durable_launches();
+        assert!(
+            supervisor
+                .flush(async |_| -> Result<(), &str> { panic!("await authoritative sync") })
+                .await
+        );
+
+        supervisor.observe(&shared::ServerToLauncher::ScheduleSync {
+            tasks: vec![original],
+        });
+        let mut sent = Vec::new();
+        assert!(
+            supervisor
+                .flush(async |frame| {
+                    let LauncherToServer::RequestLaunch { request_id, .. } = frame else {
+                        panic!()
+                    };
+                    sent.push(request_id);
+                    Ok::<(), &str>(())
+                })
+                .await
+        );
+        assert_eq!(sent, [id]);
+
+        supervisor.observe(&shared::ServerToLauncher::LaunchOperationReceipt {
+            request_id: id,
+            result: shared::DurableLaunchResult::Spawned {
+                session_id: Uuid::new_v4(),
+            },
+        });
+        supervisor.reconnect();
+        supervisor.replay_durable_launches();
+        assert!(supervisor.pending.is_empty());
+        assert!(supervisor.durable_launches.is_empty());
+    }
+
+    #[tokio::test]
     async fn removed_task_releases_its_pending_launch_request() {
         let original = task();
         let request_id = Uuid::new_v4();
