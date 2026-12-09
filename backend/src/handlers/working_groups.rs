@@ -339,7 +339,20 @@ fn replace_lanes(
     Ok(())
 }
 
-type LaneRow = (Uuid, Uuid, String, Option<String>, Option<NaiveDateTime>);
+#[derive(Queryable)]
+struct LaneRow {
+    group_id: Uuid,
+    session_id: Uuid,
+    role: String,
+    status_line: Option<String>,
+    status_updated_at: Option<NaiveDateTime>,
+    summary: Option<String>,
+    summary_updated_at: Option<NaiveDateTime>,
+}
+
+fn iso(at: Option<NaiveDateTime>) -> Option<String> {
+    at.map(|t| t.and_utc().to_rfc3339())
+}
 
 /// The user's groups (or just `only`), with lanes in display order.
 fn load_groups(
@@ -371,6 +384,8 @@ fn load_groups(
             lanes::role,
             lanes::status_line,
             lanes::status_updated_at,
+            lanes::summary,
+            lanes::summary_updated_at,
         ))
         .load(conn)?;
     Ok(rows
@@ -382,12 +397,14 @@ fn load_groups(
             summarizer_model,
             lanes: lane_rows
                 .iter()
-                .filter(|lane| lane.0 == id)
-                .map(|(_, session_id, role, status_line, updated)| GroupLane {
-                    session_id: *session_id,
-                    role: role.parse().unwrap_or(LaneRole::Worker),
-                    status_line: status_line.clone(),
-                    status_updated_at: updated.map(|t| t.and_utc().to_rfc3339()),
+                .filter(|lane| lane.group_id == id)
+                .map(|lane| GroupLane {
+                    session_id: lane.session_id,
+                    role: lane.role.parse().unwrap_or(LaneRole::Worker),
+                    status_line: lane.status_line.clone(),
+                    status_updated_at: iso(lane.status_updated_at),
+                    summary: lane.summary.clone(),
+                    summary_updated_at: iso(lane.summary_updated_at),
                 })
                 .collect(),
         })

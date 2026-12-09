@@ -212,26 +212,27 @@ fn worker_card(props: &WorkerCardProps) -> Html {
         Some(_) => ("Idle", "idle"),
         None => ("Unknown", "offline"),
     };
-    // The agent's own status line wins; otherwise the start of its latest
-    // reply stands in until the summarizer has written one.
-    let (summary, updated_at, from_status) = match &props.lane.status_line {
-        Some(line) => (
-            Some(line.clone()),
-            props.lane.status_updated_at.clone(),
-            true,
-        ),
-        None => (
-            props
-                .attention
-                .as_ref()
+    // The summarizer's text is the card body. A status line the agent set
+    // itself heads it. With neither, the start of the latest reply stands in.
+    let lane = &props.lane;
+    let headline = lane.status_line.clone().filter(|_| lane.summary.is_some());
+    let (body, updated_at, fallback) = if let Some(summary) = &lane.summary {
+        (
+            Some(summary.clone()),
+            lane.summary_updated_at.clone(),
+            false,
+        )
+    } else if let Some(line) = &lane.status_line {
+        (Some(line.clone()), lane.status_updated_at.clone(), false)
+    } else {
+        let reply = props.attention.as_ref();
+        (
+            reply
                 .map(|row| row.preview.trim().to_string())
                 .filter(|preview| !preview.is_empty()),
-            props
-                .attention
-                .as_ref()
-                .and_then(|row| row.reply_at.clone()),
-            false,
-        ),
+            reply.and_then(|row| row.reply_at.clone()),
+            true,
+        )
     };
     let model = info.last_model.clone().unwrap_or_default();
     let onclick = {
@@ -249,8 +250,11 @@ fn worker_card(props: &WorkerCardProps) -> Html {
                 if !model.is_empty() { { " · " }{ model } }
                 { " · " }{ &info.hostname }
             </div>
-            <div class={classes!("worker-card-summary", (!from_status).then_some("fallback"))}>
-                { summary.unwrap_or_else(|| "No summary yet".to_string()) }
+            if let Some(headline) = headline {
+                <div class="worker-card-headline">{ headline }</div>
+            }
+            <div class={classes!("worker-card-summary", fallback.then_some("fallback"))}>
+                { body.unwrap_or_else(|| "No summary yet".to_string()) }
             </div>
             if let Some(at) = updated_at.as_deref().map(relative_time).filter(|t| !t.is_empty()) {
                 <div class="worker-card-updated">{ format!("Updated {at}") }</div>

@@ -292,6 +292,7 @@ pub fn handle_agent_output(ctx: AgentOutputContext<'_>, frame: AgentOutputFrame)
     if effect.releases_edit_stack {
         if let Some(session_id) = ctx.db_session_id {
             ctx.session_manager.mark_turn_finished(session_id);
+            crate::lane_summaries::turn_finished(ctx.session_manager, ctx.db_pool, session_id);
             let phase = ctx
                 .session_manager
                 .edit_stack_compaction_turn_ended(session_id);

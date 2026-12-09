@@ -15,6 +15,7 @@ pub mod errors;
 pub mod handlers;
 pub mod heap_profile;
 pub mod jwt;
+pub(crate) mod lane_summaries;
 pub mod lifecycle;
 pub mod log_context;
 mod log_format;

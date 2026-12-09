@@ -30,6 +30,7 @@ mod data_plane;
 mod edit_stack_compaction;
 mod input_dedup;
 mod input_queue;
+mod lane_summaries;
 mod launcher_registry;
 mod launcher_rpc;
 mod liveness;
@@ -232,6 +233,9 @@ pub struct SessionManager {
     /// durable latest-message classifier can still look idle.
     active_turns: Arc<DashSet<Uuid>>,
     scheduled_runs: Arc<DashMap<Uuid, scheduled_runs::ActiveRun>>,
+    /// Working-group card summaries scheduled or recently run, per session
+    /// (see `lane_summaries.rs`).
+    lane_summaries: Arc<DashMap<Uuid, lane_summaries::LaneSummaryState>>,
     /// Edit-stack compactions in flight, with when the phase last changed
     /// (see `edit_stack_compaction.rs`).
     edit_stack_compaction:
@@ -269,6 +273,7 @@ impl Default for SessionManager {
             agent_progress: Arc::new(DashMap::new()),
             active_turns: Arc::new(DashSet::new()),
             scheduled_runs: Arc::new(DashMap::new()),
+            lane_summaries: Arc::new(DashMap::new()),
             edit_stack_compaction: Arc::new(DashMap::new()),
             gen_counter: Arc::new(AtomicU64::new(1)),
         }

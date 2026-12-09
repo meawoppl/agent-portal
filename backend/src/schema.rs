@@ -813,6 +813,8 @@ diesel::table! {
         status_line -> Nullable<Text>,
         status_updated_at -> Nullable<Timestamp>,
         created_at -> Timestamp,
+        summary -> Nullable<Text>,
+        summary_updated_at -> Nullable<Timestamp>,
     }
 }
 

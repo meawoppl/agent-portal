@@ -369,6 +369,7 @@ fn cleanup(
         ("working_groups", "id", "name", false),
         ("working_groups", "id", "goal", false),
         ("working_group_lanes", "id", "status_line", false),
+        ("working_group_lanes", "id", "summary", false),
     ] {
         let mut after = String::new();
         loop {

@@ -27,6 +27,12 @@ pub const DEFAULT_SUMMARIZER_MODEL: &str = "haiku";
 /// Longest summarizer model name, in characters.
 pub const MAX_SUMMARIZER_MODEL_LEN: usize = 64;
 
+/// Longest card summary, in characters.
+pub const MAX_GROUP_SUMMARY_LEN: usize = 320;
+
+/// Most lines a card summary keeps.
+pub const MAX_GROUP_SUMMARY_LINES: usize = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LaneRole {
@@ -65,6 +71,12 @@ pub struct GroupLane {
     /// UTC ISO-8601 timestamp of the last status change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_updated_at: Option<String>,
+    /// The summarizer's latest few lines on this lane's work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// UTC ISO-8601 timestamp of the last summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -155,6 +167,33 @@ pub fn normalize_status_line(line: &str) -> Option<String> {
     Some(cut)
 }
 
+/// The stored form of a card summary: blank lines dropped, each line trimmed,
+/// at most [`MAX_GROUP_SUMMARY_LINES`] lines and [`MAX_GROUP_SUMMARY_LEN`]
+/// characters, cut with a trailing ellipsis. Blank becomes `None`.
+pub fn normalize_summary(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let truncated_lines = lines.len() > MAX_GROUP_SUMMARY_LINES;
+    let joined = lines
+        .into_iter()
+        .take(MAX_GROUP_SUMMARY_LINES)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if joined.is_empty() {
+        return None;
+    }
+    if joined.chars().count() <= MAX_GROUP_SUMMARY_LEN && !truncated_lines {
+        return Some(joined);
+    }
+    let mut cut: String = joined.chars().take(MAX_GROUP_SUMMARY_LEN - 1).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('…');
+    Some(cut)
+}
+
 /// Lanes a client may ask for: no duplicates, at most one lead, at most
 /// [`MAX_GROUP_LANES`].
 pub fn validate_lanes(lanes: &[LaneAssignment]) -> Result<(), &'static str> {
@@ -195,6 +234,20 @@ pub fn validate_summarizer_model(model: &str) -> Result<Option<String>, &'static
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summaries_keep_a_few_trimmed_lines_under_the_limit() {
+        assert_eq!(normalize_summary(" \n\n "), None);
+        assert_eq!(
+            normalize_summary("  Writing tests \n\n  Blocked on review ").as_deref(),
+            Some("Writing tests\nBlocked on review")
+        );
+        let many = "a\nb\nc\nd\ne";
+        assert_eq!(normalize_summary(many).as_deref(), Some("a\nb\nc\nd…"));
+        let long = normalize_summary(&"x".repeat(1000)).unwrap();
+        assert_eq!(long.chars().count(), MAX_GROUP_SUMMARY_LEN);
+        assert!(long.ends_with('…'));
+    }
 
     #[test]
     fn summarizer_models_are_plain_names() {
