@@ -568,6 +568,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                                 msg,
                                 launcher_id,
                                 user_id,
+                                connection_gen,
                                 token_refresh_ack_old_id,
                                 &app_state,
                             )
@@ -658,6 +659,7 @@ fn handle_launcher_message(
     msg: LauncherToServer,
     launcher_id: Uuid,
     user_id: Uuid,
+    connection_gen: u64,
     token_refresh_old_id: Option<Uuid>,
     app_state: &AppState,
 ) {
@@ -771,14 +773,19 @@ fn handle_launcher_message(
             system,
             ..
         } => {
+            if !app_state.session_manager.update_launcher_running_sessions(
+                launcher_id,
+                connection_gen,
+                running_sessions.clone(),
+            ) {
+                return;
+            }
             app_state.session_manager.retry_scheduled_stops(
                 launcher_id,
+                connection_gen,
                 &running_sessions,
                 &app_state.db_pool,
             );
-            app_state
-                .session_manager
-                .update_launcher_running_sessions(launcher_id, running_sessions);
             if let Some(sample) = system {
                 tracing::debug!(%launcher_id, cpu = sample.host_cpu_percent, "launcher heartbeat sample");
                 app_state
@@ -823,12 +830,24 @@ fn handle_launcher_message(
             session_id,
             exit_code,
             reason,
+            scheduled_run_id,
         } => {
             info!(
                 "Proxy exited: session={}, code={:?}, reason={:?}",
                 session_id, exit_code, reason
             );
             if let Ok(mut conn) = app_state.db_pool.get() {
+                if let Some(run_id) = scheduled_run_id {
+                    if authorize_launcher_session(&mut conn, launcher_id, user_id, session_id)
+                        .is_ok()
+                    {
+                        app_state.session_manager.observe_scheduled_exit(
+                            session_id,
+                            launcher_id,
+                            run_id,
+                        );
+                    }
+                }
                 // The proxy holding this session's token has exited; revoke the
                 // token so it can't be reused. A resume mints a fresh one. See #932.
                 crate::handlers::proxy_tokens::revoke_tokens_for_session(&mut conn, session_id);
@@ -1004,10 +1023,24 @@ fn handle_launcher_message(
             else {
                 return;
             };
+            let scheduled_run =
+                scheduled_run_id
+                    .zip(session.scheduled_task_id)
+                    .map(|(id, task_id)| {
+                        use crate::schema::scheduled_tasks;
+                        let continues = scheduled_tasks::table
+                            .find(task_id)
+                            .select(scheduled_tasks::session_mode)
+                            .first::<String>(&mut db_conn)
+                            .is_ok_and(|mode| mode.parse() == Ok(shared::SessionMode::Continue));
+                        super::session_manager::ScheduledInputRun {
+                            launcher: launcher_id,
+                            generation: connection_gen,
+                            id,
+                            continues,
+                        }
+                    });
             drop(db_conn);
-            let scheduled_run = scheduled_run_id
-                .filter(|_| session.scheduled_task_id.is_some())
-                .map(|run_id| (launcher_id, run_id));
 
             let session_key = session_id.to_string();
             let content_value = shared::PortalMessage::automated_prompt(content).to_json();
@@ -1883,6 +1916,7 @@ mod tests {
             },
             launcher_id,
             owner.id,
+            0,
             None,
             &app_state,
         );
@@ -2031,6 +2065,7 @@ mod owner_relay_tests {
             },
             Uuid::new_v4(),
             owner.id,
+            0,
             None,
             &state,
         );
@@ -2048,9 +2083,11 @@ mod owner_relay_tests {
                 session_id: session.id,
                 exit_code: Some(1),
                 reason: shared::SessionExitReason::CrashedEarly,
+                scheduled_run_id: None,
             },
             Uuid::new_v4(),
             owner.id,
+            0,
             None,
             &state,
         );

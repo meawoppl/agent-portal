@@ -69,7 +69,7 @@ impl SessionManager {
         session_key: &str,
         session_id: Uuid,
         input: EnqueueInput,
-        scheduled_run: Option<(Uuid, Uuid)>,
+        scheduled_run: Option<super::ScheduledInputRun>,
     ) -> EnqueueOutcome {
         use crate::schema::{pending_inputs, sessions};
         const RUN_CLOSING: &str = "Scheduled run is closing";
@@ -104,17 +104,17 @@ impl SessionManager {
                         error!("{INPUT_SEQ_BUMP_FAILED} session={session_id}");
                         crate::errors::AppError::from(error)
                     })?;
-                if let Some((launcher, run_id)) = scheduled_run {
-                    if crate::scheduled_runs::open_run_id(conn, owner, session_id)? != Some(run_id)
+                if let Some(run) = scheduled_run {
+                    if crate::scheduled_runs::open_run_id(conn, owner, session_id)? != Some(run.id)
                     {
                         return Err(crate::errors::AppError::Conflict(RUN_REPLACED));
                     }
-                    self.replace_scheduled_run(session_id, launcher, run_id);
+                    self.replace_scheduled_run(session_id, run.launcher, run.id);
                 }
                 if self.scheduled_run_is_closing(session_id) {
                     return Err(crate::errors::AppError::Conflict(RUN_CLOSING));
                 }
-                let track_run = if let Some((launcher, run_id)) = scheduled_run {
+                let track_run = if let Some(run) = scheduled_run {
                     // A resumed process may already be handling a prompt
                     // replayed from its previous lifetime. Its terminal must
                     // never be used as evidence for the new scheduled prompt.
@@ -122,8 +122,7 @@ impl SessionManager {
                         pending_inputs::table.filter(pending_inputs::session_id.eq(session_id)),
                     ))
                     .get_result::<bool>(conn)?;
-                    (!older_pending && !self.is_turn_active(session_id))
-                        .then_some((launcher, run_id))
+                    (!older_pending && !self.is_turn_active(session_id)).then_some(run)
                 } else {
                     None
                 };
@@ -140,8 +139,8 @@ impl SessionManager {
                 diesel::insert_into(pending_inputs::table)
                     .values(row)
                     .execute(conn)?;
-                if let Some((launcher, run_id)) = track_run {
-                    self.track_scheduled_input(session_id, launcher, run_id, seq);
+                if let Some(run) = track_run {
+                    self.track_scheduled_input(session_id, run, seq);
                 }
                 Ok((seq, content))
             })

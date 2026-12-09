@@ -14,6 +14,7 @@ pub(super) fn exited(
     let mut frames = vec![LauncherToServer::SessionExited {
         session_id: exited.session_id,
         exit_code: exited.exit_code,
+        scheduled_run_id: scheduler.run_id(&exited.session_id),
         reason: exited.reason,
     }];
     if let Some(run) = scheduler.on_session_exited(&exited.session_id) {

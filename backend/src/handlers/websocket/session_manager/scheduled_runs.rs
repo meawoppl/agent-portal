@@ -9,9 +9,16 @@ use diesel::prelude::*;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+#[derive(Clone, Copy)]
+pub(crate) struct ScheduledInputRun {
+    pub launcher: Uuid,
+    pub generation: u64,
+    pub id: Uuid,
+    pub continues: bool,
+}
+
 pub(super) struct ActiveRun {
-    launcher: Uuid,
-    id: Uuid,
+    identity: ScheduledInputRun,
     first_input: i64,
     started: BTreeSet<i64>,
     turns: u32,
@@ -27,6 +34,8 @@ impl ActiveRun {
         if let Some(seq) = input.filter(|seq| *seq >= self.first_input) {
             self.started.insert(seq);
         }
+        // Each terminal certifies at most one input. If a harness folds
+        // several queued inputs into a turn, keep the cap as the fallback.
         if let Some(error) = terminal {
             if self
                 .started
@@ -49,14 +58,12 @@ impl SessionManager {
     pub(crate) fn track_scheduled_input(
         &self,
         session_id: Uuid,
-        launcher: Uuid,
-        id: Uuid,
+        identity: ScheduledInputRun,
         seq: i64,
     ) {
         let run = self.scheduled_runs.entry(session_id);
         let new_run = || ActiveRun {
-            launcher,
-            id,
+            identity,
             first_input: seq,
             started: BTreeSet::new(),
             turns: 0,
@@ -64,7 +71,7 @@ impl SessionManager {
             closing: false,
         };
         let mut existing = run.or_insert_with(new_run);
-        if existing.id != id {
+        if existing.identity.id != identity.id {
             *existing = new_run();
         }
     }
@@ -73,7 +80,7 @@ impl SessionManager {
         if self
             .scheduled_runs
             .remove_if(&session_id, |_, run| {
-                run.launcher == launcher && id.is_none_or(|id| id == run.id)
+                run.identity.launcher == launcher && id.is_none_or(|id| id == run.identity.id)
             })
             .is_some()
         {
@@ -84,10 +91,24 @@ impl SessionManager {
     /// A launcher can restart before reporting completion. A newly launched
     /// continue run can reuse the session ID without inheriting its old fence.
     pub(super) fn replace_scheduled_run(&self, session_id: Uuid, launcher: Uuid, id: Uuid) {
+        self.scheduled_runs.remove_if(&session_id, |_, run| {
+            run.identity.launcher == launcher && run.identity.id != id
+        });
+    }
+
+    pub(crate) fn observe_scheduled_exit(&self, session_id: Uuid, launcher: Uuid, id: Uuid) {
+        self.drop_continue_fence(session_id, |run| run.launcher == launcher && run.id == id);
+    }
+
+    fn drop_continue_fence(
+        &self,
+        session_id: Uuid,
+        matches: impl FnOnce(ScheduledInputRun) -> bool,
+    ) {
         if self
             .scheduled_runs
             .remove_if(&session_id, |_, run| {
-                run.launcher == launcher && run.id != id
+                run.closing && run.identity.continues && matches(run.identity)
             })
             .is_some()
         {
@@ -151,7 +172,12 @@ impl SessionManager {
                 return Ok(None);
             }
             run.closing = true;
-            Ok(Some((run.launcher, run.id, run.last_error, run.turns)))
+            Ok(Some((
+                run.identity.launcher,
+                run.identity.id,
+                run.last_error,
+                run.turns,
+            )))
         });
         if let Ok(Some((launcher, run_id, is_error, turns))) = decision {
             self.send_to_launcher(
@@ -168,13 +194,40 @@ impl SessionManager {
 
     /// A queued websocket send is not a delivery acknowledgement. Repeat a
     /// fenced stop on heartbeats until the process is no longer advertised.
-    pub(crate) fn retry_scheduled_stops(&self, launcher: Uuid, running: &[Uuid], pool: &DbPool) {
+    pub(crate) fn retry_scheduled_stops(
+        &self,
+        launcher: Uuid,
+        generation: u64,
+        running: &[Uuid],
+        pool: &DbPool,
+    ) {
+        let missing: Vec<_> = self
+            .scheduled_runs
+            .iter()
+            .filter(|entry| {
+                entry.identity.launcher == launcher
+                    && entry.identity.generation <= generation
+                    && entry.identity.continues
+                    && entry.closing
+                    && !running.contains(entry.key())
+            })
+            .map(|entry| (*entry.key(), entry.identity.id))
+            .collect();
+        for (session_id, run_id) in missing {
+            self.drop_continue_fence(session_id, |run| {
+                run.launcher == launcher && run.id == run_id && run.generation <= generation
+            });
+        }
         for &session_id in running {
             let state = self
                 .scheduled_runs
                 .get(&session_id)
-                .filter(|run| run.launcher == launcher && run.turns > 0)
-                .map(|run| (run.closing, run.id, run.last_error, run.turns));
+                .filter(|run| {
+                    run.identity.launcher == launcher
+                        && run.identity.generation <= generation
+                        && run.turns > 0
+                })
+                .map(|run| (run.closing, run.identity.id, run.last_error, run.turns));
             match state {
                 Some((true, run_id, is_error, turns)) => {
                     self.send_to_launcher(
@@ -202,7 +255,16 @@ mod tests {
     fn unrelated_terminal_and_queued_follow_up_do_not_finish_the_run() {
         let manager = SessionManager::new();
         let session_id = Uuid::new_v4();
-        manager.track_scheduled_input(session_id, Uuid::new_v4(), Uuid::new_v4(), 8);
+        manager.track_scheduled_input(
+            session_id,
+            ScheduledInputRun {
+                launcher: Uuid::new_v4(),
+                generation: 0,
+                id: Uuid::new_v4(),
+                continues: true,
+            },
+            8,
+        );
         let mut run = manager.scheduled_runs.get_mut(&session_id).unwrap();
 
         run.record(Some(7), Some(false));
@@ -267,7 +329,16 @@ mod tests {
             .execute(&mut conn)
             .unwrap();
 
-        manager.track_scheduled_input(session.id, launcher, run_id, 1);
+        manager.track_scheduled_input(
+            session.id,
+            ScheduledInputRun {
+                launcher,
+                generation: 1,
+                id: run_id,
+                continues: true,
+            },
+            1,
+        );
         manager.observe_scheduled_output(session.id, Some(1), None, &pool);
         manager.observe_scheduled_output(session.id, None, Some(false), &pool);
         assert!(receiver.try_recv().is_err());
@@ -286,7 +357,11 @@ mod tests {
         assert!(manager.scheduled_run_is_closing(session.id));
         manager.replace_scheduled_run(session.id, launcher, run_id);
         assert!(manager.scheduled_run_is_closing(session.id));
-        manager.replace_scheduled_run(session.id, launcher, Uuid::new_v4());
+        manager.observe_scheduled_exit(session.id, launcher, Uuid::new_v4());
+        assert!(manager.scheduled_run_is_closing(session.id));
+        manager.retry_scheduled_stops(launcher, 0, &[], &pool);
+        assert!(manager.scheduled_run_is_closing(session.id));
+        manager.retry_scheduled_stops(launcher, 1, &[], &pool);
         assert!(!manager.scheduled_run_is_closing(session.id));
         diesel::delete(crate::schema::users::table.find(user.id))
             .execute(&mut conn)

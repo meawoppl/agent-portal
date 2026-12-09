@@ -117,6 +117,8 @@ pub enum LauncherToServer {
     SessionExited {
         session_id: Uuid,
         exit_code: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scheduled_run_id: Option<Uuid>,
         /// Why the session ended, so the backend can throttle crash loops.
         /// `#[serde(default)]` keeps older launchers (no `reason`) deserializing
         /// as `Completed` (the neutral default).

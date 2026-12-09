@@ -36,6 +36,7 @@ mod liveness;
 mod pending_queue;
 mod proxy_lifecycle;
 mod scheduled_runs;
+pub(crate) use scheduled_runs::ScheduledInputRun;
 mod session_tracking;
 mod tunnel_client;
 
