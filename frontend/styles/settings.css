@@ -1693,6 +1693,7 @@
 
 .schedule-event {
     --schedule-event-color: var(--accent);
+
     min-width: 0;
     border-radius: 4px;
     background: color-mix(in srgb, var(--schedule-event-color) 13%, var(--bg-darker));
@@ -1741,9 +1742,6 @@
 .schedule-day-empty {
     color: var(--text-secondary);
     font-size: 0.75rem;
-}
-
-.schedule-day-empty {
     margin: 0;
     padding: 1.4rem 0.9rem;
     text-align: center;
