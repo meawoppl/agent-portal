@@ -22,6 +22,9 @@ pub(super) fn exited(
             session_id: exited.session_id,
             exit_code: exited.exit_code,
             duration_secs: run.started_at.elapsed().as_secs(),
+            outcome: None,
+            turns: None,
+            last_error: None,
         });
     }
     Delivery {
