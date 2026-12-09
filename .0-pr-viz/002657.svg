@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="sans-serif">
+  <rect width="2000" height="1200" fill="#1a1b26"/>
+  <text x="55" y="52" font-size="24" letter-spacing="1" fill="#a9b1d6">PR #2657 · Authentication and session authorization</text>
+  <text x="55" y="108" font-size="34" fill="#e6e9f5">The server enforces browser and device credential deadlines.</text>
+  <text x="55" y="150" font-size="34" fill="#e6e9f5">Session message and artifact publication requires an owner or editor.</text>
+  <path d="M55 175h1890 M1000 205v912" fill="none" stroke="#3d4666" stroke-width="2"/>
+  <text x="55" y="240" font-size="22" font-weight="bold" letter-spacing="4" fill="#f7768e">BEFORE</text>
+  <text x="1040" y="240" font-size="22" font-weight="bold" letter-spacing="4" fill="#9ece6a">AFTER</text>
+  <g fill="#1e202e" stroke="#3d4666" stroke-width="2">
+    <rect x="55" y="300" width="900" height="184" rx="12"/><rect x="1040" y="300" width="900" height="184" rx="12"/>
+    <rect x="55" y="567" width="900" height="184" rx="12"/><rect x="1040" y="567" width="900" height="184" rx="12"/>
+    <rect x="55" y="834" width="900" height="184" rx="12"/><rect x="1040" y="834" width="900" height="184" rx="12"/>
+  </g>
+  <g font-size="26" font-weight="bold">
+    <text font-size="26" x="87" y="360" fill="#f7768e">Signed user identifier</text>
+    <text font-size="26" x="1072" y="360" fill="#9ece6a">Signed issue time</text>
+    <text font-size="26" x="87" y="627" fill="#7aa2f7">Device approval</text>
+    <text font-size="26" x="1072" y="627" fill="#9ece6a">Serialized device approval</text>
+    <text font-size="26" x="87" y="894" fill="#7aa2f7">Agent-facing writes</text>
+    <text font-size="26" x="1072" y="894" fill="#9ece6a">Session mutation policy</text>
+  </g>
+  <g font-size="24" fill="#c0caf5">
+    <text font-size="24" x="87" y="415">Browser Max-Age controls client retention.</text>
+    <text font-size="24" x="87" y="451">The signed value carries no creation time.</text>
+    <text font-size="24" x="1072" y="415">Every cookie consumer checks the 30-day lifetime.</text>
+    <text font-size="24" x="1072" y="451">Existing browsers sign in once after deployment.</text>
+    <text font-size="24" x="87" y="682">Approval and token issuance were separate steps.</text>
+    <text font-size="24" x="1072" y="682">One pending code can authorize one credential.</text>
+    <text font-size="24" x="1072" y="718">The token and approval audit commit together.</text>
+    <text font-size="24" x="87" y="949">Message and artifact routes check session membership.</text>
+    <text font-size="24" x="1072" y="949">Viewers can still read shared sessions.</text>
+    <text font-size="24" x="1072" y="985">Owners and editors can publish messages and artifacts.</text>
+  </g>
+  <text x="55" y="1172" font-size="22" fill="#a9b1d6">The authentication matrix documents verified-email linking, token rotation, session roles and active WebSocket lifetime.</text>
+</svg>
