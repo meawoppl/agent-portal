@@ -1060,7 +1060,8 @@ When making changes, verify:
 | `GITHUB_CLIENT_ID` | GitHub login | With the other two `GITHUB_*` vars, enables GitHub login |
 | `GITHUB_CLIENT_SECRET` | GitHub login | Required if any `GITHUB_*` var is set |
 | `GITHUB_REDIRECT_URI` | GitHub OAuth callback | Required if any `GITHUB_*` var is set |
-| `SESSION_SECRET` | Cookie signing + JWT secret | Production only |
+| `SESSION_SECRET` | Cookie signing and legacy JWT secret | Required outside dev mode (or use its file) |
+| `LAUNCHER_JWT_SECRET` / `LAUNCHER_JWT_SECRET_FILE` | Independent launcher/proxy JWT key, inline or from one checked file. Defaults to the session secret for existing deployments. | Optional |
 | `SESSION_SECRET_FILE` | Path to a file holding `SESSION_SECRET` (one trailing newline stripped). Both set, or a missing/empty/unsafe file, fails startup | Optional (alternative to `SESSION_SECRET`) |
 | `HOST` | Bind address | Optional (default: 0.0.0.0) |
 | `PORT` | Listen port | Optional (default: 3000) |
