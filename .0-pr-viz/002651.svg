@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="55" font-size="24" fill="#a9b1d6">PR #2651 · Operational counters</text>
+<text x="55" y="123" font-size="34" fill="#e6e9f5">Administrators can read bounded queue pressure and cumulative sweep outcomes without draining live logs.</text>
+<path d="M55 162 H1945 M1000 194 V1130" fill="none" stroke="#565f89" stroke-dasharray="8 6"/>
+<text x="55" y="224" font-size="25" fill="#f7768e">BEFORE</text>
+<rect x="55" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="327" font-size="30" fill="#c0caf5">Minute snapshots</text>
+<text x="81" y="383" font-size="24" fill="#a9b1d6">The backend logs pool, socket, and request measurements.</text>
+<text x="81" y="428" font-size="24" fill="#a9b1d6">The logger drains its own interval counters.</text>
+<rect x="55" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="605" font-size="30" fill="#c0caf5">Background sweeps</text>
+<text x="81" y="661" font-size="24" fill="#a9b1d6">Archive and retention write individual pass results to logs.</text>
+<text x="81" y="706" font-size="24" fill="#a9b1d6">The snapshot records their most recent start times.</text>
+<rect x="55" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="883" font-size="30" fill="#c0caf5">Dashboard statistics</text>
+<text x="81" y="939" font-size="24" fill="#a9b1d6">The admin stats endpoint aggregates users and usage.</text>
+<text x="81" y="984" font-size="24" fill="#a9b1d6">It does not count the pending input backlog.</text>
+<text x="1055" y="224" font-size="25" fill="#9ece6a">AFTER</text>
+<rect x="1055" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="327" font-size="30" fill="#c0caf5">GET /api/admin/operations</text>
+<text x="1081" y="383" font-size="24" fill="#a9b1d6">The existing require_admin guard protects each read.</text>
+<text x="1081" y="428" font-size="24" fill="#a9b1d6">The response contains process totals and backlog gauges.</text>
+<rect x="1055" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="605" font-size="30" fill="#c0caf5">Bounded pressure measurement</text>
+<text x="1081" y="661" font-size="24" fill="#a9b1d6">Scan up to 10,001 pending rows and report up to 10,000.</text>
+<text x="1081" y="706" font-size="24" fill="#a9b1d6">A flag distinguishes an exact count from a capped count.</text>
+<rect x="1055" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="883" font-size="30" fill="#c0caf5">Sweep and registration outcomes</text>
+<text x="1081" y="939" font-size="24" fill="#a9b1d6">Count resumed proxies, registration failures and archive results.</text>
+<text x="1081" y="984" font-size="24" fill="#a9b1d6">Retention exposes deletions, requeues and failed passes.</text>
+<text x="55" y="1168" font-size="22" fill="#a9b1d6">Scope · Process totals reset when the backend restarts. A retention requeue may reflect budget exhaustion.</text>
+</svg>
