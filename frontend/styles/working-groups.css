@@ -1,7 +1,6 @@
 /* ==========================================================================
-   Working groups (opt-in, desktop) — the group strip and lane columns.
-   Lanes are the ordinary `.session-view-wrapper`s of the group's sessions,
-   laid out as grid columns while `.group-mode` is on.
+   Working groups (opt-in, desktop) — the group strip, the lead's
+   conversation (its ordinary `.session-view-wrapper`) and the worker cards.
    ========================================================================== */
 
 .group-strip {
@@ -60,12 +59,13 @@
     border-style: dashed;
 }
 
-/* Group mode: strip across the top, one column per lane below. */
+/* Group mode: strip across the top; the lead's conversation on the left and
+   a column of worker cards on the right. Without a lead the cards take the
+   whole width. */
 .session-views-container.group-mode {
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
-    grid-auto-flow: column;
-    overflow-x: auto;
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
 }
 
 .session-views-container.group-mode > .group-strip {
@@ -73,77 +73,153 @@
     grid-column: 1 / -1;
 }
 
-.session-view-wrapper.lane {
+.session-view-wrapper.group-lead {
     grid-row: 2;
+    grid-column: 1;
     min-height: 0;
-    border-right: 1px solid var(--border);
 }
 
-.session-view-wrapper.lane-focused {
-    box-shadow: inset 0 2px 0 var(--accent);
+.group-cards {
+    grid-row: 2;
+    grid-column: 2;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding: 0.75rem;
+    overflow-y: auto;
+    border-left: 1px solid var(--border);
+    background: var(--bg-darker);
+    min-height: 0;
 }
 
-.lane-header-slot {
-    flex: 0 0 auto;
+.group-cards.leadless {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    align-content: start;
+    border-left: none;
+}
+
+.group-goal {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.group-cards.leadless .group-goal,
+.group-cards.leadless .group-cards-empty {
+    grid-column: 1 / -1;
+}
+
+.group-cards-empty {
+    margin: 0;
+    color: var(--text-muted);
+    font-style: italic;
+}
+
+.worker-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    width: 100%;
+    padding: 0.65rem 0.8rem;
+    text-align: left;
+    font: inherit;
+    color: var(--text-primary);
+    background: var(--bg-dark);
+    border: 1px solid var(--border);
+    border-radius: 8px;
     cursor: pointer;
 }
 
-.lane-header {
-    padding: 0.4rem 0.75rem;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg-darker);
-    min-width: 0;
+.worker-card:hover,
+.worker-card:focus-visible {
+    border-color: var(--accent);
 }
 
-.lane-title {
+.worker-card.unavailable {
+    cursor: default;
+    opacity: 0.6;
+}
+
+.worker-card-top {
     display: flex;
     align-items: baseline;
+    justify-content: space-between;
     gap: 0.5rem;
     min-width: 0;
 }
 
-.lane-role {
-    font-size: 0.65rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--text-muted);
-    border: 1px solid var(--border);
-    border-radius: 3px;
-    padding: 0 0.3rem;
-}
-
-.lane-header.lead .lane-role {
-    color: var(--warning);
-    border-color: var(--warning);
-}
-
-.lane-name {
-    color: var(--text-primary);
+.worker-card-name {
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-/* Status is one line by contract (80 chars server-side); clip anyway. */
-.lane-status {
-    margin-top: 0.15rem;
+.worker-card-state {
+    flex: 0 0 auto;
+    font-size: 0.7rem;
+    padding: 0 0.4rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--text-muted);
+}
+
+.worker-card-state.working {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+
+.worker-card-state.needs-approval {
+    color: var(--warning);
+    border-color: var(--warning);
+}
+
+.worker-card-state.idle {
+    color: var(--success);
+    border-color: var(--success);
+}
+
+.worker-card-meta,
+.worker-card-updated {
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* A few lines, never the whole reply: the card is a glance, not a transcript. */
+.worker-card-summary {
     color: var(--text-secondary);
+    font-size: 0.85rem;
+    line-height: 1.35;
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+}
+
+.worker-card-headline {
+    color: var(--text-primary);
     font-size: 0.85rem;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.lane-status.fallback {
+.worker-card-summary.fallback {
     color: var(--text-muted);
-    font-style: italic;
 }
 
 /* Editor dialog */
-.group-editor textarea {
-    resize: vertical;
-}
 
 .group-editor-label {
     display: block;
@@ -201,19 +277,60 @@
     font-size: 0.75rem;
 }
 
-.group-editor-lead {
-    padding: 0.1rem 0.5rem;
+.group-editor-lead-row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: stretch;
+}
+
+.group-editor-lead-row select {
+    flex: 1;
+    min-width: 0;
+    padding: 0.5rem 0.6rem;
+    background: var(--bg-dark);
+    color: var(--text-primary);
     border: 1px solid var(--border);
-    border-radius: 4px;
-    background: transparent;
-    color: var(--text-muted);
-    font-size: 0.75rem;
+    border-radius: 6px;
+}
+
+.group-editor-lead-row button {
+    flex: 0 0 auto;
+}
+
+/* Override `.launch-field`'s block labels and full-width inputs. */
+.launch-field label.group-editor-check {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0.5rem 0 0;
     cursor: pointer;
 }
 
-.group-editor-lead.active {
-    color: var(--warning);
-    border-color: var(--warning);
+.launch-field .group-editor-check input[type="checkbox"] {
+    width: auto;
+    margin: 0;
+}
+
+.group-editor .setting-description {
+    margin: 0.35rem 0 0;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.group-editor #group-summarizer {
+    margin-top: 0.5rem;
+}
+
+.group-editor textarea {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 0.6rem 0.75rem;
+    background: var(--bg-dark);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font: inherit;
+    resize: vertical;
 }
 
 .group-editor-delete {

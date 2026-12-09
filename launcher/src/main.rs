@@ -32,6 +32,7 @@ mod service;
 mod session_cgroups;
 mod session_plugins;
 mod session_spawn;
+mod summarize;
 mod work_queue;
 mod worktree;
 

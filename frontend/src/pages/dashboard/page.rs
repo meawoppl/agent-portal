@@ -15,7 +15,7 @@ use super::types::{
     load_side_rail_width, load_working_groups_enabled, reading_width_css, save_header_collapsed,
     save_hidden_sessions, save_inactive_hidden, PortalSession,
 };
-use super::working_groups::{use_working_groups, GroupEditor, GroupStrip, LaneHeader};
+use super::working_groups::{use_working_groups, GroupEditor, GroupStrip, WorkerCards};
 use crate::components::{
     ConfirmModal, ConfirmModalStyle, HelpOverlay, LaunchDialog, OnboardingTutorial, ServiceMonitor,
 };
@@ -88,21 +88,6 @@ fn find_session(sessions: &[PortalSession], key: SessionKey) -> Option<&PortalSe
 
 /// The home portal plus each other portal the dashboard holds sessions on,
 /// once each.
-/// Grid columns for an open group: one per lane present on this dashboard,
-/// in lane order, the lead's wider. The group strip spans them all.
-fn lane_columns(group: Option<&shared::api::WorkingGroupInfo>, present: &[SessionKey]) -> String {
-    let columns: Vec<&str> = group
-        .iter()
-        .flat_map(|group| group.lanes.iter())
-        .filter(|lane| present.contains(&SessionKey::home(lane.session_id)))
-        .map(|lane| match lane.role {
-            shared::api::LaneRole::Lead => "minmax(420px, 1.5fr)",
-            shared::api::LaneRole::Worker => "minmax(340px, 1fr)",
-        })
-        .collect();
-    format!("grid-template-columns: {}", columns.join(" "))
-}
-
 fn distinct_portals(home: PortalClient, sessions: &[PortalSession]) -> Vec<PortalClient> {
     let mut portals = vec![home];
     for session in sessions {
@@ -694,9 +679,9 @@ pub fn dashboard_page() -> Html {
         .iter()
         .filter(|id| !effective_hidden_sessions.contains(id))
         .count();
-    // Working groups (opt-in, desktop only). An open group shows its members'
-    // already-mounted views side by side while one of them has focus;
-    // focusing a session outside the group shows the normal view again.
+    // Working groups (opt-in, desktop only). An open group shows its lead's
+    // already-mounted session view beside a card per worker. Opening a card,
+    // or focusing any session other than the lead, leaves the group view.
     let groups_on = *working_groups_enabled && !is_mobile_dashboard;
     let working_groups = use_working_groups(groups_on);
     let open_group_id = use_state(|| None::<Uuid>);
@@ -711,60 +696,69 @@ pub fn dashboard_page() -> Html {
                 .cloned()
         })
         .flatten();
-    let lane_index = |session_id: SessionKey| -> Option<usize> {
-        let group = open_group.as_ref()?;
-        if session_id.conn != crate::portal_client::ConnId::HOME {
-            return None;
-        }
-        group
-            .lanes
-            .iter()
-            .position(|lane| lane.session_id == session_id.id)
-    };
-    let group_view = session_state
-        .focused_id
-        .is_some_and(|focused| lane_index(focused).is_some());
-    let group_members: Vec<SessionKey> = open_group
-        .iter()
-        .flat_map(|group| group.lanes.iter())
+    let group_view = open_group.is_some();
+    let group_lead: Option<SessionKey> = open_group
+        .as_ref()
+        .and_then(|group| group.lead())
         .map(|lane| SessionKey::home(lane.session_id))
-        .filter(|key| active_sessions.iter().any(|s| s.key == *key))
-        .collect();
-    // Opening a group moves focus into it once its lanes are known; a group
-    // just created is only known after the refetch its save triggers.
-    let focus_group_pending = use_mut_ref(|| false);
+        .filter(|key| active_sessions.iter().any(|s| s.key == *key));
+    // Opening a group focuses its lead once the lead is listed; a lead just
+    // launched from the group dialog is only listed after the next poll.
+    let focus_lead_pending = use_mut_ref(|| false);
     let group_open_count = use_state(|| 0u32);
     {
         let session_state = session_state.clone();
-        let pending = focus_group_pending.clone();
+        let pending = focus_lead_pending.clone();
         let on_select = focus.on_select_session.clone();
         let active_sessions = active_sessions.clone();
+        let leadless = open_group.as_ref().is_some_and(|g| g.lead().is_none());
         use_effect_with(
-            (group_members.clone(), *group_open_count),
-            move |(members, _)| {
-                for key in members {
-                    session_state.dispatch(DashboardSessionAction::Activate(*key));
+            (group_lead, leadless, *group_open_count),
+            move |(lead, leadless, _)| {
+                if *leadless {
+                    pending.replace(false);
                 }
-                if !members.is_empty() && pending.replace(false) {
-                    let focused_in_group = session_state
-                        .focused_id
-                        .is_some_and(|f| members.contains(&f));
-                    let first = active_sessions.iter().position(|s| s.key == members[0]);
-                    if let (false, Some(index)) = (focused_in_group, first) {
-                        on_select.emit(index);
+                if let Some(lead) = lead {
+                    session_state.dispatch(DashboardSessionAction::Activate(*lead));
+                    if pending.replace(false) && session_state.focused_id != Some(*lead) {
+                        if let Some(index) = active_sessions.iter().position(|s| s.key == *lead) {
+                            on_select.emit(index);
+                        }
                     }
                 }
             },
         );
     }
+    // Focusing anything but the lead (the rail, keyboard nav, a card) shows
+    // that session in the normal view.
+    {
+        let open_group_id = open_group_id.clone();
+        let pending = focus_lead_pending.clone();
+        use_effect_with(session_state.focused_id, move |focused| {
+            if open_group_id.is_some() && !*pending.borrow() && *focused != group_lead {
+                open_group_id.set(None);
+            }
+        });
+    }
     let on_open_group = {
         let open_group_id = open_group_id.clone();
-        let pending = focus_group_pending.clone();
+        let pending = focus_lead_pending.clone();
         let group_open_count = group_open_count.clone();
         Callback::from(move |id: Option<Uuid>| {
             *pending.borrow_mut() = id.is_some();
             open_group_id.set(id);
             group_open_count.set(group_open_count.wrapping_add(1));
+        })
+    };
+    let on_open_worker = {
+        let open_group_id = open_group_id.clone();
+        let active_sessions = active_sessions.clone();
+        let on_select = focus.on_select_session.clone();
+        Callback::from(move |key: SessionKey| {
+            open_group_id.set(None);
+            if let Some(index) = active_sessions.iter().position(|s| s.key == key) {
+                on_select.emit(index);
+            }
         })
     };
     let on_group_saved = {
@@ -1010,6 +1004,7 @@ pub fn dashboard_page() -> Html {
                 <GroupEditor
                     group={editing.and_then(|id| working_groups.groups.iter().find(|g| g.id == id).cloned())}
                     sessions={active_sessions.clone()}
+                    launcher_refresh={ws_hook.launcher_event_counter}
                     on_close={{ let group_editor = group_editor.clone(); Callback::from(move |()| group_editor.set(None)) }}
                     on_saved={on_group_saved.clone()}
                 />
@@ -1076,15 +1071,16 @@ pub fn dashboard_page() -> Html {
                         },
                         groups_on.then_some("has-group-strip"),
                         group_view.then_some("group-mode"),
-                    )} style={group_view.then(|| lane_columns(open_group.as_ref(), &group_members))}>
-                        // Always one child here, so toggling the strip never
-                        // shifts the keyed session views below.
+                        (group_view && group_lead.is_none()).then_some("group-leadless"),
+                    )}>
+                        // The strip and cards slots are always present, so
+                        // toggling them never shifts the keyed session views.
                         {
                             if groups_on {
                                 html! {
                                     <GroupStrip
                                         groups={working_groups.groups.clone()}
-                                        open={(*open_group_id).filter(|_| group_view)}
+                                        showing={open_group.as_ref().map(|g| g.id)}
                                         on_open={on_open_group.clone()}
                                         on_new={{ let group_editor = group_editor.clone(); Callback::from(move |()| group_editor.set(Some(None))) }}
                                         on_edit={{ let group_editor = group_editor.clone(); Callback::from(move |id| group_editor.set(Some(Some(id)))) }}
@@ -1095,62 +1091,36 @@ pub fn dashboard_page() -> Html {
                             }
                         }
                         {
+                            match &open_group {
+                                Some(group) => html! {
+                                    <WorkerCards
+                                        group={group.clone()}
+                                        sessions={active_sessions.clone()}
+                                        attention={attention.rows.clone()}
+                                        on_open={on_open_worker.clone()}
+                                    />
+                                },
+                                None => html! {},
+                            }
+                        }
+                        {
                             session_view_order.iter().filter_map(|&index| {
                                 let session = active_sessions.get(index)?;
                                 let is_focused = index == focus.focused_index;
                                 let is_activated = session_state.activated_sessions.contains(&session.key);
-                                let lane = if group_view {
-                                    lane_index(session.key).and_then(|at| {
-                                        let lane = open_group.as_ref()?.lanes.get(at)?.clone();
-                                        Some((at, lane))
-                                    })
-                                } else {
-                                    None
-                                };
                                 Some(if is_activated {
-                                    let visibility = if lane.is_some() {
-                                        "lane"
-                                    } else if is_focused && !group_view {
+                                    let visibility = if group_view {
+                                        if group_lead == Some(session.key) { "group-lead" } else { "hidden" }
+                                    } else if is_focused {
                                         "focused"
                                     } else {
                                         "hidden"
                                     };
-                                    let header = match &lane {
-                                        Some((_, lane)) => {
-                                            let on_select = focus.on_select_session.clone();
-                                            html! {
-                                                <div class="lane-header-slot" onclick={Callback::from(move |_: MouseEvent| on_select.emit(index))}>
-                                                    <LaneHeader
-                                                        name={session.info.session_name.clone()}
-                                                        lane={lane.clone()}
-                                                        fallback={attention.rows.get(&session.key).map(|row| AttrValue::from(row.preview.clone()))}
-                                                    />
-                                                </div>
-                                            }
-                                        }
-                                        None => html! {},
-                                    };
-                                    let onfocusin = lane.is_some().then(|| {
-                                        let on_select = focus.on_select_session.clone();
-                                        Callback::from(move |_: FocusEvent| {
-                                            if !is_focused {
-                                                on_select.emit(index);
-                                            }
-                                        })
-                                    });
                                     html! {
                                         <div
                                             key={session.key.to_string()}
-                                            class={classes!(
-                                                "session-view-wrapper",
-                                                visibility,
-                                                (lane.is_some() && is_focused).then_some("lane-focused"),
-                                                lane.as_ref().filter(|(_, l)| l.role == shared::api::LaneRole::Lead).map(|_| "lane-lead"),
-                                            )}
-                                            style={lane.as_ref().map(|(at, _)| format!("order: {at}"))}
-                                            {onfocusin}
+                                            class={classes!("session-view-wrapper", visibility)}
                                         >
-                                            { header }
                                             <SessionView
                                                 on_renamed={sessions_hook.refresh.clone()}
                                                 session={session.info.clone()}

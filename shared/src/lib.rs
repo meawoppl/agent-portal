@@ -44,6 +44,9 @@ pub const LAUNCHER_CAPABILITY_RESTART: &str = "launcher.restart";
 /// undecodable frame (#1366).
 pub const LAUNCHER_CAPABILITY_RUN_SCHEDULED_TASK: &str = "launcher.run_scheduled_task";
 pub const LAUNCHER_CAPABILITY_HEARTBEAT_ACK: &str = "launcher.heartbeat_ack";
+/// Launcher capability advertised by versions that answer
+/// `ServerToLauncher::Summarize` with a one-shot cheap-model call.
+pub const LAUNCHER_CAPABILITY_SUMMARIZE: &str = "launcher.summarize_v1";
 /// Backend capability advertised in `LauncherRegisterAck`: the backend
 /// accepts `LauncherToServer::SystemStats` frames between heartbeats, so a
 /// launcher may report resource usage every few seconds instead of only on
