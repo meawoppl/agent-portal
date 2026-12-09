@@ -247,9 +247,9 @@ fn store_restore(
     conn.transaction(|conn| {
         crate::db::session_lifecycle::create_desired_session(conn, draft)?;
         crate::db::session_lifecycle::pause(conn, id)?;
-        let recipe = crate::db::jsonb::HistoryRestoreJson::Valid(recipe.clone());
+        let stored_recipe = crate::db::jsonb::HistoryRestoreJson::Valid(recipe.clone());
         diesel::update(sessions::table.find(id))
-            .set(sessions::history_restore.eq(recipe))
+            .set(sessions::history_restore.eq(stored_recipe))
             .execute(conn)?;
         let ingested_at = sessions::table.find(id).select(sessions::created_at).first::<chrono::NaiveDateTime>(conn)?;
         let mut selected = Vec::new();
