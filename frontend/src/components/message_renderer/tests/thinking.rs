@@ -139,6 +139,43 @@ fn consecutive_thinking_renders_as_one_line() {
     assert!(!text.contains("thought for"), "{text}");
 }
 
+/// Visible assistant text or a tool call between thinking frames ends the
+/// run: each side gets its own line, and the frame between is left to render.
+#[test]
+fn text_or_tool_call_between_thinking_keeps_separate_lines() {
+    let text_reply = r#"{"type":"assistant","message":{"id":"msg_2","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"Checking the config."}],"stop_reason":null,"stop_sequence":null,"usage":null},"session_id":"01890000-0000-7000-8000-000000000001"}"#;
+    for between in [
+        text_reply.to_string(),
+        super::fixtures::assistant_with_tool_use("toolu_01", "Read"),
+    ] {
+        let messages: Vec<_> = [
+            thinking_tokens_message(100),
+            assistant_thinking("", r#","thinking_duration_ms":1200"#),
+            between,
+            thinking_tokens_message(200),
+            assistant_thinking("second pass", r#","thinking_duration_ms":800"#),
+        ]
+        .into_iter()
+        .map(rendered)
+        .collect();
+        let first = ThinkingRun::collect(&messages, 0, shared::AgentType::Claude);
+        assert_eq!(
+            (first.last, first.tokens, first.duration_ms),
+            (1, Some(100), Some(1200))
+        );
+        assert!(first.texts.is_empty());
+        let second = ThinkingRun::collect(&messages, 3, shared::AgentType::Claude);
+        assert_eq!(
+            (second.last, second.tokens, second.duration_ms),
+            (4, Some(200), Some(800))
+        );
+        assert_eq!(second.texts, vec!["second pass".to_string()]);
+        let none = ThinkingRun::collect(&messages, 2, shared::AgentType::Claude);
+        assert_eq!(none.tokens, None, "a non-thinking frame starts no run");
+        assert!(!none.completed);
+    }
+}
+
 /// A frame gap is not thinking time.
 #[test]
 fn sub_100ms_durations_are_not_shown() {
