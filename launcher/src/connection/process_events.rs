@@ -20,6 +20,7 @@ pub(super) fn exited(
         frames.push(LauncherToServer::ScheduledRunCompleted {
             task_id: run.task_id,
             session_id: exited.session_id,
+            run_id: None,
             exit_code: exited.exit_code,
             duration_secs: run.started_at.elapsed().as_secs(),
             outcome: None,

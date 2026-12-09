@@ -232,14 +232,26 @@ pub enum LauncherToServer {
     },
 
     /// Report that a scheduled task run has started
-    ScheduledRunStarted { task_id: Uuid, session_id: Uuid },
+    ///
+    /// `run_id` is minted by the launcher when it spawns the run and stays the
+    /// same across overlap re-sends; the backend uses it as the run's row id.
+    ScheduledRunStarted {
+        task_id: Uuid,
+        session_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<Uuid>,
+    },
 
     /// Report that a scheduled task run has completed. `outcome`, `turns` and
     /// `last_error` are optional so older launchers still parse; without an
     /// outcome the backend records what it can prove and otherwise `Unknown`.
+    ///
+    /// When `run_id` is present only the run with that id is closed.
     ScheduledRunCompleted {
         task_id: Uuid,
         session_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<Uuid>,
         exit_code: Option<i32>,
         duration_secs: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]

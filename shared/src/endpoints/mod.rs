@@ -475,6 +475,7 @@ mod tests {
         let msg = LauncherToServer::ScheduledRunStarted {
             task_id: Uuid::nil(),
             session_id: Uuid::nil(),
+            run_id: Some(Uuid::nil()),
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"ScheduledRunStarted""#));
@@ -486,6 +487,7 @@ mod tests {
         let msg = LauncherToServer::ScheduledRunCompleted {
             task_id: Uuid::nil(),
             session_id: Uuid::nil(),
+            run_id: None,
             exit_code: Some(0),
             duration_secs: 120,
             outcome: Some(crate::api::ScheduledRunOutcome::Finished),
@@ -513,11 +515,15 @@ mod tests {
         );
         match serde_json::from_str::<LauncherToServer>(&json).unwrap() {
             LauncherToServer::ScheduledRunCompleted {
+                run_id,
                 outcome,
                 turns,
                 last_error,
                 ..
-            } => assert_eq!((outcome, turns, last_error), (None, None, None)),
+            } => assert_eq!(
+                (run_id, outcome, turns, last_error),
+                (None, None, None, None)
+            ),
             other => panic!("{other:?}"),
         }
     }
