@@ -1056,22 +1056,32 @@ async fn scheduled_run_report_workflow(use_fallback: bool) {
             scheduled_task_runs::outcome,
             scheduled_task_runs::turns,
             scheduled_task_runs::duration_secs,
+            scheduled_task_runs::report_summary,
         ))
-        .first::<(Option<String>, Option<i32>, Option<i64>)>(&mut conn)
+        .first::<(Option<String>, Option<i32>, Option<i64>, Option<String>)>(&mut conn)
         .unwrap();
     let outcome = if use_fallback {
         "errored"
     } else {
         "missing_report"
     };
-    assert_eq!(record, (Some(outcome.to_string()), Some(2), Some(6)));
+    assert_eq!(
+        record,
+        (
+            Some(outcome.to_string()),
+            Some(2),
+            Some(6),
+            use_fallback.then(|| "Could not validate the work.".to_string()),
+        )
+    );
     assert_eq!(
         sessions::table
             .find(session_id)
             .count()
             .get_result::<i64>(&mut conn)
             .unwrap(),
-        i64::from(!use_fallback)
+        1,
+        "unsuccessful fresh transcripts remain available for investigation"
     );
     diesel::delete(sessions::table.find(session_id))
         .execute(&mut conn)
