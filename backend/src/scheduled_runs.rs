@@ -16,7 +16,7 @@ use diesel::prelude::*;
 use shared::api::ScheduledRunOutcome;
 use uuid::Uuid;
 
-use crate::schema::{scheduled_task_runs, turn_metrics};
+use crate::schema::{scheduled_task_runs, sessions, turn_metrics};
 
 /// What the session's turn metrics show about a run.
 #[derive(Debug, Default, PartialEq)]
@@ -99,6 +99,17 @@ pub fn record_started(
 ) -> QueryResult<()> {
     conn.transaction(|conn| {
         if let Some(run_id) = run_id {
+            sessions::table
+                .find(session_id)
+                .select(sessions::id)
+                .for_update()
+                .first::<Uuid>(conn)?;
+            let already_recorded =
+                diesel::select(diesel::dsl::exists(scheduled_task_runs::table.find(run_id)))
+                    .get_result::<bool>(conn)?;
+            if already_recorded {
+                return Ok(());
+            }
             diesel::update(
                 scheduled_task_runs::table
                     .filter(scheduled_task_runs::task_id.eq(task_id))
@@ -457,6 +468,8 @@ mod tests {
             record_started(&mut conn, user.id, task_id, session.id, Some(orphan)).unwrap();
             record_started(&mut conn, user.id, task_id, session.id, Some(next)).unwrap();
             record_started(&mut conn, user.id, task_id, session.id, Some(next)).unwrap();
+            // A late duplicate start for the old run cannot close the next.
+            record_started(&mut conn, user.id, task_id, session.id, Some(orphan)).unwrap();
             assert_eq!(
                 open_run_id(&mut conn, user.id, session.id).unwrap(),
                 Some(next)

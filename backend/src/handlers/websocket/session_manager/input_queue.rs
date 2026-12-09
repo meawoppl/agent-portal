@@ -73,6 +73,7 @@ impl SessionManager {
     ) -> EnqueueOutcome {
         use crate::schema::{pending_inputs, sessions};
         const RUN_CLOSING: &str = "Scheduled run is closing";
+        const RUN_REPLACED: &str = "Scheduled run is no longer current";
 
         let EnqueueInput {
             content,
@@ -104,6 +105,10 @@ impl SessionManager {
                         crate::errors::AppError::from(error)
                     })?;
                 if let Some((launcher, run_id)) = scheduled_run {
+                    if crate::scheduled_runs::open_run_id(conn, owner, session_id)? != Some(run_id)
+                    {
+                        return Err(crate::errors::AppError::Conflict(RUN_REPLACED));
+                    }
                     self.replace_scheduled_run(session_id, launcher, run_id);
                 }
                 if self.scheduled_run_is_closing(session_id) {
@@ -144,7 +149,10 @@ impl SessionManager {
         let (seq, content) = match stored {
             Ok(stored) => stored,
             Err(error) => {
-                if !matches!(error, crate::errors::AppError::Conflict(RUN_CLOSING)) {
+                if !matches!(
+                    error,
+                    crate::errors::AppError::Conflict(RUN_CLOSING | RUN_REPLACED)
+                ) {
                     error!("{PENDING_INPUT_PERSIST_FAILED}: input rejected before delivery for session {session_id}");
                     error!(
                         "{}: input requires a durable sanitized commit",
