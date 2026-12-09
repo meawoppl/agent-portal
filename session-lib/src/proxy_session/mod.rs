@@ -23,6 +23,7 @@ use shared::{ProxyToServer, ServerToProxy, SessionEndpoint};
 /// Permission response data routed from the portal to an agent session.
 #[derive(Debug)]
 pub struct PermissionResponseData {
+    pub human_decision: Option<shared::HumanDecision>,
     pub request_id: String,
     pub allow: bool,
     pub input: Option<serde_json::Value>,

@@ -115,18 +115,26 @@ async fn turn_permission_delivery_and_reconnect_replay() {
         })
         .await
         .unwrap();
-    let permission = receive::<ClientEndpoint>(
-        &mut browser,
-        |f| matches!(f, ServerToClient::PermissionRequest {request_id:id, ..} if id == &request_id),
-    )
+    let permission = receive::<ClientEndpoint>(&mut browser, |f| {
+        matches!(f, ServerToClient::PermissionRequest { .. })
+    })
     .await;
-    assert!(
-        matches!(permission, ServerToClient::PermissionRequest {input, tool_name, ..} if input == tool_input && tool_name == "Bash")
-    );
+    let ServerToClient::PermissionRequest {
+        request_id: checkpoint,
+        input,
+        tool_name,
+        ..
+    } = permission
+    else {
+        unreachable!()
+    };
+    assert_eq!(input, tool_input);
+    assert_eq!(tool_name, "Bash");
+    assert_ne!(checkpoint, request_id);
     browser
         .send(ClientToServer::PermissionResponse(
             PermissionResponseFields {
-                request_id: request_id.clone(),
+                request_id: checkpoint,
                 allow: true,
                 input: Some(tool_input.clone()),
                 permissions: vec![],

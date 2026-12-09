@@ -72,6 +72,7 @@ pub struct AppState {
     pub secrets: Arc<secrets::SecretsService>,
     pub(crate) browser_redaction: handlers::websocket::browser_redaction::BrowserRedaction,
     pub dev_mode: bool,
+    pub managed_human_checkpoints: bool,
     pub db_pool: DbPool,
     pub session_manager: SessionManager,
     /// HTTP/1.1 connection pool over session port-forward tunnels.
@@ -211,6 +212,7 @@ pub async fn run() -> anyhow::Result<()> {
         secrets: secrets.clone(),
         browser_redaction: Default::default(),
         dev_mode: args.dev_mode,
+        managed_human_checkpoints: config.managed_human_checkpoints,
         db_pool: pool,
         session_manager,
         forward_http_client,

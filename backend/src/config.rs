@@ -398,6 +398,7 @@ fn resolve_provider_vars(
 
 /// Server configuration parsed from environment variables.
 pub struct ServerConfig {
+    pub managed_human_checkpoints: bool,
     pub host: String,
     pub port: String,
     pub public_url: String,
@@ -707,6 +708,9 @@ impl ServerConfig {
             }
         };
 
+        let managed_human_checkpoints =
+            parse_or(&mut errors, "PORTAL_CODEX_MANAGED_CHECKPOINTS", false);
+
         // Fail fast: report every malformed variable at once rather than
         // silently using a default for each.
         if !errors.is_empty() {
@@ -725,6 +729,7 @@ impl ServerConfig {
         let jwt_secret = session_secret;
 
         Ok(ServerConfig {
+            managed_human_checkpoints,
             host,
             port,
             public_url,

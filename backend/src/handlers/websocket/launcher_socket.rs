@@ -498,11 +498,15 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
         None,
     );
 
+    let mut capabilities = vec![shared::SERVER_CAPABILITY_SYSTEM_STATS.to_string()];
+    if app_state.managed_human_checkpoints {
+        capabilities.push(shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS.into());
+    }
     // Send RegisterAck
     let _ = ws_sender
         .send(ServerToLauncher::LauncherRegisterAck {
             protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
-            capabilities: vec![shared::SERVER_CAPABILITY_SYSTEM_STATS.to_string()],
+            capabilities,
             success: true,
             launcher_id,
             error: None,

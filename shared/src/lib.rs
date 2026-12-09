@@ -51,6 +51,7 @@ pub const LAUNCHER_CAPABILITY_SUMMARIZE: &str = "launcher.summarize_v1";
 /// accepts `LauncherToServer::SystemStats` frames between heartbeats, so a
 /// launcher may report resource usage every few seconds instead of only on
 /// the 30 s heartbeat. Launchers never send the frame without seeing it.
+pub const SERVER_CAPABILITY_HUMAN_CHECKPOINTS: &str = "server.managed_human_checkpoints_v1";
 pub const SERVER_CAPABILITY_SYSTEM_STATS: &str = "server.system_stats";
 
 /// Default git-worktree branch shape for unnamed worktree launches:

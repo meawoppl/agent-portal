@@ -214,6 +214,7 @@ pub async fn handle_web_client_websocket(
                         app_state,
                         user_id,
                         Some(auth),
+                        false,
                     )
                     .instrument(request_span)
                 })
@@ -245,11 +246,25 @@ pub async fn handle_web_client_websocket(
         return StatusCode::FORBIDDEN.into_response();
     }
 
+    // Bearer and linked credentials may operate ordinary dashboard features.
+    // Only a signed home-browser cookie can attest to a managed decision.
+    let browser_consent = !headers.contains_key(axum::http::header::AUTHORIZATION)
+        && cookies
+            .signed(&app_state.cookie_key)
+            .get(shared::protocol::SESSION_COOKIE_NAME)
+            .and_then(|c| c.value().parse::<uuid::Uuid>().ok())
+            == Some(user_id);
     info!("Authenticated WebSocket upgrade for user: {}", user_id);
     let request_span = tracing::Span::current();
     ws.on_upgrade(move |socket| {
-        web_client_socket::handle_web_client_socket(socket, app_state, user_id, None)
-            .instrument(request_span)
+        web_client_socket::handle_web_client_socket(
+            socket,
+            app_state,
+            user_id,
+            None,
+            browser_consent,
+        )
+        .instrument(request_span)
     })
 }
 

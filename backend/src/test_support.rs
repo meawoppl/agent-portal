@@ -52,6 +52,7 @@ pub fn test_app_state(pool: DbPool) -> AppState {
         secrets: std::sync::Arc::new(crate::secrets::SecretsService::disabled()),
         browser_redaction: Default::default(),
         dev_mode: false,
+        managed_human_checkpoints: false,
         db_pool: pool,
         forward_http_client: crate::handlers::forward_client::ForwardHttpClient::new(
             session_manager.clone(),

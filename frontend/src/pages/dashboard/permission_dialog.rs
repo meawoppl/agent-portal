@@ -16,6 +16,8 @@ use super::types::{
 pub struct PermissionDialogProps {
     /// The pending permission request to display
     pub permission: PendingPermission,
+    pub on_managed_decision: Callback<shared::ClientToServer>,
+    pub home_browser: bool,
     /// Currently selected option index (for single-question or standard permissions)
     pub selected: usize,
     /// For multi-select questions: which options are selected (per question)
@@ -68,6 +70,29 @@ pub struct PermissionDialogProps {
 #[function_component(PermissionDialog)]
 pub fn permission_dialog(props: &PermissionDialogProps) -> Html {
     let perm = &props.permission;
+
+    if perm.requires_fresh_human_decision() {
+        let preview = format_permission_input(&perm.tool_name, &perm.input);
+        return html! {
+            <CollapsiblePrompt icon="⚠️" title="Managed checkpoint" summary={perm.tool_name.clone()}
+                dialog_ref={props.dialog_ref.clone()} onkeydown={Callback::noop()}>
+                <div class="permission-body"><pre class="permission-input">{preview}</pre></div>
+                if props.home_browser {
+                    <div class="permission-options">
+                        {for [(shared::HumanDecision::Allow, "Allow once"), (shared::HumanDecision::Deny, "Deny once"), (shared::HumanDecision::Cancel, "Cancel")].into_iter().map(|(decision,label)| {
+                            // Bind the click to the exact card that was displayed.
+                            // A replacement prompt can never inherit this answer.
+                            let checkpoint = perm.request_id.clone();
+                            let onclick = props.on_managed_decision.reform(move |_| shared::ClientToServer::ManagedPermissionResponse {request_id: checkpoint.clone(), decision});
+                            html! { <button type="button" class="permission-option" {onclick}>{label}</button> }
+                        })}
+                    </div>
+                } else {
+                    <p>{"Open the home portal in a signed-in browser to answer this checkpoint."}</p>
+                }
+            </CollapsiblePrompt>
+        };
+    }
 
     // Check if this is an AskUserQuestion
     if perm.tool_name == "AskUserQuestion" {
@@ -281,11 +306,6 @@ fn render_standard_permission(props: &PermissionDialogProps) -> Html {
             {onkeydown}
         >
             <div class="permission-body">
-                if perm.requires_fresh_human_decision() {
-                    <div class="permission-checkpoint" role="status">
-                        { "Managed checkpoint — a fresh human decision is required. This choice applies once and cannot be remembered." }
-                    </div>
-                }
                 <div class="permission-tool">
                     <span class="tool-label">{ "Tool:" }</span>
                     <span class="tool-name">{ &perm.tool_name }</span>
