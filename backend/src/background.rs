@@ -248,6 +248,7 @@ pub async fn run_archive_sweep(app_state: Arc<AppState>) {
     let db_pool = app_state.db_pool.clone();
     match tokio::task::spawn_blocking(move || archive_pending_sessions(&db_pool, &runtime)).await {
         Ok(Ok((archived, failed))) => {
+            crate::operational_metrics::archive_result(Some((archived, failed)));
             if archived > 0 || failed > 0 {
                 tracing::info!(
                     "Archive sweep: {} session(s) archived, {} failed",
@@ -267,8 +268,14 @@ pub async fn run_archive_sweep(app_state: Arc<AppState>) {
                 }
             }
         }
-        Ok(Err(e)) => tracing::error!("{ARCHIVE_SWEEP_FAILED}: {e}"),
-        Err(e) => tracing::error!("archive sweep task panicked: {e}"),
+        Ok(Err(e)) => {
+            crate::operational_metrics::archive_result(None);
+            tracing::error!("{ARCHIVE_SWEEP_FAILED}: {e}");
+        }
+        Err(e) => {
+            crate::operational_metrics::archive_result(None);
+            tracing::error!("archive sweep task panicked: {e}");
+        }
     }
 }
 
@@ -1186,6 +1193,10 @@ pub async fn run_retention_cleanup(app_state: Arc<AppState>) {
 
     match result {
         Ok(Ok((age_deleted, count_deleted, retry))) => {
+            crate::operational_metrics::retention_result(Some((
+                age_deleted + count_deleted,
+                retry.len(),
+            )));
             for id in retry {
                 manager.queue_truncation(id);
             }
@@ -1198,6 +1209,7 @@ pub async fn run_retention_cleanup(app_state: Arc<AppState>) {
             }
         }
         failure => {
+            crate::operational_metrics::retention_result(None);
             for id in attempted_ids {
                 manager.queue_truncation(id);
             }
