@@ -53,13 +53,22 @@ impl LauncherConnectionSupervisor {
         self.continuations = None;
     }
 
-    pub fn replay_durable_launches(&mut self) {
+    pub fn replay_durable_launches(&mut self, supported: bool) {
         self.pending.retain(|delivery| {
-            !delivery
-                .durable_launch_id()
-                .is_some_and(|id| self.durable_launches.contains_key(&id))
+            let Some(id) = delivery.durable_launch_id() else {
+                return true;
+            };
+            if self.durable_launches.contains_key(&id) {
+                return false;
+            }
+            if !supported {
+                self.cancelled_launches.push(id);
+            }
+            supported
         });
-        self.pending.extend(self.durable_launches.values().cloned());
+        if supported {
+            self.pending.extend(self.durable_launches.values().cloned());
+        }
     }
 
     pub fn observe(&mut self, message: &shared::ServerToLauncher) {
@@ -115,9 +124,9 @@ impl LauncherConnectionSupervisor {
         self.pending.extend(deliveries);
     }
 
-    /// A failed send may have reached the peer. Never resend that operation,
-    /// nor its remaining frames (which may falsely acknowledge an injection).
-    /// Preserve all later, untouched operations for the next connection.
+    /// A failed send may have reached the peer. Only operations with durable
+    /// identities can be reconciled after a write failure. Preserve untouched
+    /// operations for the next connection.
     pub async fn flush<E: std::fmt::Display>(
         &mut self,
         mut send: impl AsyncFnMut(LauncherToServer) -> Result<(), E>,
@@ -386,13 +395,21 @@ mod tests {
                 .await
         );
         supervisor.reconnect();
-        supervisor.replay_durable_launches();
+        supervisor.replay_durable_launches(true);
         assert!(
             supervisor
                 .flush(async |_| -> Result<(), &str> { panic!("await authoritative sync") })
                 .await
         );
 
+        supervisor.reconnect();
+        supervisor.replay_durable_launches(false);
+        assert!(
+            supervisor.pending.is_empty(),
+            "legacy peer cannot safely replay a durable launch"
+        );
+        supervisor.reconnect();
+        supervisor.replay_durable_launches(true);
         supervisor.observe(&shared::ServerToLauncher::ScheduleSync {
             tasks: vec![original],
         });
@@ -417,7 +434,7 @@ mod tests {
             },
         });
         supervisor.reconnect();
-        supervisor.replay_durable_launches();
+        supervisor.replay_durable_launches(true);
         assert!(supervisor.pending.is_empty());
         assert!(supervisor.durable_launches.is_empty());
     }

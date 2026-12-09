@@ -286,9 +286,7 @@ pub async fn run_launcher_loop(
                         .any(|cap| cap == shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS),
                 );
                 supervisor.reconnect();
-                if durable_launch {
-                    supervisor.replay_durable_launches();
-                }
+                supervisor.replay_durable_launches(durable_launch);
 
                 // Background native reads return through this connection-owned
                 // queue so history copying never blocks heartbeats or controls.
