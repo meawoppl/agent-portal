@@ -78,19 +78,9 @@ fn route_portal_input(
     input_tx: &mpsc::UnboundedSender<PortalInput>,
     wiggum_tx: &mpsc::UnboundedSender<PortalInput>,
 ) -> WsMessageResult {
-    let label = if ack.is_some() { "seq_input" } else { "input" };
-    let seq_part = ack
-        .as_ref()
-        .map(|a| format!(" seq={}", a.seq))
-        .unwrap_or_default();
+    debug!(?client_msg_id, seq = ?ack.as_ref().map(|a| a.seq), ?send_mode, "routing portal input");
     match classify_portal_input(content, send_mode, reasoning_effort, ack, client_msg_id) {
         RoutedPortalInput::Wiggum(input) => {
-            debug!(
-                "→ [{}/wiggum]{} {}",
-                label,
-                seq_part,
-                truncate(&input.text, 80)
-            );
             // Only send to wiggum_tx — the select loop sets state and sends prompt atomically
             if wiggum_tx.send(input).is_err() {
                 error!("Failed to send wiggum activation");
@@ -98,7 +88,6 @@ fn route_portal_input(
             }
         }
         RoutedPortalInput::Input(input) => {
-            debug!("→ [{}]{} {}", label, seq_part, truncate(&input.text, 80));
             if input_tx.send(input).is_err() {
                 error!("Failed to send input to channel");
                 return WsMessageResult::Disconnect;

@@ -1975,6 +1975,7 @@ impl SessionView {
                 message,
                 queued,
             } => {
+                log::debug!("Input {client_msg_id}: {stage:?}");
                 // Terminal outcome — the backend has taken responsibility
                 // (accepted) or given up (failed); either way stop tracking it
                 // for resend so a later reconnect won't re-deliver.
