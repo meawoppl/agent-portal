@@ -632,8 +632,15 @@ fn is_transcript_noise(frame: &AgentFrame) -> bool {
         // `init` restates the model, CLI version and tool counts at every
         // agent start; the header carries the model. `task_progress` ticks
         // render nothing, so they must not split the run they land in.
+        // `task_updated` and `background_tasks_changed` are task-state
+        // bookkeeping; `task_started` / `task_notification` are the cards.
         AgentFrame::Claude(ClaudeMessage::System(msg)) => {
             msg.subtype.as_str() == "commands_changed"
+                || matches!(
+                    msg.subtype,
+                    shared::SystemSubtype::TaskUpdated
+                        | shared::SystemSubtype::BackgroundTasksChanged
+                )
                 || msg.is_vcs_state_changed()
                 || msg.is_init()
                 || msg.is_task_progress()
