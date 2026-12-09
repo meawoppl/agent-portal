@@ -139,6 +139,39 @@ pub fn verify_session_mutator(
         .ok_or(AppError::NotFound("Session not found"))
 }
 
+/// Hold the authority used by a managed decision through its claim transaction.
+/// A role update or removal committed before the lock is checked is observed;
+/// one racing an accepted decision waits until the audit receipt commits.
+pub(crate) fn lock_checkpoint_mutator(
+    conn: &mut diesel::PgConnection,
+    session: Uuid,
+    actor: Uuid,
+) -> QueryResult<bool> {
+    use crate::schema::{session_members, sessions};
+    let owner = sessions::table
+        .find(session)
+        .select(sessions::user_id)
+        .for_share()
+        .first::<Uuid>(conn)
+        .optional()?;
+    match owner {
+        None => Ok(false),
+        Some(id) if id == actor => Ok(true),
+        Some(_) => {
+            let role = session_members::table
+                .filter(session_members::session_id.eq(session))
+                .filter(session_members::user_id.eq(actor))
+                .select(session_members::role)
+                .for_share()
+                .first::<String>(conn)
+                .optional()?;
+            Ok(role
+                .and_then(|role| role.parse::<SessionRole>().ok())
+                .is_some_and(SessionRole::can_mutate))
+        }
+    }
+}
+
 /// WebSocket-facing check: returns true if the user may mutate the session.
 ///
 /// Re-queried on each mutating message rather than cached on the connection

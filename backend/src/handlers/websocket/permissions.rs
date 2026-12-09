@@ -189,6 +189,13 @@ pub(super) fn handle_permission_response(
     manager
         .with_permission_proxy(key, None, |proxy| {
             let request = conn.transaction::<_, diesel::result::Error, _>(|conn| {
+                if human.is_some()
+                    && !crate::handlers::session_access::lock_checkpoint_mutator(
+                        conn, session_id, actor,
+                    )?
+                {
+                    return Ok(None);
+                }
                 let native = diesel::delete(
                     pending::table
                         .find(checkpoint)
@@ -541,6 +548,19 @@ mod db_tests {
         assert!(!decide(original));
         let current = issue(second);
         assert_ne!(original, current);
+        let revoked = insert_user(&mut conn, "revoked-checkpoint-actor");
+        assert!(!handle_permission_response(
+            &manager,
+            &key,
+            session.id,
+            &pool,
+            revoked.id,
+            BrowserDecision::Human {
+                checkpoint: current.to_string(),
+                decision: shared::HumanDecision::Allow
+            }
+        )
+        .unwrap());
         assert!(!decide(original));
         handle_permission_cancelled(
             &manager,
