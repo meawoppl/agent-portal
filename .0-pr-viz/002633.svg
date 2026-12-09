@@ -28,7 +28,9 @@
 <rect x="1040" y="775" width="900" height="155" rx="12" fill="#1e202e" stroke="#9ece6a"/>
 <text x="1074" y="824" font-size="28" fill="#7aa2f7" >EndScheduledRun targets that exact run</text>
 <text x="1074" y="865" font-size="23" fill="#a9b1d6" >The launcher reports the terminal outcome or timeout.</text>
-<text x="89" y="1036" font-size="23" fill="#f7768e">A missing firing leaves the last-run timestamp stale.</text>
-<text x="1074" y="1036" font-size="23" fill="#e0af68">Recent Runs flags a task after a missed cron slot.</text>
+<text x="89" y="1016" font-size="23" fill="#f7768e">A missing firing leaves the last-run timestamp stale.</text>
+<text x="1074" y="1016" font-size="23" fill="#e0af68">Recent Runs flags a task after a missed cron slot.</text>
+<text x="89" y="1060" font-size="23" fill="#f7768e">A deleted fresh session takes its run history with it.</text>
+<text x="1074" y="1060" font-size="23" fill="#9ece6a">The run record keeps outcome, duration, and turns.</text>
 <text x="55" y="1172" font-size="22" fill="#565f89" >Automatic shutdown requires a current launcher and a matched terminal frame. Unmatched work falls back to the time limit.</text>
 </svg>
