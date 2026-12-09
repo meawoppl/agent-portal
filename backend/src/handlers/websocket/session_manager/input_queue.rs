@@ -24,6 +24,13 @@ use crate::models::NewPendingInput;
 
 use super::pending_queue::Sent;
 use super::SessionManager;
+use crate::handlers::websocket::continuations::{self, ContinuationClaim, ContinuationInput};
+
+#[derive(Clone, Copy)]
+enum InputOperation {
+    Scheduled(super::ScheduledInputRun),
+    Continuation(ContinuationInput),
+}
 
 /// Outcome of [`SessionManager::enqueue_input`].
 pub(crate) struct EnqueueOutcome {
@@ -71,6 +78,50 @@ impl SessionManager {
         input: EnqueueInput,
         scheduled_run: Option<super::ScheduledInputRun>,
     ) -> EnqueueOutcome {
+        self.enqueue_operation(
+            db_pool,
+            session_key,
+            session_id,
+            input,
+            scheduled_run.map(InputOperation::Scheduled),
+        )
+        .unwrap_or(EnqueueOutcome {
+            seq: 0,
+            delivered: false,
+            live: false,
+            persisted: false,
+            durable: false,
+        })
+    }
+
+    pub(in crate::handlers::websocket) fn enqueue_continuation(
+        &self,
+        db_pool: &DbPool,
+        session_id: Uuid,
+        continuation: ContinuationInput,
+    ) -> Result<EnqueueOutcome, crate::errors::AppError> {
+        self.enqueue_operation(
+            db_pool,
+            &session_id.to_string(),
+            session_id,
+            EnqueueInput {
+                content: serde_json::Value::Null,
+                send_mode: None,
+                reasoning_effort: None,
+                client_msg_id: None,
+            },
+            Some(InputOperation::Continuation(continuation)),
+        )
+    }
+
+    fn enqueue_operation(
+        &self,
+        db_pool: &DbPool,
+        session_key: &str,
+        session_id: Uuid,
+        input: EnqueueInput,
+        operation: Option<InputOperation>,
+    ) -> Result<EnqueueOutcome, crate::errors::AppError> {
         use crate::schema::{pending_inputs, sessions};
         const RUN_CLOSING: &str = "Scheduled run is closing";
         const RUN_REPLACED: &str = "Scheduled run is no longer current";
@@ -82,16 +133,48 @@ impl SessionManager {
             client_msg_id,
         } = input;
 
-        let stored = (|| -> Result<(i64, serde_json::Value), crate::errors::AppError> {
+        let scheduled_run = match operation {
+            Some(InputOperation::Scheduled(run)) => Some(run),
+            _ => None,
+        };
+        let continuation = match operation {
+            Some(InputOperation::Continuation(input)) => Some(input),
+            _ => None,
+        };
+
+        let stored = (|| -> Result<(i64, Option<serde_json::Value>), crate::errors::AppError> {
             let mut conn = db_pool.get()?;
             conn.transaction(|conn| {
                 crate::secrets::redaction::lock_generation(conn)?;
-                let owner = sessions::table
-                    .find(session_id)
-                    .select(sessions::user_id)
-                    .first::<Uuid>(conn)?;
-                let rules = crate::secrets::redaction::snapshot_for_user(conn, owner)?;
                 let mut content = content;
+                let owner = if let Some(input) = continuation {
+                    let (owner, launcher, paused) = sessions::table
+                        .find(session_id)
+                        .select((sessions::user_id, sessions::launcher_id, sessions::paused))
+                        .for_update()
+                        .first::<(Uuid, Option<Uuid>, bool)>(conn)
+                        .optional()?
+                        .ok_or(crate::errors::AppError::NotFound("continuation session"))?;
+                    if owner != input.user_id || launcher != Some(input.launcher_id) {
+                        return Err(crate::errors::AppError::Forbidden);
+                    }
+                    match continuations::claim_input(conn, input, session_id)? {
+                        ContinuationClaim::AlreadyApplied(seq) => return Ok((seq, None)),
+                        ContinuationClaim::Apply(prompt) => {
+                            if paused {
+                                return Err(crate::errors::AppError::Forbidden);
+                            }
+                            content = shared::PortalMessage::automated_prompt(prompt).to_json();
+                        }
+                    }
+                    owner
+                } else {
+                    sessions::table
+                        .find(session_id)
+                        .select(sessions::user_id)
+                        .first::<Uuid>(conn)?
+                };
+                let rules = crate::secrets::redaction::snapshot_for_user(conn, owner)?;
                 rules.redact_agent_json(&mut content);
                 let seq = diesel::update(sessions::table.find(session_id))
                     .set((
@@ -142,7 +225,10 @@ impl SessionManager {
                 if let Some(run) = track_run {
                     self.track_scheduled_input(session_id, run, seq);
                 }
-                Ok((seq, content))
+                if let Some(input) = continuation {
+                    continuations::commit_input(conn, input, seq)?;
+                }
+                Ok((seq, Some(content)))
             })
         })();
         let (seq, content) = match stored {
@@ -151,6 +237,8 @@ impl SessionManager {
                 if !matches!(
                     error,
                     crate::errors::AppError::Conflict(RUN_CLOSING | RUN_REPLACED)
+                        | crate::errors::AppError::Forbidden
+                        | crate::errors::AppError::NotFound(_)
                 ) {
                     error!("{PENDING_INPUT_PERSIST_FAILED}: input rejected before delivery for session {session_id}");
                     error!(
@@ -158,15 +246,22 @@ impl SessionManager {
                         crate::markers::SECRET_REDACTION_FAILED
                     );
                 }
-                return EnqueueOutcome {
-                    seq: 0,
-                    delivered: false,
-                    live: false,
-                    persisted: false,
-                    durable: false,
-                };
+                return Err(error);
             }
         };
+
+        let Some(content) = content else {
+            return Ok(EnqueueOutcome {
+                seq,
+                delivered: false,
+                live: false,
+                persisted: true,
+                durable: true,
+            });
+        };
+        if let Some(input) = continuation {
+            continuations::broadcast_applied(self, session_id, input.id);
+        }
 
         self.mark_turn_input_delivered(session_id);
         let (content, automated) = shared::PortalMessage::input_wire_parts(content);
@@ -195,12 +290,12 @@ impl SessionManager {
             )
         };
 
-        EnqueueOutcome {
+        Ok(EnqueueOutcome {
             seq,
             delivered: true,
             live: sent == Sent::Live,
             persisted: true,
             durable: true,
-        }
+        })
     }
 }

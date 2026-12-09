@@ -242,6 +242,74 @@ pub fn schedule_limit_continuation(
     );
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ContinuationInput {
+    pub id: Uuid,
+    pub launcher_id: Uuid,
+    pub user_id: Uuid,
+}
+
+pub(super) enum ContinuationClaim {
+    AlreadyApplied(i64),
+    Apply(String),
+}
+
+/// The caller holds the session row lock and commits this with pending_inputs.
+pub(super) fn claim_input(
+    conn: &mut diesel::PgConnection,
+    input: ContinuationInput,
+    session_id: Uuid,
+) -> Result<ContinuationClaim, crate::errors::AppError> {
+    use crate::{errors::AppError, schema::session_continuations as c};
+    let row = c::table
+        .find(input.id)
+        .filter(c::session_id.eq(session_id))
+        .filter(c::user_id.eq(input.user_id))
+        .filter(c::launcher_id.eq(input.launcher_id))
+        .select((c::status, c::prompt, c::reset_at, c::applied_input_seq))
+        .for_update()
+        .first::<(String, String, DateTime<Utc>, Option<i64>)>(conn)
+        .optional()?
+        .ok_or(AppError::NotFound("continuation"))?;
+    if let Some(seq) = row.3 {
+        return Ok(ContinuationClaim::AlreadyApplied(seq));
+    }
+    if row.0 != ContinuationStatus::Scheduled.as_str() || row.2 > Utc::now() {
+        return Err(AppError::Forbidden);
+    }
+    Ok(ContinuationClaim::Apply(row.1))
+}
+
+pub(super) fn commit_input(
+    conn: &mut diesel::PgConnection,
+    input: ContinuationInput,
+    seq: i64,
+) -> QueryResult<()> {
+    use crate::schema::session_continuations as c;
+
+    diesel::update(c::table.find(input.id))
+        .set((
+            c::status.eq(ContinuationStatus::Fired.as_str()),
+            c::applied_input_seq.eq(seq),
+            c::fired_at.eq(diesel::dsl::now),
+            c::updated_at.eq(diesel::dsl::now),
+            c::last_error.eq(None::<String>),
+        ))
+        .execute(conn)?;
+    Ok(())
+}
+
+pub(super) fn broadcast_applied(manager: &SessionManager, session_id: Uuid, continuation_id: Uuid) {
+    manager.broadcast_to_web_clients(
+        &session_id.to_string(),
+        ServerToClient::ContinuationStatus {
+            continuation_id,
+            status: ContinuationStatus::Fired.as_str().into(),
+            message: None,
+        },
+    );
+}
+
 pub fn mark_continuation_fired(
     app_state: &AppState,
     launcher_id: Uuid,
@@ -298,7 +366,8 @@ fn update_terminal_status(
             .filter(session_continuations::id.eq(continuation_id))
             .filter(session_continuations::session_id.eq(session_id))
             .filter(session_continuations::user_id.eq(user_id))
-            .filter(session_continuations::launcher_id.eq(launcher_id)),
+            .filter(session_continuations::launcher_id.eq(launcher_id))
+            .filter(session_continuations::applied_input_seq.is_null()),
     )
     .set((
         session_continuations::status.eq(status.as_str()),
