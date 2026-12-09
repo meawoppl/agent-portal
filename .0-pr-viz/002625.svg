@@ -44,8 +44,8 @@
   <text x="104" y="784" font-size="22" fill="#a9b1d6">messages.css: .grouped-message-part &gt; [class] { margin-block: 0 }   specificity 0-2-0</text>
   <text x="104" y="820" font-size="22" fill="#f7768e">portal-style.css: .claude-message.assistant-message { margin-bottom: 1rem }   also 0-2-0, loads last, wins</text>
   <text x="104" y="856" font-size="22" fill="#f7768e">portal-style.css: its .message-body padding 0.25rem 0 0.65rem applied inside groups too</text>
-  <text x="104" y="906" font-size="22" fill="#9ece6a">fix: .grouped-message-part &gt; .claude-message.assistant-message { margin-block: 0 }</text>
-  <text x="104" y="942" font-size="22" fill="#9ece6a">and its &gt; .message-body { padding-block: 0 }   (0-3-0)</text>
+  <text x="104" y="906" font-size="22" fill="#9ece6a">fix: .grouped-message-part &gt; .claude-message.assistant-message { margin-block: 0 }   (0-3-0)</text>
+  <text x="104" y="942" font-size="22" fill="#9ece6a">and its &gt; .message-body { padding-block: 0 }   (0-4-0)</text>
 
   <text x="55" y="1172" font-size="22" fill="#565f89">Only Codex groups nest assistant messages; Claude, Muse and Antigravity catalogs measure unchanged.</text>
 </svg>
