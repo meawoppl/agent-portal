@@ -96,6 +96,7 @@ pub fn record_started(
     task_id: Uuid,
     session_id: Uuid,
     run_id: Option<Uuid>,
+    report_required: bool,
 ) -> QueryResult<()> {
     conn.transaction(|conn| {
         if let Some(run_id) = run_id {
@@ -129,6 +130,7 @@ pub fn record_started(
                 scheduled_task_runs::task_id.eq(task_id),
                 scheduled_task_runs::user_id.eq(user_id),
                 scheduled_task_runs::session_id.eq(session_id),
+                scheduled_task_runs::report_required.eq(report_required),
             ))
             .on_conflict_do_nothing()
             .execute(conn)?;
@@ -159,6 +161,7 @@ pub struct RunRecord {
     pub exit_code: Option<i32>,
     pub outcome: Option<String>,
     pub turns: Option<i32>,
+    pub reported_success: Option<bool>,
 }
 
 /// A task's most recent runs, newest first.
@@ -217,6 +220,13 @@ pub fn record_completed(
     conn: &mut PgConnection,
     run: &CompletedRun,
 ) -> QueryResult<Option<ScheduledRunOutcome>> {
+    conn.transaction(|conn| close_run(conn, run))
+}
+
+fn close_run(
+    conn: &mut PgConnection,
+    run: &CompletedRun,
+) -> QueryResult<Option<ScheduledRunOutcome>> {
     let now = Utc::now().naive_utc();
     let duration_secs = run.duration_secs.min(MAX_REPORTED_DURATION_SECS);
     let mut open = scheduled_task_runs::table
@@ -260,6 +270,19 @@ pub fn record_completed(
     let outcome = run
         .outcome
         .unwrap_or_else(|| derive_outcome(&evidence, duration_secs, run.max_runtime_minutes));
+    let (required, report) = scheduled_task_runs::table
+        .find(id)
+        .select((
+            scheduled_task_runs::report_required,
+            scheduled_task_runs::reported_success,
+        ))
+        .for_update()
+        .first(conn)?;
+    let outcome = match (outcome, required, report) {
+        (ScheduledRunOutcome::Finished, _, Some(false)) => ScheduledRunOutcome::Errored,
+        (ScheduledRunOutcome::Finished, true, None) => ScheduledRunOutcome::MissingReport,
+        _ => outcome,
+    };
     let turns = run
         .turns
         .map(|t| i32::try_from(t).unwrap_or(i32::MAX))
@@ -281,6 +304,40 @@ pub fn record_completed(
     ))
     .execute(conn)?;
     Ok((closed > 0).then_some(outcome))
+}
+
+pub(crate) fn report_state(conn: &mut PgConnection, id: Uuid) -> QueryResult<(bool, Option<bool>)> {
+    scheduled_task_runs::table
+        .find(id)
+        .select((
+            scheduled_task_runs::report_required,
+            scheduled_task_runs::reported_success,
+        ))
+        .first(conn)
+}
+
+/// The first receipt wins. Repeating the same receipt is idempotent.
+pub(crate) fn record_report(
+    conn: &mut PgConnection,
+    session_id: Uuid,
+    id: Uuid,
+    status: shared::api::ScheduledReportStatus,
+) -> QueryResult<bool> {
+    let success = matches!(status, shared::api::ScheduledReportStatus::Success);
+    let run = scheduled_task_runs::table
+        .find(id)
+        .filter(scheduled_task_runs::session_id.eq(session_id))
+        .filter(scheduled_task_runs::report_required)
+        .filter(scheduled_task_runs::ended_at.is_null())
+        .filter(
+            scheduled_task_runs::reported_success
+                .is_null()
+                .or(scheduled_task_runs::reported_success.eq(success)),
+        );
+    Ok(diesel::update(run)
+        .set(scheduled_task_runs::reported_success.eq(success))
+        .execute(conn)?
+        == 1)
 }
 
 #[cfg(test)]
@@ -391,8 +448,8 @@ mod tests {
             let task_id = task(&mut conn, user.id);
             let session = insert_session(&mut conn, user.id, "run");
 
-            record_started(&mut conn, user.id, task_id, session.id, None).unwrap();
-            record_started(&mut conn, user.id, task_id, session.id, None).unwrap();
+            record_started(&mut conn, user.id, task_id, session.id, None, false).unwrap();
+            record_started(&mut conn, user.id, task_id, session.id, None, false).unwrap();
             assert_eq!(outcomes(&mut conn, task_id), vec![None]);
             assert!(open_run_id(&mut conn, user.id, session.id)
                 .unwrap()
@@ -442,7 +499,7 @@ mod tests {
             let task_id = task(&mut conn, user.id);
             let session = insert_session(&mut conn, user.id, "run");
             let open = Uuid::new_v4();
-            record_started(&mut conn, user.id, task_id, session.id, Some(open)).unwrap();
+            record_started(&mut conn, user.id, task_id, session.id, Some(open), false).unwrap();
 
             let mut stale = completion(user.id, task_id, session.id);
             stale.run_id = Some(open);
@@ -453,6 +510,7 @@ mod tests {
                 task_id,
                 session.id,
                 Some(Uuid::new_v4()),
+                false,
             )
             .unwrap();
 
@@ -474,11 +532,11 @@ mod tests {
             let session = insert_session(&mut conn, user.id, "run");
             let (orphan, next) = (Uuid::new_v4(), Uuid::new_v4());
 
-            record_started(&mut conn, user.id, task_id, session.id, Some(orphan)).unwrap();
-            record_started(&mut conn, user.id, task_id, session.id, Some(next)).unwrap();
-            record_started(&mut conn, user.id, task_id, session.id, Some(next)).unwrap();
+            record_started(&mut conn, user.id, task_id, session.id, Some(orphan), false).unwrap();
+            record_started(&mut conn, user.id, task_id, session.id, Some(next), false).unwrap();
+            record_started(&mut conn, user.id, task_id, session.id, Some(next), false).unwrap();
             // A late duplicate start for the old run cannot close the next.
-            record_started(&mut conn, user.id, task_id, session.id, Some(orphan)).unwrap();
+            record_started(&mut conn, user.id, task_id, session.id, Some(orphan), false).unwrap();
             assert_eq!(
                 open_run_id(&mut conn, user.id, session.id).unwrap(),
                 Some(next)
@@ -494,6 +552,108 @@ mod tests {
                 record_completed(&mut conn, &done).unwrap(),
                 Some(ScheduledRunOutcome::Finished)
             );
+        }
+
+        #[test]
+        fn required_report_is_first_write_wins_and_missing_report_is_not_success() {
+            use shared::api::ScheduledReportStatus::{Failure, Success};
+            let Some(pool) = shared_pool() else { return };
+            let mut conn = pool.get().unwrap();
+            let user = insert_user(&mut conn, "required_report");
+            let task_id = task(&mut conn, user.id);
+            let session = insert_session(&mut conn, user.id, "run");
+            let mut done = completion(user.id, task_id, session.id);
+            let run_id = Uuid::new_v4();
+            done.run_id = Some(run_id);
+            record_started(&mut conn, user.id, task_id, session.id, Some(run_id), true).unwrap();
+            assert!(!record_report(&mut conn, Uuid::new_v4(), run_id, Success).unwrap());
+            assert!(record_report(&mut conn, session.id, run_id, Failure).unwrap());
+            assert!(record_report(&mut conn, session.id, run_id, Failure).unwrap());
+            assert!(!record_report(&mut conn, session.id, run_id, Success).unwrap());
+            assert_eq!(
+                record_completed(&mut conn, &done).unwrap(),
+                Some(ScheduledRunOutcome::Errored)
+            );
+
+            let next = Uuid::new_v4();
+            done.run_id = Some(next);
+            record_started(&mut conn, user.id, task_id, session.id, Some(next), true).unwrap();
+            assert_eq!(
+                record_completed(&mut conn, &done).unwrap(),
+                Some(ScheduledRunOutcome::MissingReport)
+            );
+            assert!(!record_report(&mut conn, session.id, next, Success).unwrap());
+            let failed = Uuid::new_v4();
+            done.run_id = Some(failed);
+            done.outcome = Some(ScheduledRunOutcome::Errored);
+            record_started(&mut conn, user.id, task_id, session.id, Some(failed), true).unwrap();
+            assert_eq!(
+                record_completed(&mut conn, &done).unwrap(),
+                Some(ScheduledRunOutcome::Errored)
+            );
+        }
+
+        #[tokio::test]
+        async fn cli_report_requires_the_calling_sessions_bound_token() {
+            use crate::handlers::proxy_tokens::{
+                issue_proxy_token, link_token_to_session, TokenPersist, LAUNCH_TOKEN_NAME,
+            };
+            use axum::{
+                extract::{Path, State},
+                http::{HeaderMap, StatusCode},
+                Json,
+            };
+            use shared::api::{ScheduledReportRequest, ScheduledReportStatus};
+            use std::sync::Arc;
+
+            let Some(pool) = shared_pool() else { return };
+            let app = Arc::new(crate::test_support::test_app_state(pool.clone()));
+            let mut conn = pool.get().unwrap();
+            let user = insert_user(&mut conn, "report_auth");
+            let task_id = task(&mut conn, user.id);
+            let session = insert_session(&mut conn, user.id, "run");
+            let other = insert_session(&mut conn, user.id, "other");
+            let run_id = Uuid::new_v4();
+            record_started(&mut conn, user.id, task_id, session.id, Some(run_id), true).unwrap();
+            let issue = |conn: &mut PgConnection, bound_session| {
+                let token = issue_proxy_token(
+                    conn,
+                    app.jwt_secret.as_bytes(),
+                    user.id,
+                    TokenPersist::Create {
+                        name: LAUNCH_TOKEN_NAME,
+                    },
+                    None,
+                )
+                .unwrap()
+                .token;
+                link_token_to_session(conn, &token, bound_session);
+                let mut headers = HeaderMap::new();
+                headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+                headers
+            };
+            let wrong = issue(&mut conn, other.id);
+            let right = issue(&mut conn, session.id);
+            drop(conn);
+            let request = || {
+                Json(ScheduledReportRequest {
+                    run_id,
+                    status: ScheduledReportStatus::Success,
+                })
+            };
+            use crate::handlers::agent_comms::post_scheduled_report;
+            assert!(matches!(
+                post_scheduled_report(State(app.clone()), Path(session.id), wrong, request()).await,
+                Err(crate::errors::AppError::Forbidden)
+            ));
+            assert_eq!(
+                post_scheduled_report(State(app.clone()), Path(session.id), right, request())
+                    .await
+                    .unwrap(),
+                StatusCode::NO_CONTENT
+            );
+            let mut conn = pool.get().unwrap();
+            assert_eq!(report_state(&mut conn, run_id).unwrap(), (true, Some(true)));
         }
 
         #[test]

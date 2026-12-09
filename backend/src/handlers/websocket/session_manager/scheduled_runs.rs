@@ -15,6 +15,14 @@ pub(crate) struct ScheduledInputRun {
     pub generation: u64,
     pub id: Uuid,
     pub continues: bool,
+    pub report_required: bool,
+}
+
+#[derive(Clone, Copy)]
+enum ReportReminder {
+    NotSent,
+    Enqueuing,
+    Sent(i64),
 }
 
 pub(super) struct ActiveRun {
@@ -24,6 +32,7 @@ pub(super) struct ActiveRun {
     turns: u32,
     last_error: bool,
     closing: bool,
+    reminder: ReportReminder,
 }
 
 impl ActiveRun {
@@ -69,6 +78,7 @@ impl SessionManager {
             turns: 0,
             last_error: false,
             closing: false,
+            reminder: ReportReminder::NotSent,
         };
         let mut existing = run.or_insert_with(new_run);
         if existing.identity.id != identity.id {
@@ -152,6 +162,10 @@ impl SessionManager {
             return;
         }
         let Ok(mut conn) = pool.get() else { return };
+        enum Decision {
+            Remind(ScheduledInputRun),
+            Stop(Uuid, Uuid, bool, u32),
+        }
         let decision = conn.transaction::<_, diesel::result::Error, _>(|conn| {
             let latest = sessions::table
                 .find(session_id)
@@ -171,24 +185,70 @@ impl SessionManager {
             if !run.drained(latest) {
                 return Ok(None);
             }
+            if run.identity.report_required
+                && !run.last_error
+                && crate::scheduled_runs::report_state(conn, run.identity.id)?
+                    .1
+                    .is_none()
+            {
+                match run.reminder {
+                    ReportReminder::NotSent => {
+                        run.reminder = ReportReminder::Enqueuing;
+                        return Ok(Some(Decision::Remind(run.identity)));
+                    }
+                    ReportReminder::Sent(seq) if latest >= seq => {}
+                    ReportReminder::Enqueuing | ReportReminder::Sent(_) => return Ok(None),
+                }
+            }
             run.closing = true;
-            Ok(Some((
+            Ok(Some(Decision::Stop(
                 run.identity.launcher,
                 run.identity.id,
                 run.last_error,
                 run.turns,
             )))
         });
-        if let Ok(Some((launcher, run_id, is_error, turns))) = decision {
-            self.send_to_launcher(
-                &launcher,
-                shared::ServerToLauncher::EndScheduledRun {
+        drop(conn);
+        match decision {
+            Ok(Some(Decision::Remind(run))) => {
+                let prompt = format!(
+                    "Portal has not received the required scheduled run outcome. Do not repeat the task. {}",
+                    shared::api::scheduled_report_instructions(run.id)
+                );
+                let queued = self.enqueue_input_with_run(
+                    pool,
+                    &session_id.to_string(),
                     session_id,
-                    run_id,
-                    is_error,
-                    turns,
-                },
-            );
+                    super::EnqueueInput {
+                        content: shared::PortalMessage::automated_prompt(prompt).to_json(),
+                        send_mode: None,
+                        reasoning_effort: None,
+                        client_msg_id: None,
+                    },
+                    Some(run),
+                );
+                if let Some(mut current) = self.scheduled_runs.get_mut(&session_id) {
+                    if current.identity.id == run.id {
+                        current.reminder = if queued.durable {
+                            ReportReminder::Sent(queued.seq)
+                        } else {
+                            ReportReminder::NotSent
+                        };
+                    }
+                }
+            }
+            Ok(Some(Decision::Stop(launcher, run_id, is_error, turns))) => {
+                self.send_to_launcher(
+                    &launcher,
+                    shared::ServerToLauncher::EndScheduledRun {
+                        session_id,
+                        run_id,
+                        is_error,
+                        turns,
+                    },
+                );
+            }
+            _ => {}
         }
     }
 
@@ -262,6 +322,7 @@ mod tests {
                 generation: 0,
                 id: Uuid::new_v4(),
                 continues: true,
+                report_required: false,
             },
             8,
         );
@@ -336,6 +397,7 @@ mod tests {
                 generation: 1,
                 id: run_id,
                 continues: true,
+                report_required: false,
             },
             1,
         );

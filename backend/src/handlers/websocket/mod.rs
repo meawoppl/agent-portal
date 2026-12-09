@@ -9,6 +9,7 @@ mod permissions;
 mod proxy_socket;
 mod registration;
 mod replay;
+mod scheduled_report;
 mod session_manager;
 mod tunnel_socket;
 mod tunnel_ticket;

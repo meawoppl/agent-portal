@@ -234,6 +234,10 @@ pub const HEAP_PROFILE_CAPTURED: &str = "HEAP_PROFILE_CAPTURED";
 /// timed REST refresh until the next successful invalidation sweep.
 pub const SESSION_LIST_WATCH_FAILED: &str = "SESSION_LIST_WATCH_FAILED";
 
+/// A committed assistant reply contained a scheduled outcome whose receipt could not be written.
+/// Restore DB access and inspect the run transcript for the reported outcome.
+pub const SCHEDULED_REPORT_PERSIST_FAILED: &str = "SCHEDULED_REPORT_PERSIST_FAILED";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,6 +269,7 @@ mod tests {
         PLUGIN_COMMAND_RECORD_FAILED,
         MEMBER_STATUS_FANOUT_FAILED,
         SESSION_LIST_WATCH_FAILED,
+        SCHEDULED_REPORT_PERSIST_FAILED,
         HEAP_PROFILE_CAPTURED,
     ];
 

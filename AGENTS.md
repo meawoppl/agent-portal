@@ -297,6 +297,7 @@ and a row here.**
 | `MEMBER_STATUS_FANOUT_FAILED` | Member fan-out (`websocket/member_status.rs`) when a session stopped running (failed launch, or its proxy disconnected) but its members couldn't be loaded; fails closed, telling no one beyond the owner's own launch result | DB/pool trouble or schema drift on `session_members`; members' lists show stale running status until refresh | Check DB health and the `session_members` schema |
 | `HEAP_PROFILE_CAPTURED` | Heap-profile watchdog (`heap_profile.rs`) when the backend's live heap reaches `PORTAL_HEAP_PROFILE_THRESHOLD_MB`, then each further 256 MiB; the line says whether the profile was written to `PORTAL_HEAP_PROFILE_DIR` | A memory spike in progress (bursts at rising sizes); the container's memory cap may kill the backend shortly after | Collect the `heap-*.pb.gz` files and read them with `go tool pprof -top <file>` to find the allocating code path |
 | `SESSION_LIST_WATCH_FAILED` | User WebSocket session-list revision query or worker failed | Session-list changes fall back to periodic REST refresh | Check database health and the session-list revision query |
+| `SCHEDULED_REPORT_PERSIST_FAILED` | Scheduled outcome receipt parsed from a committed assistant reply could not be saved | Database failure or missing migration | Restore DB access and inspect the run transcript for its reported outcome |
 
 A recurring `PENDING_INPUT_PERSIST_FAILED` right after a deploy almost always
 means schema drift (a migration recorded-but-not-applied) — see above. A one-off
@@ -575,6 +576,11 @@ were tried (#2480) and removed (#2548) at the owner's request: they interrupt
 sessions, and carrying context forward is what the agent's own compaction is
 for. Usage limits should surface as status (Throttled, reset time), not as
 Portal-authored prompts.
+
+Scheduled runs may receive one Portal-authored reminder to report success or
+failure after a normal terminal turn and an empty input queue. The reminder
+belongs to that run, asks only for its outcome, and never interrupts an active
+turn.
 
 ### WASM Compatibility Checklist
 

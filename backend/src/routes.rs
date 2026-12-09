@@ -385,6 +385,10 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             "/api/agent/sessions/{id}/document",
             post(handlers::agent_comms::show_document),
         )
+        .route(
+            "/api/agent/sessions/{id}/scheduled-report",
+            post(handlers::agent_comms::post_scheduled_report),
+        )
         // `agent-portal progress`: create/update/clear a live progress bar.
         .route(
             "/api/agent/sessions/{id}/progress",

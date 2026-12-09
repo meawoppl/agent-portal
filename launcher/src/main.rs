@@ -23,6 +23,7 @@ mod plugin_rpc;
 mod plugin_validate;
 mod process_manager;
 mod progress;
+mod scheduled_report;
 mod scheduler;
 mod secret;
 mod seppuku;
@@ -165,6 +166,11 @@ enum Command {
         /// Start a Markdown document folded to its header.
         #[arg(long)]
         collapsed: bool,
+    },
+    /// Report the outcome of the calling scheduled run.
+    Schedule {
+        #[command(subcommand)]
+        action: scheduled_report::ScheduleCommand,
     },
     /// Show or update a live progress bar in this session's web view.
     ///
@@ -738,6 +744,7 @@ async fn main() -> anyhow::Result<()> {
         }) => {
             return media::show(&file, title, collapsed).await;
         }
+        Some(Command::Schedule { action }) => return scheduled_report::run(action).await,
         Some(Command::Progress {
             value,
             label,

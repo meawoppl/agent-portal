@@ -1024,22 +1024,37 @@ fn handle_launcher_message(
                 return;
             };
             let scheduled_run =
-                scheduled_run_id
-                    .zip(session.scheduled_task_id)
-                    .map(|(id, task_id)| {
-                        use crate::schema::scheduled_tasks;
-                        let continues = scheduled_tasks::table
-                            .find(task_id)
-                            .select(scheduled_tasks::session_mode)
-                            .first::<String>(&mut db_conn)
-                            .is_ok_and(|mode| mode.parse() == Ok(shared::SessionMode::Continue));
-                        super::session_manager::ScheduledInputRun {
-                            launcher: launcher_id,
-                            generation: connection_gen,
-                            id,
-                            continues,
-                        }
-                    });
+                if let Some((id, task_id)) = scheduled_run_id.zip(session.scheduled_task_id) {
+                    use crate::schema::scheduled_tasks;
+                    let Ok((report_required, _)) =
+                        crate::scheduled_runs::report_state(&mut db_conn, id)
+                    else {
+                        return;
+                    };
+                    let continues = scheduled_tasks::table
+                        .find(task_id)
+                        .select(scheduled_tasks::session_mode)
+                        .first::<String>(&mut db_conn)
+                        .is_ok_and(|mode| mode.parse() == Ok(shared::SessionMode::Continue));
+                    Some(super::session_manager::ScheduledInputRun {
+                        launcher: launcher_id,
+                        generation: connection_gen,
+                        id,
+                        continues,
+                        report_required,
+                    })
+                } else {
+                    None
+                };
+            let content = match scheduled_run {
+                Some(run) if run.report_required => {
+                    format!(
+                        "{content}\n\n{}",
+                        shared::api::scheduled_report_instructions(run.id)
+                    )
+                }
+                _ => content,
+            };
             drop(db_conn);
 
             let session_key = session_id.to_string();
@@ -1102,6 +1117,7 @@ fn handle_launcher_message(
             );
         }
         LauncherToServer::ScheduledRunStarted {
+            report_required,
             task_id,
             session_id,
             run_id,
@@ -1134,6 +1150,7 @@ fn handle_launcher_message(
                 task_id,
                 session_id,
                 run_id,
+                report_required,
             ) {
                 error!(
                     "Failed to record start of scheduled run for task {} session {}: {:?}",
@@ -1214,12 +1231,18 @@ fn handle_launcher_message(
             // a replayed or stale report, or a failed write, leaves the
             // transcript in place.
             match crate::scheduled_runs::record_completed(&mut db_conn, &completed) {
-                Ok(Some(outcome)) => info!(
-                    "Scheduled run outcome: task={}, session={}, outcome={}",
-                    task_id,
-                    session_id,
-                    outcome.as_str()
-                ),
+                Ok(Some(outcome)) => {
+                    info!(
+                        "Scheduled run outcome: task={}, session={}, outcome={}",
+                        task_id,
+                        session_id,
+                        outcome.as_str()
+                    );
+                    if outcome == shared::api::ScheduledRunOutcome::MissingReport {
+                        // Keep the conversation for diagnosing an unanswered reminder.
+                        return;
+                    }
+                }
                 Ok(None) => {
                     info!(
                         "No open scheduled run to close for task {} session {} (run {:?})",
