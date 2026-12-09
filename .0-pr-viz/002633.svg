@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="52" font-size="24" fill="#565f89" >PR #2633 · End scheduled runs after their completed turns drain</text>
+<text x="55" y="105" font-size="34" fill="#e6e9f5" >Scheduled sessions can stop after their work finishes, leaving max runtime as a backstop.</text>
+<path d="M55 165h1890" stroke="#3d4666"/><path d="M1000 190v945" stroke="#3d4666" stroke-dasharray="2 6"/>
+<text x="55" y="215" font-size="22" fill="#f7768e" font-weight="bold" letter-spacing="4">BEFORE</text>
+<rect x="55" y="275" width="900" height="155" rx="12" fill="#1e202e" stroke="#3d4666"/>
+<text x="89" y="324" font-size="28" fill="#7aa2f7" >Scheduler launches an interactive session</text>
+<text x="89" y="365" font-size="23" fill="#a9b1d6" >The agent handles the scheduled prompt and returns a result.</text>
+<path d="M505 430v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="55" y="525" width="900" height="155" rx="12" fill="#1e202e" stroke="#f7768e"/>
+<text x="89" y="574" font-size="28" fill="#f7768e" >The session waits for another input</text>
+<text x="89" y="615" font-size="23" fill="#a9b1d6" >Turn completion has no connection to scheduled run shutdown.</text>
+<path d="M505 680v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="55" y="775" width="900" height="155" rx="12" fill="#1e202e" stroke="#f7768e"/>
+<text x="89" y="824" font-size="28" fill="#f7768e" >The max-runtime timer stops it</text>
+<text x="89" y="865" font-size="23" fill="#a9b1d6" >A clean stop can be reported as exit 0.</text>
+<text x="1040" y="215" font-size="22" fill="#9ece6a" font-weight="bold" letter-spacing="4">AFTER</text>
+<rect x="1040" y="275" width="900" height="155" rx="12" fill="#1e202e" stroke="#3d4666"/>
+<text x="1074" y="324" font-size="28" fill="#7aa2f7" >InjectInput carries a run ID</text>
+<text x="1074" y="365" font-size="23" fill="#a9b1d6" >The ID stays the same across follow-ups in the same process.</text>
+<path d="M1490 430v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="1040" y="525" width="900" height="155" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1074" y="574" font-size="28" fill="#7aa2f7" >Committed output and pending input gate shutdown</text>
+<text x="1074" y="615" font-size="23" fill="#a9b1d6" >The hub matches the input echo to a terminal frame.</text>
+<text x="1074" y="645" font-size="23" fill="#a9b1d6" >The session row lock coordinates shutdown with new input.</text>
+<path d="M1490 680v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="1040" y="775" width="900" height="155" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1074" y="824" font-size="28" fill="#7aa2f7" >EndScheduledRun targets that exact run</text>
+<text x="1074" y="865" font-size="23" fill="#a9b1d6" >The launcher reports the terminal outcome or timeout.</text>
+<text x="89" y="1016" font-size="23" fill="#f7768e">A missing firing leaves the last-run timestamp stale.</text>
+<text x="1074" y="1016" font-size="23" fill="#e0af68">Recent Runs flags a task after a missed cron slot.</text>
+<text x="89" y="1060" font-size="23" fill="#f7768e">A deleted fresh session takes its run history with it.</text>
+<text x="1074" y="1060" font-size="23" fill="#9ece6a">The run record keeps outcome, duration, and turns.</text>
+<text x="55" y="1172" font-size="22" fill="#565f89" >Automatic shutdown requires a current launcher and a matched terminal frame. Unmatched work falls back to the time limit.</text>
+</svg>

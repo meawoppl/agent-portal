@@ -2,6 +2,55 @@
 
 use serde::{Deserialize, Serialize};
 
+/// How a scheduled run ended. The launcher reports it on
+/// `LauncherToServer::ScheduledRunCompleted`; an exit code alone can't tell a
+/// finished run from one killed at `max_runtime`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduledRunOutcome {
+    /// The task's turn completed and the run ended on its own.
+    Finished,
+    /// The run was ended at its `max_runtime` cap.
+    TimedOut,
+    /// The agent reported an error (auth failure, rate limit, failed turn).
+    Errored,
+    /// The agent process exited unexpectedly.
+    Crashed,
+    /// A user stopped the run.
+    Cancelled,
+    /// The backend could not attribute the ending. Recorded for launchers
+    /// that report no outcome; a launcher never sends it.
+    Unknown,
+}
+
+impl ScheduledRunOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Finished => "finished",
+            Self::TimedOut => "timed_out",
+            Self::Errored => "errored",
+            Self::Crashed => "crashed",
+            Self::Cancelled => "cancelled",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl std::str::FromStr for ScheduledRunOutcome {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, ()> {
+        Ok(match s {
+            "finished" => Self::Finished,
+            "timed_out" => Self::TimedOut,
+            "errored" => Self::Errored,
+            "crashed" => Self::Crashed,
+            "cancelled" => Self::Cancelled,
+            "unknown" => Self::Unknown,
+            _ => return Err(()),
+        })
+    }
+}
+
 /// Request to create a scheduled task
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateScheduledTaskRequest {
@@ -51,6 +100,9 @@ pub struct ScheduledTaskInfo {
     pub enabled: bool,
     pub last_session_id: Option<uuid::Uuid>,
     pub last_run_at: Option<String>,
+    /// First expected cron slot missed since the last launch or task edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed_fire_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -64,6 +116,11 @@ pub struct ScheduledTaskListResponse {
 /// One session a scheduled task launched.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScheduledTaskRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<uuid::Uuid>,
+    /// The run record survived removal of a fresh session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_removed: bool,
     pub session_id: uuid::Uuid,
     /// The run's owner, which addresses it in the history view.
     pub user_id: uuid::Uuid,
@@ -76,6 +133,20 @@ pub struct ScheduledTaskRun {
     pub awaiting_permission: bool,
     /// The archive holds a transcript, so the history view can open it.
     pub archived: bool,
+    /// When the run ended. Absent while it is open, and for sessions that
+    /// started before runs were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<u64>,
+    /// How the run ended. Absent while it is open or when no record exists;
+    /// `Unknown` means it was recorded but could not be attributed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ScheduledRunOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
 }
 
 /// Response for `GET /api/scheduled-tasks/{id}/runs`, newest first.

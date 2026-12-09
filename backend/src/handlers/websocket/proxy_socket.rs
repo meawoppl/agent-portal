@@ -548,6 +548,9 @@ fn handle_proxy_message(
                 ack_seq,
                 rejected_seq,
             );
+            if *db_session_id == Some(ack_session_id) && rejected_seq.is_none() {
+                session_manager.try_end_scheduled_run(ack_session_id, db_pool);
+            }
         }
         ProxyToServer::InputProgressAck {
             session_id: ack_session_id,

@@ -235,6 +235,7 @@ pub(super) async fn handle_message(
                         let inject = LauncherToServer::InjectInput {
                             session_id,
                             content: prompt,
+                            scheduled_run_id: None,
                         };
                         if ws_sender.send(inject).await.is_err() {
                             warn!("Failed to send relaunched continuation InjectInput");
@@ -273,6 +274,17 @@ pub(super) async fn handle_message(
 
             if ws_sender.send(response).await.is_err() {
                 warn!("Failed to send launch session result");
+            }
+        }
+        ServerToLauncher::EndScheduledRun {
+            session_id,
+            run_id,
+            is_error,
+            turns,
+        } => {
+            if scheduler.is_current_run(&session_id, run_id) {
+                scheduler.mark_terminal(&session_id, is_error, turns);
+                process_manager.stop(&session_id).await;
             }
         }
         ServerToLauncher::StopSession { session_id, .. } => {
