@@ -42,6 +42,7 @@ pub const LAUNCHER_CAPABILITY_RESTART: &str = "launcher.restart";
 /// `ServerToLauncher::LauncherHeartbeatAck`. The backend only echoes heartbeat
 /// acks to launchers that advertise this, so older launchers never see an
 /// undecodable frame (#1366).
+pub const LAUNCHER_CAPABILITY_RUN_SCHEDULED_TASK: &str = "launcher.run_scheduled_task";
 pub const LAUNCHER_CAPABILITY_HEARTBEAT_ACK: &str = "launcher.heartbeat_ack";
 /// Backend capability advertised in `LauncherRegisterAck`: the backend
 /// accepts `LauncherToServer::SystemStats` frames between heartbeats, so a

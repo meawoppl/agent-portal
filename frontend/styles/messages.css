@@ -632,6 +632,12 @@
     color: #bb9af7;
 }
 
+/* "thinking completed in 1.3s", once the omitted thinking block arrives. */
+.thinking-completed {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
 /* Odometer digits: tabular figures so the width doesn't jitter as it rolls. */
 .count-up {
     font-variant-numeric: tabular-nums;
