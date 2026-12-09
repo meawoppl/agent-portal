@@ -19,8 +19,9 @@ use shared::api::{
     ShowDocumentRequest, ShowDocumentResponse, ShowMediaResponse, MAX_SHOW_DOCUMENT_BYTES,
 };
 use shared::media::{
-    has_gif_magic, has_jpeg_magic, has_mp4_magic, has_png_magic, has_webm_magic, has_webp_magic,
-    looks_like_svg, media_kind, MediaKind, SUPPORTED_FORMATS_HINT,
+    has_adts_magic, has_flac_magic, has_gif_magic, has_jpeg_magic, has_mp3_magic, has_mp4_magic,
+    has_ogg_magic, has_png_magic, has_wav_magic, has_webm_magic, has_webp_magic, looks_like_svg,
+    media_kind, MediaKind, SUPPORTED_FORMATS_HINT,
 };
 
 /// Detect a supported media content type from `path`'s extension, verified
@@ -42,6 +43,15 @@ pub(crate) fn detect_content_type(path: &Path, bytes: &[u8]) -> Result<&'static 
         Some("svg") => ("image/svg+xml", looks_like_svg(bytes)),
         Some("mp4") => ("video/mp4", has_mp4_magic(bytes)),
         Some("webm") => ("video/webm", has_webm_magic(bytes)),
+        Some("weba") => ("audio/webm", has_webm_magic(bytes)),
+        Some("mp3") => ("audio/mpeg", has_mp3_magic(bytes)),
+        Some("wav") => ("audio/wav", has_wav_magic(bytes)),
+        Some("ogg" | "oga" | "opus") => ("audio/ogg", has_ogg_magic(bytes)),
+        Some("m4a") => ("audio/mp4", has_mp4_magic(bytes)),
+        // `.aac` is raw ADTS, or AAC in an MP4 container under the wrong name.
+        Some("aac") if has_mp4_magic(bytes) => ("audio/mp4", true),
+        Some("aac") => ("audio/aac", has_adts_magic(bytes)),
+        Some("flac") => ("audio/flac", has_flac_magic(bytes)),
         _ => {
             return Err(format!(
                 "unsupported file type; supported formats: {SUPPORTED_FORMATS_HINT}"
@@ -63,7 +73,9 @@ pub(crate) fn detect_content_type(path: &Path, bytes: &[u8]) -> Result<&'static 
 fn cap_bytes(kind: MediaKind) -> u64 {
     let (var, default) = match kind {
         MediaKind::Image => ("PORTAL_MAX_IMAGE_MB", 10),
-        MediaKind::Video => ("PORTAL_MAX_VIDEO_MB", 100),
+        // Audio shares video's on-disk store and cap. (`PORTAL_MAX_AUDIO_MB`
+        // is the unrelated speech-to-text recording cap.)
+        MediaKind::Video | MediaKind::Audio => ("PORTAL_MAX_VIDEO_MB", 100),
     };
     std::env::var(var)
         .ok()
@@ -148,6 +160,7 @@ pub async fn show(path_str: &str, title: Option<String>, collapsed: bool) -> Res
     let kind_word = match kind {
         MediaKind::Image => "image",
         MediaKind::Video => "video",
+        MediaKind::Audio => "audio",
     };
     println!(
         "Displayed {kind_word} {filename} ({}) in session {}.",
@@ -246,6 +259,7 @@ pub(crate) async fn upload_media(
             match kind {
                 MediaKind::Image => "images",
                 MediaKind::Video => "videos",
+                MediaKind::Audio => "audio files",
             },
         ));
     }
@@ -339,6 +353,42 @@ mod tests {
             detect_content_type(Path::new("clip.webm"), webm),
             Ok("video/webm")
         );
+    }
+
+    #[test]
+    fn detects_audio_formats() {
+        let cases: &[(&str, &[u8], &str)] = &[
+            ("narration.mp3", b"ID3\x04\0\0\0\0\0\0", "audio/mpeg"),
+            ("frame.mp3", &[0xFF, 0xFB, 0x90, 0x00], "audio/mpeg"),
+            ("tone.wav", b"RIFF\0\0\0\0WAVEfmt ", "audio/wav"),
+            ("clip.ogg", b"OggS\0\x02\0\0", "audio/ogg"),
+            ("voice.opus", b"OggS\0\x02\0\0", "audio/ogg"),
+            ("song.m4a", b"\0\0\0\x20ftypM4A ", "audio/mp4"),
+            ("song.aac", b"\0\0\0\x20ftypM4A ", "audio/mp4"),
+            ("raw.aac", &[0xFF, 0xF1, 0x50, 0x80], "audio/aac"),
+            ("hi.flac", b"fLaC\0\0\0\x22", "audio/flac"),
+            ("speech.weba", &[0x1A, 0x45, 0xDF, 0xA3, 0, 0], "audio/webm"),
+        ];
+        for (name, bytes, expected) in cases {
+            assert_eq!(
+                detect_content_type(Path::new(name), bytes),
+                Ok(*expected),
+                "{name}"
+            );
+            assert_eq!(media_kind(expected), Some(MediaKind::Audio), "{name}");
+        }
+    }
+
+    #[test]
+    fn rejects_audio_extension_magic_mismatch() {
+        // A WAV renamed to .mp3, and a PNG renamed to .flac.
+        for (name, bytes) in [
+            ("fake.mp3", &b"RIFF\0\0\0\0WAVEfmt "[..]),
+            ("fake.flac", &png_bytes()[..]),
+        ] {
+            let err = detect_content_type(Path::new(name), bytes).unwrap_err();
+            assert!(err.contains("don't match its extension"), "{name}: {err}");
+        }
     }
 
     #[test]

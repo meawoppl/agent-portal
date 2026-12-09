@@ -11,6 +11,7 @@
 pub enum MediaKind {
     Image,
     Video,
+    Audio,
 }
 
 /// Supported image content types (stored in the in-memory image store).
@@ -25,6 +26,18 @@ pub const SUPPORTED_IMAGE_TYPES: &[&str] = &[
 /// Supported video content types (stored on disk, served with Range support).
 pub const SUPPORTED_VIDEO_TYPES: &[&str] = &["video/mp4", "video/webm"];
 
+/// Supported audio content types (stored on disk and served with Range
+/// support, like video).
+pub const SUPPORTED_AUDIO_TYPES: &[&str] = &[
+    "audio/mpeg",
+    "audio/wav",
+    "audio/ogg",
+    "audio/mp4",
+    "audio/aac",
+    "audio/flac",
+    "audio/webm",
+];
+
 /// Legacy content type for archived/transcript rows produced before the portal
 /// stopped hosting local portable-figure runtimes. Kept for inert serving and
 /// deserializing old messages; new uploads no longer accept it.
@@ -38,6 +51,8 @@ pub fn media_kind(content_type: &str) -> Option<MediaKind> {
         Some(MediaKind::Image)
     } else if SUPPORTED_VIDEO_TYPES.contains(&ct) {
         Some(MediaKind::Video)
+    } else if SUPPORTED_AUDIO_TYPES.contains(&ct) {
+        Some(MediaKind::Audio)
     } else {
         None
     }
@@ -45,7 +60,8 @@ pub fn media_kind(content_type: &str) -> Option<MediaKind> {
 
 /// Human-readable list of supported formats, for CLI/backend error messages.
 pub const SUPPORTED_FORMATS_HINT: &str =
-    "png, jpg, jpeg, gif, webp, svg (images); mp4, webm (video); md, markdown (documents)";
+    "png, jpg, jpeg, gif, webp, svg (images); mp4, webm (video); \
+     mp3, wav, ogg, opus, m4a, aac, flac, weba (audio); md, markdown (documents)";
 
 // --- Format probes ---
 //
@@ -78,6 +94,44 @@ pub fn has_webp_magic(b: &[u8]) -> bool {
 pub fn has_mp4_magic(b: &[u8]) -> bool {
     // ISO Base Media: an `ftyp` box at offset 4.
     b.len() >= 12 && &b[4..8] == b"ftyp"
+}
+
+/// An ISO Base Media file whose major brand marks it as audio-only (`M4A `,
+/// `M4B `, `M4P `). Those are what `.m4a`/`.aac` files from encoders carry;
+/// other brands (`isom`, `mp42`, …) are left to the video path.
+#[must_use]
+pub fn has_m4a_magic(b: &[u8]) -> bool {
+    has_mp4_magic(b) && matches!(&b[8..12], b"M4A " | b"M4B " | b"M4P ")
+}
+
+/// MP3: an `ID3` tag, or a bare MPEG audio frame sync (11 set bits) with a
+/// valid layer.
+#[must_use]
+pub fn has_mp3_magic(b: &[u8]) -> bool {
+    b.starts_with(b"ID3")
+        || (b.len() >= 2 && b[0] == 0xFF && b[1] & 0xE0 == 0xE0 && b[1] & 0x06 != 0)
+}
+
+/// Raw ADTS AAC: frame sync with layer bits `00`.
+#[must_use]
+pub fn has_adts_magic(b: &[u8]) -> bool {
+    b.len() >= 2 && b[0] == 0xFF && b[1] & 0xF6 == 0xF0
+}
+
+#[must_use]
+pub fn has_wav_magic(b: &[u8]) -> bool {
+    b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WAVE"
+}
+
+/// Ogg container (Vorbis or Opus).
+#[must_use]
+pub fn has_ogg_magic(b: &[u8]) -> bool {
+    b.starts_with(b"OggS")
+}
+
+#[must_use]
+pub fn has_flac_magic(b: &[u8]) -> bool {
+    b.starts_with(b"fLaC")
 }
 
 #[must_use]
@@ -120,10 +174,22 @@ pub fn sniff_content_type(bytes: &[u8]) -> Option<&'static str> {
         Some("image/gif")
     } else if has_webp_magic(bytes) {
         Some("image/webp")
+    } else if has_m4a_magic(bytes) {
+        Some("audio/mp4")
     } else if has_mp4_magic(bytes) {
         Some("video/mp4")
     } else if has_webm_magic(bytes) {
         Some("video/webm")
+    } else if has_wav_magic(bytes) {
+        Some("audio/wav")
+    } else if has_ogg_magic(bytes) {
+        Some("audio/ogg")
+    } else if has_flac_magic(bytes) {
+        Some("audio/flac")
+    } else if has_mp3_magic(bytes) {
+        Some("audio/mpeg")
+    } else if has_adts_magic(bytes) {
+        Some("audio/aac")
     } else if looks_like_svg(bytes) {
         Some("image/svg+xml")
     } else {
@@ -141,6 +207,21 @@ mod tests {
         assert_eq!(media_kind("image/svg+xml"), Some(MediaKind::Image));
         assert_eq!(media_kind("video/mp4"), Some(MediaKind::Video));
         assert_eq!(media_kind("video/webm"), Some(MediaKind::Video));
+        for audio in SUPPORTED_AUDIO_TYPES {
+            assert_eq!(media_kind(audio), Some(MediaKind::Audio), "{audio}");
+        }
+    }
+
+    #[test]
+    fn audio_probes_do_not_claim_other_formats() {
+        // JPEG and an ordinary MP4 share leading bytes with MPEG audio / M4A.
+        assert!(!has_mp3_magic(&[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(!has_adts_magic(&[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(!has_m4a_magic(b"\0\0\0\x18ftypisom"));
+        assert!(!has_wav_magic(b"RIFF____WEBPVP8 "));
+        // ADTS (layer 00) is not MP3, and MP3 is not ADTS.
+        assert!(!has_mp3_magic(&[0xFF, 0xF1]));
+        assert!(!has_adts_magic(&[0xFF, 0xFB]));
     }
 
     #[test]
@@ -166,6 +247,19 @@ mod tests {
             sniff_content_type(&[0x1A, 0x45, 0xDF, 0xA3, 0, 0, 0, 0]),
             Some("video/webm")
         );
+        assert_eq!(sniff_content_type(b"\0\0\0\x20ftypM4A "), Some("audio/mp4"));
+        assert_eq!(sniff_content_type(b"ID3\x04\0\0\0\0"), Some("audio/mpeg"));
+        assert_eq!(
+            sniff_content_type(&[0xFF, 0xFB, 0x90, 0x00]),
+            Some("audio/mpeg")
+        );
+        assert_eq!(
+            sniff_content_type(&[0xFF, 0xF1, 0x50, 0x80]),
+            Some("audio/aac")
+        );
+        assert_eq!(sniff_content_type(b"RIFF____WAVEfmt "), Some("audio/wav"));
+        assert_eq!(sniff_content_type(b"OggS\0\x02\0\0"), Some("audio/ogg"));
+        assert_eq!(sniff_content_type(b"fLaC\0\0\0\x22"), Some("audio/flac"));
 
         // Every sniffed type must be one the rest of the pipeline accepts.
         for bytes in [&png[..], &[0xFF, 0xD8, 0xFF, 0xE0][..]] {
