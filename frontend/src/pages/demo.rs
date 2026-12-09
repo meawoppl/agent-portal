@@ -568,8 +568,11 @@ fn claude_catalog_messages(user_id: Uuid) -> Vec<DemoMessage> {
             &crate::components::build_upload_message(
                 "Here is the screenshot and my notes.",
                 &[
-                    ("portal_pasted_image_260909_093931.png".to_string(), 34_406),
-                    ("notes.txt".to_string(), 42),
+                    crate::components::UploadedFile::new(
+                        "portal_pasted_image_260909_093931.png",
+                        34_406,
+                    ),
+                    crate::components::UploadedFile::new("notes.txt", 42),
                 ],
             ),
         ),

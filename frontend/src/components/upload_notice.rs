@@ -15,15 +15,57 @@ use crate::utils;
 use shared::fmt::format_file_size;
 
 /// The fixed header line of the agent-facing notice. The wire format is
-/// `[user text\n\n]HEADER\n- <name> (<size>)…` — one file per line.
+/// `[user text\n\n]HEADER\n- <name> (<size>)[ saved as <stored>]…`, one file
+/// per line.
 const UPLOAD_NOTICE_HEADER: &str = "I've uploaded the following files to your working directory:";
+
+/// Joins a file's original name to the name it was stored under.
+const SAVED_AS: &str = " saved as ";
+
+/// One uploaded file as the notice reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UploadedFile {
+    /// The name the user picked.
+    pub name: String,
+    pub size: u64,
+    /// The workspace file name, when it differs from `name`.
+    pub stored_as: Option<String>,
+}
+
+impl UploadedFile {
+    pub fn new(name: impl Into<String>, size: u64) -> Self {
+        Self {
+            name: name.into(),
+            size,
+            stored_as: None,
+        }
+    }
+}
+
+/// The workspace name for attachment `index` of the work-queue item
+/// `item_id`. Every queued item gets its own files, so a later upload with
+/// the same name can't replace what an earlier item refers to, and a retry
+/// of the same item rewrites the same files.
+pub fn queued_upload_name(name: &str, item_id: uuid::Uuid, index: usize) -> String {
+    let token = &item_id.simple().to_string()[..12];
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem}.{token}-{index}.{ext}"),
+        _ => format!("{name}.{token}-{index}"),
+    }
+}
 
 /// Compose the combined user-text + file-list message the upload pipeline
 /// sends to the agent after the last chunk lands.
-pub fn build_upload_message(user_input: &str, files: &[(String, u64)]) -> String {
+pub fn build_upload_message(user_input: &str, files: &[UploadedFile]) -> String {
     let file_list: Vec<String> = files
         .iter()
-        .map(|(name, size)| format!("- {} ({})", name, format_file_size(*size)))
+        .map(|file| {
+            let line = format!("- {} ({})", file.name, format_file_size(file.size));
+            match &file.stored_as {
+                Some(stored) => format!("{line}{SAVED_AS}{stored}"),
+                None => line,
+            }
+        })
         .collect();
     let list = file_list.join("\n");
     if user_input.is_empty() {
@@ -51,8 +93,19 @@ pub fn uploaded_image_media_type(name: &str) -> Option<&'static str> {
 pub struct UploadNotice<'a> {
     /// The user's own words, if they sent any alongside the upload.
     pub user_text: Option<&'a str>,
-    /// `(file name, human-readable size)` in upload order.
-    pub files: Vec<(&'a str, &'a str)>,
+    /// The attachments in upload order.
+    pub files: Vec<NoticeFile<'a>>,
+}
+
+/// One attachment parsed from a notice.
+#[derive(Debug, PartialEq)]
+pub struct NoticeFile<'a> {
+    /// The name the user picked, shown on the chip.
+    pub name: &'a str,
+    /// Human-readable size.
+    pub size: &'a str,
+    /// The file's name in the workspace.
+    pub path: &'a str,
 }
 
 /// Recognize a [`build_upload_message`] product and recover its parts.
@@ -78,9 +131,22 @@ pub fn split_upload_notice(text: &str) -> Option<UploadNotice<'_>> {
             continue;
         }
         let entry = line.strip_prefix("- ")?;
+        // The stored name is generated and never ends in `)`, so a user's
+        // file name that merely contains the separator still parses whole.
+        let (entry, stored) = match entry.rfind(SAVED_AS) {
+            Some(at) if entry[..at].ends_with(')') && !entry.ends_with(')') => {
+                (&entry[..at], Some(&entry[at + SAVED_AS.len()..]))
+            }
+            _ => (entry, None),
+        };
         let open = entry.rfind(" (")?;
         let size = entry[open + 2..].strip_suffix(')')?;
-        files.push((&entry[..open], size));
+        let name = &entry[..open];
+        files.push(NoticeFile {
+            name,
+            size,
+            path: stored.unwrap_or(name),
+        });
     }
     if files.is_empty() {
         return None;
@@ -97,7 +163,7 @@ mod tests {
 
     #[test]
     fn build_with_user_text_prepends_text_and_blank_line() {
-        let files = vec![("a.txt".to_string(), 100u64)];
+        let files = vec![UploadedFile::new("a.txt", 100)];
         let out = build_upload_message("hello", &files);
         assert_eq!(
             out,
@@ -107,7 +173,7 @@ mod tests {
 
     #[test]
     fn build_without_user_text_omits_blank_line_and_header() {
-        let files = vec![("a.txt".to_string(), 100u64)];
+        let files = vec![UploadedFile::new("a.txt", 100)];
         let out = build_upload_message("", &files);
         assert_eq!(
             out,
@@ -135,9 +201,9 @@ mod tests {
     #[test]
     fn build_lists_one_file_per_line_in_input_order() {
         let files = vec![
-            ("first.png".to_string(), 1024u64),
-            ("second.jpg".to_string(), 2 * 1024 * 1024),
-            ("third.txt".to_string(), 42u64),
+            UploadedFile::new("first.png", 1024),
+            UploadedFile::new("second.jpg", 2 * 1024 * 1024),
+            UploadedFile::new("third.txt", 42),
         ];
         let out = build_upload_message("ship it", &files);
         let expected = "ship it\n\nI've uploaded the following files to your working directory:\n- first.png (1.0 KB)\n- second.jpg (2.0 MB)\n- third.txt (42 B)";
@@ -160,9 +226,15 @@ mod tests {
     /// parser recovers — names, sizes, order, and the user's own words.
     #[test]
     fn parser_round_trips_the_builder() {
+        let item = uuid::Uuid::from_u128(0x3f2a_1c9e_0b4d_7788_99aa_bbcc_ddee_ff00);
         let files = vec![
-            ("portal_pasted_image_260909_093931.png".to_string(), 34_406),
-            ("notes (final).txt".to_string(), 42u64),
+            UploadedFile::new("portal_pasted_image_260909_093931.png", 34_406),
+            UploadedFile::new("notes (final).txt", 42),
+            UploadedFile {
+                stored_as: Some(queued_upload_name("plot.png", item, 2)),
+                ..UploadedFile::new("plot.png", 2048)
+            },
+            UploadedFile::new("odd (1) saved as x (2).txt", 1),
         ];
         for user_text in ["", "look at this"] {
             let wire = build_upload_message(user_text, &files);
@@ -171,14 +243,47 @@ mod tests {
                 notice.user_text,
                 (!user_text.is_empty()).then_some(user_text)
             );
+            let file = |name, size, path| NoticeFile { name, size, path };
             assert_eq!(
                 notice.files,
                 vec![
-                    ("portal_pasted_image_260909_093931.png", "33.6 KB"),
-                    ("notes (final).txt", "42 B"),
+                    file(
+                        "portal_pasted_image_260909_093931.png",
+                        "33.6 KB",
+                        "portal_pasted_image_260909_093931.png"
+                    ),
+                    file("notes (final).txt", "42 B", "notes (final).txt"),
+                    file("plot.png", "2.0 KB", "plot.3f2a1c9e0b4d-2.png"),
+                    file(
+                        "odd (1) saved as x (2).txt",
+                        "1 B",
+                        "odd (1) saved as x (2).txt"
+                    ),
                 ]
             );
         }
+    }
+
+    #[test]
+    fn queued_names_are_unique_per_item_and_attachment() {
+        let first = uuid::Uuid::from_u128(1 << 100);
+        let second = uuid::Uuid::from_u128(2 << 100);
+        assert_eq!(
+            queued_upload_name("plot.png", first, 0),
+            queued_upload_name("plot.png", first, 0),
+            "a retry of the same item writes the same file"
+        );
+        assert_ne!(
+            queued_upload_name("plot.png", first, 0),
+            queued_upload_name("plot.png", second, 0)
+        );
+        assert_ne!(
+            queued_upload_name("plot.png", first, 0),
+            queued_upload_name("plot.png", first, 1)
+        );
+        assert!(queued_upload_name("plot.png", first, 0).ends_with("-0.png"));
+        assert!(queued_upload_name("Makefile", first, 0).starts_with("Makefile."));
+        assert!(queued_upload_name(".env", first, 0).starts_with(".env."));
     }
 
     #[test]

@@ -275,11 +275,11 @@ fn edit_stack_body(body: &str) -> Html {
                 { truncate_with_ellipsis(text, EDIT_STACK_BODY_PREVIEW_CHARS) }
             }
             <span class="edit-stack-attachments">
-                { for notice.files.iter().map(|(name, size)| html! {
-                    <span class="upload-chip">
+                { for notice.files.iter().map(|file| html! {
+                    <span class="upload-chip" title={file.path.to_string()}>
                         <span aria-hidden="true">{ "📎" }</span>
-                        <span class="upload-chip-name">{ *name }</span>
-                        <span class="upload-chip-size">{ *size }</span>
+                        <span class="upload-chip-name">{ file.name }</span>
+                        <span class="upload-chip-size">{ file.size }</span>
                     </span>
                 }) }
             </span>
@@ -2196,8 +2196,8 @@ impl SessionView {
                 );
                 self.notify_input_bar(InputBarInbound::UploadConfirmed);
             }
-            UploadDestination::WorkQueue => {
-                self.notify_input_bar(InputBarInbound::QueueUpload(content));
+            UploadDestination::WorkQueue { item_id } => {
+                self.notify_input_bar(InputBarInbound::QueueUpload { content, item_id });
             }
         }
     }

@@ -15,8 +15,8 @@
 
 use super::history::CommandHistory;
 use super::vim::{self, VimState};
-use crate::components::build_upload_message;
 use crate::components::VoiceInput;
+use crate::components::{build_upload_message, queued_upload_name, UploadedFile};
 use crate::pages::dashboard::load_vim_mode;
 use crate::portal_client::{portal_from_context, PortalClient, SessionKey};
 use crate::utils::format_file_size;
@@ -51,9 +51,10 @@ const ATTACHMENTS_NEED_SEND_NOTICE: &str =
 pub enum UploadDestination {
     /// Sent to the agent as the next prompt.
     Send,
-    /// Added to the session's work queue; the files wait in the working
-    /// directory until the item is dispatched.
-    WorkQueue,
+    /// Added to the session's work queue as item `item_id`; the files wait
+    /// in the working directory, under names unique to that item, until it
+    /// is dispatched.
+    WorkQueue { item_id: Uuid },
 }
 
 /// A composed upload prompt, handed to the parent to hold until every file
@@ -225,8 +226,8 @@ pub enum InputBarInbound {
     /// not sent. Put the text and files back so the user can resend.
     UploadFailed,
     /// Every file of a work-queue upload is on the agent host; add this
-    /// composed message to the queue.
-    QueueUpload(String),
+    /// composed message to the queue as item `item_id`.
+    QueueUpload { content: String, item_id: Uuid },
 }
 
 /// What a work-queue POST came from, so its result settles the right state.
@@ -548,9 +549,9 @@ impl Component for InputBar {
                     self.fail_upload();
                     true
                 }
-                InputBarInbound::QueueUpload(content) => {
+                InputBarInbound::QueueUpload { content, item_id } => {
                     match queued_text_request(&content) {
-                        Some(body) => self.post_queue_item(ctx, body, QueuedDraft::Upload),
+                        Some(body) => self.post_queue_item(ctx, body, item_id, QueuedDraft::Upload),
                         None => self.fail_upload(),
                     }
                     true
@@ -601,7 +602,9 @@ impl Component for InputBar {
                         return true;
                     } else {
                         let files = std::mem::take(&mut self.staged_files);
-                        self.start_upload(ctx, files, UploadDestination::WorkQueue);
+                        let item_id =
+                            retry_item_id(&mut self.queue_retry, input.trim(), files.clone());
+                        self.start_upload(ctx, files, UploadDestination::WorkQueue { item_id });
                     }
                     return true;
                 }
@@ -615,7 +618,8 @@ impl Component for InputBar {
                 let Some(body) = queued_text_request(&input) else {
                     return true;
                 };
-                self.post_queue_item(ctx, body, QueuedDraft::Text(input));
+                let item_id = retry_item_id(&mut self.queue_retry, input.trim(), Vec::new());
+                self.post_queue_item(ctx, body, item_id, QueuedDraft::Text(input));
                 true
             }
             InputBarMsg::QueueFinished(key, draft, result) => {
@@ -1121,22 +1125,11 @@ impl InputBar {
         &mut self,
         ctx: &Context<Self>,
         mut body: CreateEditStackRequest,
+        item_id: Uuid,
         draft: QueuedDraft,
     ) {
         if let Some(item) = body.items.first_mut() {
-            let files = match draft {
-                QueuedDraft::Upload => self
-                    .in_flight
-                    .as_ref()
-                    .map(|(_, files)| files.clone())
-                    .unwrap_or_default(),
-                QueuedDraft::Text(_) => Vec::new(),
-            };
-            item.id = Some(retry_item_id(
-                &mut self.queue_retry,
-                item.body.as_deref().unwrap_or_default(),
-                files,
-            ));
+            item.id = Some(item_id);
         }
         let portal = portal_from_context(ctx);
         let session_id = ctx.props().session_id;
@@ -1363,7 +1356,7 @@ impl InputBar {
         let reasoning_effort = self.effective_reasoning_effort(ctx);
 
         spawn_local(async move {
-            let mut uploaded_files: Vec<(String, u64)> = Vec::new();
+            let mut uploaded_files: Vec<UploadedFile> = Vec::new();
             let mut upload_ids: Vec<String> = Vec::new();
             let total_files = files.len();
 
@@ -1400,6 +1393,13 @@ impl InputBar {
                 let total_chunks = bytes.len().div_ceil(UPLOAD_CHUNK_SIZE).max(1) as u32;
                 let upload_id = Uuid::new_v4().to_string();
 
+                let stored_as = match destination {
+                    UploadDestination::Send => None,
+                    UploadDestination::WorkQueue { item_id } => {
+                        Some(queued_upload_name(&file_name, item_id, file_idx))
+                    }
+                };
+
                 let ct = if content_type.is_empty() {
                     "application/octet-stream".to_string()
                 } else {
@@ -1409,7 +1409,7 @@ impl InputBar {
                 on_send_frame.emit(ClientToServer::FileUploadStart(
                     shared::FileUploadStartFields {
                         upload_id: upload_id.clone(),
-                        filename: file_name.clone(),
+                        filename: stored_as.clone().unwrap_or_else(|| file_name.clone()),
                         content_type: ct,
                         total_chunks,
                         total_size: file_size,
@@ -1433,7 +1433,11 @@ impl InputBar {
                     ));
                 }
 
-                uploaded_files.push((file_name, file_size));
+                uploaded_files.push(UploadedFile {
+                    name: file_name,
+                    size: file_size,
+                    stored_as,
+                });
                 upload_ids.push(upload_id);
 
                 let overall_progress = (file_idx + 1) as f32 / total_files as f32;
@@ -1444,13 +1448,13 @@ impl InputBar {
             // the parent dispatches it only once every upload above has
             // committed on the proxy host (#939 phase 4).
             let combined = build_upload_message(&user_input, &uploaded_files);
-            let total_bytes = uploaded_files.iter().map(|(_, size)| size).sum();
+            let total_bytes = uploaded_files.iter().map(|file| file.size).sum();
             // Queue the waiting state before handing off, so a confirmation
             // that arrives straight away is not overwritten by it.
             link.send_message(InputBarMsg::FileUploaded(
                 uploaded_files
                     .iter()
-                    .map(|(n, _)| n.as_str())
+                    .map(|file| file.name.as_str())
                     .collect::<Vec<_>>()
                     .join(", "),
             ));
@@ -1773,28 +1777,32 @@ impl InputBar {
 /// A work-queue post whose outcome is unknown: its body, the attachments it
 /// uploaded, and the item id it was sent with.
 struct QueueAttempt<F> {
-    body: String,
+    text: String,
     files: Vec<F>,
     id: Uuid,
 }
 
-/// The item id for posting `body` with `files`. A retry of the retained
-/// attempt reuses its id, so a post whose response was lost can't queue the
-/// item twice. It only counts as a retry when the files are the very ones
-/// restored after the failure (`web_sys::File` compares by JS identity): a
-/// different file picked under the same name and size composes the same
-/// body, but it is a new item and gets a new id.
+/// The item id for queueing the draft `text` with `files`, chosen before any
+/// upload so it can also name the item's files (see
+/// [`queued_upload_name`]).
+///
+/// A retry of the retained draft reuses its id: the backend then adds
+/// nothing if the earlier post landed and only its response was lost, and
+/// the re-upload rewrites the same files with the same bytes. It only counts
+/// as a retry when the files are the very ones restored after the failure
+/// (`web_sys::File` compares by JS identity). A different file picked under
+/// the same name is a new item, with a new id and its own files.
 fn retry_item_id<F: PartialEq>(
     retry: &mut Option<QueueAttempt<F>>,
-    body: &str,
+    text: &str,
     files: Vec<F>,
 ) -> Uuid {
     match retry {
-        Some(last) if last.body == body && last.files == files => last.id,
+        Some(last) if last.text == text && last.files == files => last.id,
         _ => {
             let id = Uuid::new_v4();
             *retry = Some(QueueAttempt {
-                body: body.to_string(),
+                text: text.to_string(),
                 files,
                 id,
             });
@@ -1813,7 +1821,15 @@ fn queued_upload_size_notice(
     input: &str,
     files: impl Iterator<Item = (String, u64)>,
 ) -> Option<String> {
-    let files: Vec<_> = files.collect();
+    // Stored names have the same length whatever the item id.
+    let files: Vec<_> = files
+        .enumerate()
+        .map(|(index, (name, size))| UploadedFile {
+            stored_as: Some(queued_upload_name(&name, Uuid::nil(), index)),
+            name,
+            size,
+        })
+        .collect();
     (build_upload_message(input, &files).chars().count() > MAX_QUEUED_TEXT_CHARS)
         .then(|| "Work queue messages must be 16,000 characters or fewer".to_string())
 }
@@ -1830,7 +1846,7 @@ fn queued_text_request(input: &str) -> Option<CreateEditStackRequest> {
             notice
                 .files
                 .iter()
-                .map(|(name, _)| *name)
+                .map(|file| file.name)
                 .collect::<Vec<_>>()
                 .join(", ")
         }),
@@ -1892,20 +1908,26 @@ mod tests {
     }
 
     #[test]
-    fn a_replaced_file_with_the_same_name_is_a_new_item() {
-        // A different file under the same name and size composes the same
-        // upload notice; it must still get its own id.
+    fn same_named_files_in_two_queued_items_get_separate_destinations() {
+        // Integers stand in for two different `File`s both named plot.png.
         let mut retry = None;
-        let first = retry_item_id(&mut retry, "- plot.png (2.0 KB)", vec![1]);
-        let replaced = retry_item_id(&mut retry, "- plot.png (2.0 KB)", vec![2]);
-        assert_ne!(replaced, first);
+        let first = retry_item_id(&mut retry, "", vec![1]);
+        let first_path = queued_upload_name("plot.png", first, 0);
+        // The first post's response is lost; the user retries the same draft.
+        let retried = retry_item_id(&mut retry, "", vec![1]);
+        assert_eq!(retried, first);
+        assert_eq!(queued_upload_name("plot.png", retried, 0), first_path);
+        // A second item with a different plot.png must not overwrite it.
+        let second = retry_item_id(&mut retry, "", vec![2]);
+        assert_ne!(second, first);
+        assert_ne!(queued_upload_name("plot.png", second, 0), first_path);
     }
 
     #[test]
     fn queued_upload_keeps_the_file_list_and_takes_its_title_from_the_text() {
         let files = [
-            ("plot.png".to_string(), 2048u64),
-            ("data.csv".to_string(), 10),
+            UploadedFile::new("plot.png", 2048),
+            UploadedFile::new("data.csv", 10),
         ];
         let message = build_upload_message("Compare these", &files);
         let request = queued_text_request(&message).unwrap();

@@ -705,6 +705,48 @@ mod tests {
         server.abort();
     }
 
+    async fn upload(bridge: &mut FileTransferBridge, upload_id: &str, filename: &str, b64: &str) {
+        bridge
+            .handle_upload(FileUploadEvent::Start {
+                upload_id: upload_id.into(),
+                filename: filename.into(),
+                total_chunks: 1,
+                total_size: 2,
+                disposition: shared::FileUploadDisposition::Workspace,
+            })
+            .await;
+        bridge
+            .handle_upload(FileUploadEvent::Chunk {
+                upload_id: upload_id.into(),
+                data: b64.into(),
+            })
+            .await;
+    }
+
+    /// Two work-queue items each attach a different `plot.png`. The browser
+    /// stores each under its item's name (`queued_upload_name`), so the
+    /// second can't replace the first, and a retry of the first rewrites only
+    /// its own file. The names are what the browser sends verbatim.
+    #[tokio::test]
+    async fn queued_same_named_attachments_keep_their_own_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut bridge, server) = bridge(root.path()).await;
+        let first = "plot.3f2a1c9e0b4d-0.png";
+        let second = "plot.8c1d77e2a901-0.png";
+        upload(&mut bridge, "a", first, "aGk=").await; // "hi"
+        upload(&mut bridge, "b", second, "eW8=").await; // "yo"
+        upload(&mut bridge, "a-retry", first, "aGk=").await;
+        assert_eq!(
+            tokio::fs::read(root.path().join(first)).await.unwrap(),
+            b"hi"
+        );
+        assert_eq!(
+            tokio::fs::read(root.path().join(second)).await.unwrap(),
+            b"yo"
+        );
+        server.abort();
+    }
+
     #[tokio::test]
     async fn duplicate_start_and_bad_chunk_remove_only_owned_partials() {
         let root = tempfile::tempdir().unwrap();
