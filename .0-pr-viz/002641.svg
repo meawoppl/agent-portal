@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="sans-serif">
+  <rect width="2000" height="1200" fill="#1a1b26"/>
+  <text x="55" y="52" font-size="24" fill="#565f89">PR #2641 · Tighten spacing around Claude thinking text</text>
+  <text x="55" y="105" font-size="34" fill="#e6e9f5">Put the duration beside the thinking label and remove blank edges from the text.</text>
+  <path d="M55 165h1890" stroke="#3d4666"/>
+  <path d="M1000 190v945" stroke="#3d4666" stroke-dasharray="2 6"/>
+  <text x="55" y="215" font-size="22" font-weight="bold" letter-spacing="4" fill="#f7768e">BEFORE</text>
+  <text x="1040" y="215" font-size="22" font-weight="bold" letter-spacing="4" fill="#9ece6a">AFTER</text>
+  <rect x="55" y="285" width="900" height="96" rx="12" fill="#1e202e" stroke="#3d4666"/>
+  <rect x="1040" y="285" width="900" height="96" rx="12" fill="#1e202e" stroke="#3d4666"/>
+  <text x="89" y="343" font-size="28" fill="#bb9af7">THINKING · 237 tokens</text>
+  <text x="1074" y="343" font-size="28" fill="#bb9af7">THINKING · 237 tokens</text>
+  <rect x="55" y="405" width="900" height="290" rx="12" fill="#1e202e" stroke="#f7768e"/>
+  <rect x="1040" y="405" width="900" height="132" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+  <text x="89" y="465" font-size="23" fill="#565f89">THINKING</text>
+  <text x="89" y="509" font-size="23" fill="#a9b1d6">thought for 1ms</text>
+  <text x="89" y="555" font-size="27" font-style="italic" fill="#a9b1d6">Preflight checks are green.</text>
+  <text x="1074" y="455" font-size="23" fill="#a9b1d6">THINKING · thought for 1ms</text>
+  <text x="1074" y="502" font-size="27" font-style="italic" fill="#a9b1d6">Preflight checks are green.</text>
+  <rect x="55" y="719" width="900" height="96" rx="12" fill="#1e202e" stroke="#3d4666"/>
+  <rect x="1040" y="561" width="900" height="96" rx="12" fill="#1e202e" stroke="#3d4666"/>
+  <text x="89" y="778" font-size="28" fill="#7aa2f7">Bash</text>
+  <text x="1074" y="620" font-size="28" fill="#7aa2f7">Bash</text>
+  <text x="55" y="1172" font-size="22" fill="#565f89">Applies to Claude thinking with visible text. Interior line breaks and the token indicator are preserved.</text>
+</svg>
