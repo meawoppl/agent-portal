@@ -5,8 +5,8 @@
   <path d="M65 195h1870 M1000 245v740" stroke="#565f89"/>
   <text x="65" y="285" font-size="24" font-weight="bold" fill="#f7768e">BEFORE</text>
   <text x="1045" y="285" font-size="24" font-weight="bold" fill="#9ece6a">AFTER</text>
-  <rect x="65" y="340" width="890" height="220" rx="14" fill="#24283b" stroke="#565f89"/>
-  <rect x="1045" y="340" width="890" height="220" rx="14" fill="#24283b" stroke="#565f89"/>
+  <rect x="65" y="340" width="890" height="220" rx="14" fill="#1e202e" stroke="#565f89"/>
+  <rect x="1045" y="340" width="890" height="220" rx="14" fill="#1e202e" stroke="#565f89"/>
   <g fill="#7aa2f7" font-size="34" font-family="monospace">
     <text x="105" y="430">Restart=on-failure</text>
     <text x="1085" y="430">Restart=always</text>
@@ -14,7 +14,7 @@
   <g fill="#c0caf5" font-size="30">
     <text x="105" y="505">An exit status of 0 leaves the unit inactive.</text>
     <text x="1085" y="505">An exit status of 0 starts the restart delay.</text>
-    <text x="105" y="750">The launcher stays offline until someone starts it.</text>
+    <text x="105" y="750">The launcher stays offline until manually started.</text>
     <text x="1085" y="750">systemd starts the launcher after five seconds.</text>
     <text x="65" y="1080">An explicit systemctl stop still stops the service.</text>
   </g>
