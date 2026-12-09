@@ -188,6 +188,12 @@ impl SessionManager {
         Ok(gen)
     }
 
+    pub(crate) fn launcher_generation_matches(&self, id: Uuid, generation: u64) -> bool {
+        self.launchers
+            .get(&id)
+            .is_some_and(|conn| conn.gen == generation)
+    }
+
     /// Unregister a launcher. If `gen` is provided, only removes the entry
     /// when it matches — a reconnect reuses the same `launcher_id`, so the
     /// old socket's cleanup must not remove the new socket's registration.

@@ -636,6 +636,7 @@ async fn incompatible_launcher_gets_fatal_actionable_ack() {
     let mut socket = connect::<shared::LauncherEndpoint>(&url).await.unwrap();
     socket
         .send(shared::LauncherToServer::LauncherRegister {
+            daemon_epoch: None,
             protocol_version: Some(shared::protocol::PROTOCOL_VERSION + 1),
             launcher_id: uuid::Uuid::new_v4(),
             launcher_name: "incompatible".into(),
@@ -861,6 +862,7 @@ async fn scheduled_run_report_workflow(use_fallback: bool) {
     let mut launcher = connect::<LauncherEndpoint>(&url).await.unwrap();
     launcher
         .send(LauncherToServer::LauncherRegister {
+            daemon_epoch: None,
             protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
             launcher_id,
             launcher_name: "scheduled test".into(),
@@ -1089,4 +1091,114 @@ async fn scheduled_run_report_workflow(use_fallback: bool) {
     diesel::delete(scheduled_tasks::table.find(task_id))
         .execute(&mut conn)
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn durable_launch_receipt_resolves_lost_response_and_a_replaced_daemon() {
+    use shared::{DurableLaunchResult, LauncherEndpoint, LauncherToServer, ServerToLauncher};
+    use uuid::Uuid;
+
+    if std::env::var("DATABASE_URL").is_err() {
+        return;
+    }
+
+    let launcher_id = Uuid::new_v4();
+    let hostname = format!("launch-receipt-{launcher_id}");
+    let register = |url: String, daemon_epoch| {
+        let hostname = hostname.clone();
+        async move {
+            let mut launcher = connect::<LauncherEndpoint>(&url).await.unwrap();
+            launcher
+                .send(LauncherToServer::LauncherRegister {
+                    daemon_epoch: Some(daemon_epoch),
+                    protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
+                    launcher_id,
+                    launcher_name: "launch receipt test".into(),
+                    auth_token: None,
+                    hostname,
+                    working_directory: Some("/tmp".into()),
+                    version: Some("test".into()),
+                    capabilities: Vec::new(),
+                })
+                .await
+                .unwrap();
+            receive::<LauncherEndpoint>(&mut launcher, |frame| {
+                matches!(
+                    frame,
+                    ServerToLauncher::LauncherRegisterAck { success: true, .. }
+                )
+            })
+            .await;
+            launcher
+        }
+    };
+    let request = |request_id| LauncherToServer::RequestLaunch {
+        durable: true,
+        request_id,
+        working_directory: "/tmp".into(),
+        session_name: Some("scheduled test".into()),
+        claude_args: Vec::new(),
+        agent_type: AgentType::Codex,
+        scheduled_task_id: None,
+        last_session_id: None,
+        continuation_id: None,
+        worktree: shared::WorktreeMode::None,
+    };
+    let daemon_epoch = Uuid::new_v4();
+    let request_id = Uuid::new_v4();
+    let fired_session = Uuid::new_v4();
+    let url = format!("ws://{}", spawn_test_app().await);
+    let mut launcher = register(url, daemon_epoch).await;
+    launcher.send(request(request_id)).await.unwrap();
+    receive::<LauncherEndpoint>(&mut launcher, |frame| {
+        matches!(frame, ServerToLauncher::LaunchSession { request_id: id, launch_epoch: Some(epoch), .. }
+            if *id == request_id && *epoch == daemon_epoch)
+    })
+    .await;
+    launcher
+        .send(LauncherToServer::LaunchSessionResult {
+            durable: true,
+            request_id,
+            success: true,
+            session_id: Some(fired_session),
+            pid: None,
+            error: None,
+        })
+        .await
+        .unwrap();
+
+    // Waiting for a later dispatch proves the result was processed, without
+    // relying on elapsed time or the first socket retaining its receipt.
+    let interrupted = Uuid::new_v4();
+    launcher.send(request(interrupted)).await.unwrap();
+    receive::<LauncherEndpoint>(&mut launcher, |frame| {
+        matches!(frame, ServerToLauncher::LaunchSession { request_id, .. } if *request_id == interrupted)
+    })
+    .await;
+    launcher.close().await.unwrap();
+
+    let after_restart = format!("ws://{}", spawn_test_app().await);
+    let mut replacement = register(after_restart, Uuid::new_v4()).await;
+    for (id, expected) in [
+        (
+            request_id,
+            DurableLaunchResult::Spawned {
+                session_id: fired_session,
+            },
+        ),
+        (interrupted, DurableLaunchResult::Failed),
+    ] {
+        replacement.send(request(id)).await.unwrap();
+        let frame = receive::<LauncherEndpoint>(&mut replacement, |frame| {
+            matches!(frame, ServerToLauncher::LaunchOperationReceipt { request_id, .. }
+                | ServerToLauncher::LaunchSession { request_id, .. } if *request_id == id)
+        })
+        .await;
+        assert!(
+            matches!(
+                frame, ServerToLauncher::LaunchOperationReceipt { result, .. } if result == expected
+            ),
+            "a resolved launch must never dispatch again"
+        );
+    }
 }

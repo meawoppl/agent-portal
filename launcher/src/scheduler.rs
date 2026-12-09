@@ -96,6 +96,8 @@ pub struct Scheduler {
     tasks: Vec<ActiveTask>,
     requested_runs: HashSet<Uuid>,
     pending_launches: HashMap<Uuid, PendingLaunch>,
+    durable_launch_epoch: Option<Uuid>,
+    durable_launch_results: HashMap<Uuid, shared::LauncherToServer>,
     running: HashMap<Uuid, RunningInfo>,
     pending_prompts: Vec<PendingPrompt>,
     continuations: Vec<ContinuationConfig>,
@@ -119,6 +121,8 @@ impl Scheduler {
             tasks: Vec::new(),
             requested_runs: HashSet::new(),
             pending_launches: HashMap::new(),
+            durable_launch_epoch: None,
+            durable_launch_results: HashMap::new(),
             running: HashMap::new(),
             pending_prompts: Vec::new(),
             continuations: Vec::new(),
@@ -389,7 +393,11 @@ impl Scheduler {
     }
 
     pub fn register_continuation_launch(&mut self, continuation: &ReadyContinuation) -> Uuid {
-        let request_id = Uuid::new_v4();
+        let request_id = if self.durable_launch_epoch.is_some() {
+            continuation.id
+        } else {
+            Uuid::new_v4()
+        };
         self.pending_launches.insert(
             request_id,
             PendingLaunch {
@@ -404,6 +412,27 @@ impl Scheduler {
             },
         );
         request_id
+    }
+
+    pub fn set_durable_launch_epoch(&mut self, epoch: Option<Uuid>) {
+        self.durable_launch_epoch = epoch;
+    }
+
+    pub fn durable_launch_epoch(&self) -> Option<Uuid> {
+        self.durable_launch_epoch
+    }
+
+    pub fn durable_launch_result(&self, id: Uuid) -> Option<shared::LauncherToServer> {
+        self.durable_launch_results.get(&id).cloned()
+    }
+
+    pub fn remember_durable_launch_result(&mut self, id: Uuid, result: shared::LauncherToServer) {
+        self.durable_launch_results.insert(id, result);
+    }
+
+    pub fn retire_durable_launch(&mut self, id: Uuid) {
+        self.durable_launch_results.remove(&id);
+        self.pending_launches.remove(&id);
     }
 
     /// Check if a request_id corresponds to a scheduler-owned launch.

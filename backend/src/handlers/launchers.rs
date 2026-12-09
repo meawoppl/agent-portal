@@ -176,6 +176,7 @@ pub(crate) fn launch_owned_session(
         .register_launch_session(request_id, session_id);
 
     let launch_msg = ServerToLauncher::LaunchSession {
+        launch_epoch: None,
         plugin_selection: child
             .as_ref()
             .and_then(|c| c.plugins.clone())
@@ -377,6 +378,7 @@ pub async fn fork_session(
         .session_manager
         .register_launch_session(request_id, session_id);
     let launch = ServerToLauncher::LaunchSession {
+        launch_epoch: None,
         plugin_selection: None,
         history_restore: None,
         request_id,

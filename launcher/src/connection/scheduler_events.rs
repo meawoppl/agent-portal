@@ -14,6 +14,7 @@ pub(super) fn due_tasks(scheduler: &mut Scheduler) -> Vec<Delivery> {
             task_to_fire.config.fields.name, task_to_fire.config.id
         );
         let msg = LauncherToServer::RequestLaunch {
+            durable: scheduler.durable_launch_epoch().is_some(),
             request_id: task_to_fire.request_id,
             working_directory: task_to_fire.config.fields.launch.working_directory.clone(),
             session_name: task_to_fire
@@ -112,6 +113,7 @@ pub(super) fn due_continuations(scheduler: &mut Scheduler, running: &[Uuid]) -> 
             );
             let request_id = scheduler.register_continuation_launch(&continuation);
             let relaunch = LauncherToServer::RequestLaunch {
+                durable: scheduler.durable_launch_epoch().is_some(),
                 request_id,
                 working_directory,
                 session_name: continuation.session_name.clone(),

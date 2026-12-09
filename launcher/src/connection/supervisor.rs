@@ -5,6 +5,7 @@ use shared::{ContinuationConfig, LauncherToServer, ScheduledTaskConfig, Schedule
 use std::collections::{HashMap, VecDeque};
 use uuid::Uuid;
 
+#[derive(Clone)]
 pub(super) enum WorkIdentity {
     Notification,
     Task {
@@ -14,10 +15,24 @@ pub(super) enum WorkIdentity {
     Continuation(ContinuationConfig),
 }
 
+#[derive(Clone)]
 pub(super) struct Delivery {
     pub identity: WorkIdentity,
     pub label: String,
     pub frames: Vec<LauncherToServer>,
+}
+
+impl Delivery {
+    fn durable_launch_id(&self) -> Option<Uuid> {
+        match self.frames.as_slice() {
+            [LauncherToServer::RequestLaunch {
+                durable: true,
+                request_id,
+                ..
+            }] => Some(*request_id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -26,6 +41,8 @@ pub(super) struct LauncherConnectionSupervisor {
     tasks: Option<HashMap<Uuid, ScheduledTaskConfig>>,
     continuations: Option<HashMap<Uuid, ContinuationConfig>>,
     cancelled_launches: Vec<Uuid>,
+    durable_launches: HashMap<Uuid, Delivery>,
+    cancelled_durable_launches: Vec<Uuid>,
 }
 
 impl LauncherConnectionSupervisor {
@@ -36,8 +53,24 @@ impl LauncherConnectionSupervisor {
         self.continuations = None;
     }
 
+    pub fn replay_durable_launches(&mut self) {
+        self.pending.retain(|delivery| {
+            !delivery
+                .durable_launch_id()
+                .is_some_and(|id| self.durable_launches.contains_key(&id))
+        });
+        self.pending.extend(self.durable_launches.values().cloned());
+    }
+
     pub fn observe(&mut self, message: &shared::ServerToLauncher) {
         match message {
+            shared::ServerToLauncher::LaunchOperationReceipt { request_id, result }
+                if *result != shared::DurableLaunchResult::Retry =>
+            {
+                self.durable_launches.remove(request_id);
+                self.pending
+                    .retain(|delivery| delivery.durable_launch_id() != Some(*request_id));
+            }
             shared::ServerToLauncher::ScheduleSync { tasks } => {
                 self.tasks = Some(tasks.iter().map(|task| (task.id, task.clone())).collect());
             }
@@ -57,6 +90,10 @@ impl LauncherConnectionSupervisor {
     }
     pub fn cancelled_launches(&mut self) -> Vec<Uuid> {
         std::mem::take(&mut self.cancelled_launches)
+    }
+
+    pub fn cancelled_durable_launches(&mut self) -> Vec<Uuid> {
+        std::mem::take(&mut self.cancelled_durable_launches)
     }
 
     fn authorized(&self, identity: &WorkIdentity) -> Option<bool> {
@@ -94,6 +131,13 @@ impl LauncherConnectionSupervisor {
             };
             if !authorized {
                 tracing::info!(operation = %delivery.label, "Discarding queued work removed, disabled or edited in authoritative sync");
+                if let Some(id) = delivery
+                    .durable_launch_id()
+                    .filter(|id| self.durable_launches.contains_key(id))
+                {
+                    self.cancelled_durable_launches.push(id);
+                    continue;
+                }
                 for frame in delivery.frames {
                     if let LauncherToServer::RequestLaunch { request_id, .. } = frame {
                         self.cancelled_launches.push(request_id);
@@ -101,13 +145,26 @@ impl LauncherConnectionSupervisor {
                 }
                 continue;
             }
+            if let Some(id) = delivery.durable_launch_id() {
+                self.durable_launches
+                    .entry(id)
+                    .or_insert_with(|| delivery.clone());
+            }
             for frame in delivery.frames {
+                let durable = matches!(
+                    &frame,
+                    LauncherToServer::RequestLaunch { durable: true, .. }
+                );
                 if let Err(error) = send(frame).await {
-                    tracing::error!(
-                        operation = %delivery.label, %error,
-                        untouched_operations = self.pending.len(),
-                        "LAUNCHER_DELIVERY_AMBIGUOUS: delivery may have reached the server; not replaying this operation; reconnecting with untouched work retained"
-                    );
+                    if durable {
+                        tracing::warn!(operation = %delivery.label, %error, "Durable launch receipt unavailable; reconciling");
+                    } else {
+                        tracing::error!(
+                            operation = %delivery.label, %error,
+                            untouched_operations = self.pending.len(),
+                            "LAUNCHER_DELIVERY_AMBIGUOUS: delivery may have reached the server; not replaying this operation; reconnecting with untouched work retained"
+                        );
+                    }
                     return false;
                 }
             }
@@ -307,6 +364,7 @@ mod tests {
                 fields: original.fields.clone(),
             },
             frames: vec![LauncherToServer::RequestLaunch {
+                durable: false,
                 request_id,
                 working_directory: original.fields.launch.working_directory,
                 session_name: None,

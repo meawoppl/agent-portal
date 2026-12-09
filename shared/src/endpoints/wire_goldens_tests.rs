@@ -818,6 +818,7 @@ fn launcher_to_server_exit_reason_defaults() {
 #[test]
 fn launcher_server_to_launcher_launch_roundtrip_golden() {
     let msg = ServerToLauncher::LaunchSession {
+        launch_epoch: None,
         plugin_selection: None,
         history_restore: None,
         request_id: nil(),
@@ -856,6 +857,7 @@ fn launcher_server_to_launcher_launch_roundtrip_golden() {
 #[test]
 fn launcher_to_server_request_launch_golden() {
     let msg = LauncherToServer::RequestLaunch {
+        durable: false,
         request_id: nil(),
         working_directory: "/home/user/project".into(),
         session_name: Some("my-project".into()),
