@@ -46,15 +46,3 @@ fn thinking_bursts_do_not_split_assistant_messages() {
         category: GroupCategory::Assistant, label, messages, ..
     }] if label == "Claude - Sonnet 4.5" && messages.len() == 5));
 }
-
-#[test]
-fn replay_and_live_updates_have_distinct_presentation_provenance() {
-    let replay = rendered(thinking_tokens_message(150));
-    let live = replay.clone().into_live();
-    assert!(!replay.is_live());
-    assert!(live.is_live());
-    assert_ne!(
-        live, replay,
-        "the group cache must not retain the live flag on replay"
-    );
-}

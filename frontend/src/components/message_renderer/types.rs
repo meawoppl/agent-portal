@@ -28,7 +28,6 @@ pub struct RenderedMessage {
     content: Rc<str>,
     pub meta: Option<shared::PortalMeta>,
     secret_request_id: Option<uuid::Uuid>,
-    live: bool,
     /// Lazily parsed [`FrameFacts`], shared by every clone (including the
     /// copies held in message groups), so a frame is parsed once rather than
     /// by each grouping helper on every render. Keyed by the agent type it
@@ -36,13 +35,12 @@ pub struct RenderedMessage {
     facts: Rc<OnceCell<(shared::AgentType, Rc<FrameFacts>)>>,
 }
 
-/// Equality is the wire frame, metadata, and presentation provenance; the facts cache is derived.
+/// Equality is the wire frame and metadata; the facts cache is derived.
 impl PartialEq for RenderedMessage {
     fn eq(&self, other: &Self) -> bool {
         self.content == other.content
             && self.meta == other.meta
             && self.secret_request_id == other.secret_request_id
-            && self.live == other.live
     }
 }
 
@@ -72,19 +70,8 @@ impl RenderedMessage {
             content: content.into(),
             meta,
             secret_request_id,
-            live: false,
             facts: Rc::default(),
         }
-    }
-
-    /// Mark output delivered on the live stream rather than loaded from history.
-    pub fn into_live(mut self) -> Self {
-        self.live = true;
-        self
-    }
-
-    pub(super) fn is_live(&self) -> bool {
-        self.live
     }
 
     /// Everything grouping derives from this frame, parsed once for

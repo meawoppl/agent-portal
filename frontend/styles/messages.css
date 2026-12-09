@@ -628,8 +628,11 @@
 }
 
 .thinking-pulse-group .message-count {
+    justify-content: center;
+    min-inline-size: 11ch;
     background: rgba(187, 154, 247, 0.22);
     color: #bb9af7;
+    font-variant-numeric: tabular-nums;
 }
 
 /* Odometer digits: tabular figures so the width doesn't jitter as it rolls. */
@@ -674,19 +677,6 @@
     background: rgba(122, 162, 247, 0.15);
     border-radius: 3px;
     cursor: help;
-    animation: live-badge-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes live-badge-pulse {
-    50% {
-        opacity: 0.45;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .live-badge {
-        animation: none;
-    }
 }
 
 .live-tool-use .tool-result-content {
