@@ -300,6 +300,10 @@ pub struct InputBar {
     command_history: CommandHistory,
     send_mode_dropdown_open: bool,
     queue_pending: Option<SessionKey>,
+    /// Body and item id of the last work-queue post not known to have
+    /// succeeded. Posting the same body again reuses the id, so a retry after
+    /// a lost response doesn't queue the item twice.
+    queue_retry: Option<(String, Uuid)>,
     queue_notice: Option<(bool, String)>,
     file_input_ref: NodeRef,
     upload_progress: Option<f32>,
@@ -399,6 +403,7 @@ impl Component for InputBar {
             ),
             send_mode_dropdown_open: false,
             queue_pending: None,
+            queue_retry: None,
             queue_notice: None,
             file_input_ref: NodeRef::default(),
             upload_progress: None,
@@ -619,6 +624,9 @@ impl Component for InputBar {
                     return false;
                 }
                 self.queue_pending = None;
+                if result.is_ok() {
+                    self.queue_retry = None;
+                }
                 let input = match draft {
                     QueuedDraft::Text(input) => input,
                     QueuedDraft::Upload => {
@@ -1113,9 +1121,15 @@ impl InputBar {
     fn post_queue_item(
         &mut self,
         ctx: &Context<Self>,
-        body: CreateEditStackRequest,
+        mut body: CreateEditStackRequest,
         draft: QueuedDraft,
     ) {
+        if let Some(item) = body.items.first_mut() {
+            item.id = Some(retry_item_id(
+                &mut self.queue_retry,
+                item.body.as_deref().unwrap_or_default(),
+            ));
+        }
         let portal = portal_from_context(ctx);
         let session_id = ctx.props().session_id;
         let key = portal.session_key(session_id);
@@ -1748,6 +1762,20 @@ impl InputBar {
     }
 }
 
+/// The item id for posting `body`: the retained one when this is a retry of
+/// the same body, otherwise a fresh id that is retained until the post is
+/// known to have succeeded.
+fn retry_item_id(retry: &mut Option<(String, Uuid)>, body: &str) -> Uuid {
+    match retry {
+        Some((last, id)) if last == body => *id,
+        _ => {
+            let id = Uuid::new_v4();
+            *retry = Some((body.to_string(), id));
+            id
+        }
+    }
+}
+
 /// Longest work-queue item text the backend keeps whole.
 const MAX_QUEUED_TEXT_CHARS: usize = 16_000;
 
@@ -1819,6 +1847,16 @@ mod tests {
         assert!(request.items[0].image.is_none());
         assert!(request.items[0].context.is_none());
         assert!(queued_text_request(" \n\t ").is_none());
+    }
+
+    #[test]
+    fn retrying_the_same_body_reuses_its_item_id() {
+        let mut retry = None;
+        let first = retry_item_id(&mut retry, "Compare these");
+        assert_eq!(retry_item_id(&mut retry, "Compare these"), first);
+        let edited = retry_item_id(&mut retry, "Compare these, please");
+        assert_ne!(edited, first);
+        assert_eq!(retry_item_id(&mut retry, "Compare these, please"), edited);
     }
 
     #[test]
