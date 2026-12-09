@@ -3,7 +3,7 @@
 //! context cost, and (with `--cwd`) whether it would be suggested there —
 //! without installing or running it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
