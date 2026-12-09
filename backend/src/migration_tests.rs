@@ -160,7 +160,7 @@ fn recorded_input_migrations_with_missing_column_fail_readiness() {
         assert!(!conn.has_pending_migration(crate::db::MIGRATIONS).map_err(|e| anyhow::anyhow!("{e}"))?);
         conn.batch_execute("CREATE TEMP TABLE pending_inputs (LIKE public.pending_inputs); ALTER TABLE pg_temp.pending_inputs DROP COLUMN send_mode;")?;
         // PostgreSQL marks a transaction aborted after an undefined column.
-        let error = conn.transaction::<(), anyhow::Error, _>(crate::db::verify_input_schema).unwrap_err();
+        let error = conn.transaction::<(), anyhow::Error, _>(|conn| crate::db::verify_input_schema(conn)).unwrap_err();
         let diagnosis = format!("{error:#}");
         assert!(diagnosis.contains("pending_inputs") && diagnosis.contains("send_mode"), "{diagnosis}");
         conn.batch_execute(include_str!("../migrations/2026-06-04-120002_add_send_mode_to_pending_inputs/up.sql"))?;
