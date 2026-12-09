@@ -548,6 +548,16 @@ mod db_tests {
         assert!(!decide(original));
         let current = issue(second);
         assert_ne!(original, current);
+        use crate::schema::users;
+        diesel::update(users::table.find(actor.id))
+            .set(users::disabled.eq(true))
+            .execute(&mut conn)
+            .unwrap();
+        assert!(!decide(current));
+        diesel::update(users::table.find(actor.id))
+            .set(users::disabled.eq(false))
+            .execute(&mut conn)
+            .unwrap();
         let revoked = insert_user(&mut conn, "revoked-checkpoint-actor");
         assert!(!handle_permission_response(
             &manager,

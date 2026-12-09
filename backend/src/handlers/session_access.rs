@@ -147,7 +147,17 @@ pub(crate) fn lock_checkpoint_mutator(
     session: Uuid,
     actor: Uuid,
 ) -> QueryResult<bool> {
-    use crate::schema::{session_members, sessions};
+    use crate::schema::{session_members, sessions, users};
+    let active = users::table
+        .find(actor)
+        .filter(users::disabled.eq(false))
+        .select(users::id)
+        .for_share()
+        .first::<Uuid>(conn)
+        .optional()?;
+    if active.is_none() {
+        return Ok(false);
+    }
     let owner = sessions::table
         .find(session)
         .select(sessions::user_id)
