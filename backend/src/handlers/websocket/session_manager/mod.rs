@@ -177,7 +177,6 @@ pub struct SessionManager {
     user_clients: Arc<DashMap<Uuid, Vec<WebClientSender>>>,
     last_ack_seq: Arc<DashMap<Uuid, u64>>,
     pending_messages: Arc<DashMap<SessionId, VecDeque<PendingMessage>>>,
-    pending_truncations: Arc<DashSet<Uuid>>,
     retention_age_cursor: Arc<std::sync::Mutex<Option<crate::handlers::retention::AgeCursor>>>,
     launchers: Arc<DashMap<Uuid, LauncherConnection>>,
     /// Dedup index: `(user_id, hostname)` → `launcher_id`. Used to atomically
@@ -255,7 +254,6 @@ impl Default for SessionManager {
             user_clients: Arc::new(DashMap::new()),
             last_ack_seq: Arc::new(DashMap::new()),
             pending_messages: Arc::new(DashMap::new()),
-            pending_truncations: Arc::new(DashSet::new()),
             retention_age_cursor: Arc::default(),
             launchers: Arc::new(DashMap::new()),
             launcher_dedup: Arc::new(DashMap::new()),
@@ -289,10 +287,6 @@ impl SessionManager {
         Self::default()
     }
 
-    pub fn queue_truncation(&self, session_id: Uuid) {
-        self.pending_truncations.insert(session_id);
-    }
-
     pub(crate) fn retention_age_cursor(&self) -> Option<crate::handlers::retention::AgeCursor> {
         *self
             .retention_age_cursor
@@ -308,15 +302,6 @@ impl SessionManager {
             .retention_age_cursor
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = cursor;
-    }
-
-    pub fn drain_pending_truncations(&self) -> Vec<Uuid> {
-        let mut ids = Vec::new();
-        self.pending_truncations.retain(|id| {
-            ids.push(*id);
-            false
-        });
-        ids
     }
 
     pub(crate) fn mark_turn_input_delivered(&self, session_id: Uuid) {
@@ -366,25 +351,6 @@ pub(super) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn truncation_queue_and_drain() {
-        let mgr = SessionManager::new();
-        let id1 = Uuid::new_v4();
-        let id2 = Uuid::new_v4();
-
-        mgr.queue_truncation(id1);
-        mgr.queue_truncation(id2);
-        mgr.queue_truncation(id1); // duplicate should be idempotent
-
-        let drained = mgr.drain_pending_truncations();
-        assert_eq!(drained.len(), 2);
-        assert!(drained.contains(&id1));
-        assert!(drained.contains(&id2));
-
-        let drained2 = mgr.drain_pending_truncations();
-        assert!(drained2.is_empty());
-    }
 
     #[test]
     fn last_ack_seq_tracking() {

@@ -258,7 +258,6 @@ pub fn handle_agent_output(ctx: AgentOutputContext<'_>, frame: AgentOutputFrame)
                     session_name: String::new(),
                 });
         }
-        ctx.session_manager.queue_truncation(session_id);
         if let Some(seq) = seq {
             ctx.session_manager.record_ack_seq(session_id, seq);
             let _ = ctx.tx.send(ServerToProxy::OutputAck {
