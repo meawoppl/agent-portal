@@ -324,19 +324,14 @@ impl<A: Agent> Session<A> {
                         AgentOutput::PermissionCancelled { request_id } => {
                             // A late cancellation for an older request must not
                             // clear a newer prompt or change its waiting state.
-                            let request_id = if self
+                            if self
                                 .pending_permission
                                 .as_ref()
                                 .is_some_and(|p| p.request_id == request_id)
                             {
                                 self.state = SessionState::Running;
-                                self.pending_permission
-                                    .take()
-                                    .expect("matched request")
-                                    .request_id
-                            } else {
-                                request_id
-                            };
+                                self.pending_permission = None;
+                            }
                             return Some(SessionEvent::PermissionCancelled { request_id });
                         }
                         // User-visible output: buffer the raw value and forward it

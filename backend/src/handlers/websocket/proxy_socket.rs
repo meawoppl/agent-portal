@@ -386,6 +386,15 @@ fn handle_proxy_message(
                 // registration, so the proxy still gets a response on
                 // failure even though we never registered the socket.
                 let gen = session_manager.register_session(key.clone(), tx.clone(), cancel.clone());
+                if let Some(id) = result.session_id {
+                    super::permissions::retire_superseded_permissions(
+                        session_manager,
+                        &key,
+                        id,
+                        gen,
+                        db_pool,
+                    );
+                }
                 if capabilities
                     .iter()
                     .any(|c| c == shared::PROXY_CAPABILITY_TUNNEL_BINARY_V1)

@@ -21,7 +21,10 @@ pub fn handle_permission_request(
 ) {
     use crate::schema::pending_permission_requests as pending;
     let Ok(mut conn) = db_pool.get() else {
-        error!("Cannot persist permission request for session {session_id}");
+        error!(
+            "{}: session {session_id}: database unavailable",
+            crate::markers::PERMISSION_REQUEST_PERSIST_FAILED
+        );
         return;
     };
     let checkpoint = Uuid::new_v4();
@@ -78,7 +81,10 @@ pub fn handle_permission_request(
             tool_name: push_tool,
             input_snippet: snippet,
         }),
-        Some(Err(e)) => error!("Cannot persist permission request for session {session_id}: {e}"),
+        Some(Err(e)) => error!(
+            "{}: session {session_id}: {e}",
+            crate::markers::PERMISSION_REQUEST_PERSIST_FAILED
+        ),
         None => (),
     }
 }
@@ -231,6 +237,56 @@ pub(super) fn handle_permission_response(
             Ok(proxy.sender.send(response).is_ok())
         })
         .unwrap_or(Ok(false))
+}
+
+/// Clear obsolete prompts from the dashboard when a new socket registers.
+pub(super) fn retire_superseded_permissions(
+    manager: &SessionManager,
+    key: &SessionId,
+    session: Uuid,
+    socket: u64,
+    pool: &DbPool,
+) {
+    use crate::schema::pending_permission_requests as pending;
+    let result = (|| -> Result<(), crate::errors::AppError> {
+        let mut conn = pool.get()?;
+        manager
+            .with_permission_proxy(key, Some(socket), |proxy| {
+                let removed = diesel::delete(
+                    pending::table
+                        .filter(pending::session_id.eq(session))
+                        .filter(
+                            pending::proxy_generation
+                                .is_null()
+                                .or(pending::proxy_generation.ne(proxy.permission_generation)),
+                        ),
+                )
+                .returning((pending::id, pending::request_id, pending::proxy_generation))
+                .get_result::<(Uuid, String, Option<Uuid>)>(&mut conn)
+                .optional()?;
+                if let Some((id, request, generation)) = removed {
+                    manager.broadcast_to_web_clients(
+                        key,
+                        ServerToClient::PermissionCancelled {
+                            request_id: if generation.is_some() {
+                                id.to_string()
+                            } else {
+                                request
+                            },
+                        },
+                    );
+                }
+                Ok::<_, diesel::result::Error>(())
+            })
+            .transpose()?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        error!(
+            "{}: session {session}: {e:?}",
+            crate::markers::PERMISSION_CANCEL_PERSIST_FAILED
+        );
+    }
 }
 
 /// A scheduled resume uses a new unbound launch token. Its native process
