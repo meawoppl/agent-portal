@@ -819,7 +819,7 @@ async fn scheduled_terminal_ends_the_matching_run_after_input_ack() {
     if std::env::var("DATABASE_URL").is_err() {
         return;
     }
-    use backend::schema::scheduled_tasks;
+    use backend::schema::{scheduled_task_runs, scheduled_tasks, sessions};
     use diesel::prelude::*;
     use shared::{LauncherEndpoint, LauncherToServer, ServerToLauncher};
     use uuid::Uuid;
@@ -842,7 +842,7 @@ async fn scheduled_terminal_ends_the_matching_run_after_input_ack() {
                 claude_args: backend::models::JsonVec(vec![]),
                 agent_type: "codex".into(),
                 max_runtime_minutes: 20,
-                session_mode: "continue".into(),
+                session_mode: "fresh".into(),
                 worktree_mode: "none".into(),
                 worktree_branch: None,
                 session_name: None,
@@ -863,7 +863,7 @@ async fn scheduled_terminal_ends_the_matching_run_after_input_ack() {
             hostname,
             working_directory: Some("/tmp".into()),
             version: Some("test".into()),
-            capabilities: vec![],
+            capabilities: vec![shared::LAUNCHER_CAPABILITY_HEARTBEAT_ACK.into()],
         })
         .await
         .unwrap();
@@ -959,10 +959,51 @@ async fn scheduled_terminal_ends_the_matching_run_after_input_ack() {
         turns: 1,
     } if id == session_id && run == run_id));
 
-    let mut conn = pool.get().unwrap();
-    diesel::delete(backend::schema::sessions::table.find(session_id))
-        .execute(&mut conn)
+    launcher
+        .send(LauncherToServer::ScheduledRunCompleted {
+            task_id,
+            session_id,
+            run_id: Some(run_id),
+            exit_code: Some(0),
+            duration_secs: 6,
+            outcome: Some(shared::api::ScheduledRunOutcome::Finished),
+            turns: Some(1),
+        })
+        .await
         .unwrap();
+    launcher
+        .send(LauncherToServer::LauncherHeartbeat {
+            launcher_id,
+            running_sessions: vec![],
+            uptime_secs: 6,
+            system: None,
+        })
+        .await
+        .unwrap();
+    receive::<LauncherEndpoint>(&mut launcher, |frame| {
+        matches!(frame, ServerToLauncher::LauncherHeartbeatAck)
+    })
+    .await;
+
+    let mut conn = pool.get().unwrap();
+    let record = scheduled_task_runs::table
+        .find(run_id)
+        .select((
+            scheduled_task_runs::outcome,
+            scheduled_task_runs::turns,
+            scheduled_task_runs::duration_secs,
+        ))
+        .first::<(Option<String>, Option<i32>, Option<i64>)>(&mut conn)
+        .unwrap();
+    assert_eq!(record, (Some("finished".to_string()), Some(1), Some(6)));
+    assert_eq!(
+        sessions::table
+            .find(session_id)
+            .count()
+            .get_result::<i64>(&mut conn)
+            .unwrap(),
+        0
+    );
     diesel::delete(scheduled_tasks::table.find(task_id))
         .execute(&mut conn)
         .unwrap();
