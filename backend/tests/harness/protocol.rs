@@ -867,7 +867,7 @@ async fn scheduled_terminal_ends_the_matching_run_after_input_ack() {
         })
         .await
         .unwrap();
-    receive(&mut launcher, |frame| {
+    receive::<LauncherEndpoint>(&mut launcher, |frame| {
         matches!(
             frame,
             ServerToLauncher::LauncherRegisterAck { success: true, .. }
@@ -883,7 +883,7 @@ async fn scheduled_terminal_ends_the_matching_run_after_input_ack() {
     let run_id = Uuid::new_v4();
     let mut proxy = connect::<SessionEndpoint>(&url).await.unwrap();
     proxy.send(ProxyToServer::Register(fields)).await.unwrap();
-    receive(&mut proxy, |frame| {
+    receive::<SessionEndpoint>(&mut proxy, |frame| {
         matches!(frame, ServerToProxy::RegisterAck { success: true, .. })
     })
     .await;
@@ -904,10 +904,11 @@ async fn scheduled_terminal_ends_the_matching_run_after_input_ack() {
         })
         .await
         .unwrap();
-    let ServerToProxy::SequencedInput { seq, .. } = receive(&mut proxy, |frame| {
-        matches!(frame, ServerToProxy::SequencedInput { .. })
-    })
-    .await
+    let ServerToProxy::SequencedInput { seq, .. } =
+        receive::<SessionEndpoint>(&mut proxy, |frame| {
+            matches!(frame, ServerToProxy::SequencedInput { .. })
+        })
+        .await
     else {
         unreachable!()
     };
@@ -947,7 +948,7 @@ async fn scheduled_terminal_ends_the_matching_run_after_input_ack() {
         .await
         .unwrap();
 
-    let stop = receive(&mut launcher, |frame| {
+    let stop = receive::<LauncherEndpoint>(&mut launcher, |frame| {
         matches!(frame, ServerToLauncher::EndScheduledRun { .. })
     })
     .await;
