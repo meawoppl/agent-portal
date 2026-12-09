@@ -300,10 +300,9 @@ pub struct InputBar {
     command_history: CommandHistory,
     send_mode_dropdown_open: bool,
     queue_pending: Option<SessionKey>,
-    /// Body and item id of the last work-queue post not known to have
-    /// succeeded. Posting the same body again reuses the id, so a retry after
-    /// a lost response doesn't queue the item twice.
-    queue_retry: Option<(String, Uuid)>,
+    /// The last work-queue post not known to have succeeded. See
+    /// [`retry_item_id`].
+    queue_retry: Option<QueueAttempt<web_sys::File>>,
     queue_notice: Option<(bool, String)>,
     file_input_ref: NodeRef,
     upload_progress: Option<f32>,
@@ -1125,9 +1124,18 @@ impl InputBar {
         draft: QueuedDraft,
     ) {
         if let Some(item) = body.items.first_mut() {
+            let files = match draft {
+                QueuedDraft::Upload => self
+                    .in_flight
+                    .as_ref()
+                    .map(|(_, files)| files.clone())
+                    .unwrap_or_default(),
+                QueuedDraft::Text(_) => Vec::new(),
+            };
             item.id = Some(retry_item_id(
                 &mut self.queue_retry,
                 item.body.as_deref().unwrap_or_default(),
+                files,
             ));
         }
         let portal = portal_from_context(ctx);
@@ -1762,15 +1770,34 @@ impl InputBar {
     }
 }
 
-/// The item id for posting `body`: the retained one when this is a retry of
-/// the same body, otherwise a fresh id that is retained until the post is
-/// known to have succeeded.
-fn retry_item_id(retry: &mut Option<(String, Uuid)>, body: &str) -> Uuid {
+/// A work-queue post whose outcome is unknown: its body, the attachments it
+/// uploaded, and the item id it was sent with.
+struct QueueAttempt<F> {
+    body: String,
+    files: Vec<F>,
+    id: Uuid,
+}
+
+/// The item id for posting `body` with `files`. A retry of the retained
+/// attempt reuses its id, so a post whose response was lost can't queue the
+/// item twice. It only counts as a retry when the files are the very ones
+/// restored after the failure (`web_sys::File` compares by JS identity): a
+/// different file picked under the same name and size composes the same
+/// body, but it is a new item and gets a new id.
+fn retry_item_id<F: PartialEq>(
+    retry: &mut Option<QueueAttempt<F>>,
+    body: &str,
+    files: Vec<F>,
+) -> Uuid {
     match retry {
-        Some((last, id)) if last == body => *id,
+        Some(last) if last.body == body && last.files == files => last.id,
         _ => {
             let id = Uuid::new_v4();
-            *retry = Some((body.to_string(), id));
+            *retry = Some(QueueAttempt {
+                body: body.to_string(),
+                files,
+                id,
+            });
             id
         }
     }
@@ -1850,13 +1877,28 @@ mod tests {
     }
 
     #[test]
-    fn retrying_the_same_body_reuses_its_item_id() {
+    fn retrying_the_same_draft_reuses_its_item_id() {
+        // Integers stand in for `File` handles, which compare by identity.
         let mut retry = None;
-        let first = retry_item_id(&mut retry, "Compare these");
-        assert_eq!(retry_item_id(&mut retry, "Compare these"), first);
-        let edited = retry_item_id(&mut retry, "Compare these, please");
+        let first = retry_item_id(&mut retry, "Compare these", vec![1]);
+        assert_eq!(retry_item_id(&mut retry, "Compare these", vec![1]), first);
+
+        let edited = retry_item_id(&mut retry, "Compare these, please", vec![1]);
         assert_ne!(edited, first);
-        assert_eq!(retry_item_id(&mut retry, "Compare these, please"), edited);
+        assert_eq!(
+            retry_item_id(&mut retry, "Compare these, please", vec![1]),
+            edited
+        );
+    }
+
+    #[test]
+    fn a_replaced_file_with_the_same_name_is_a_new_item() {
+        // A different file under the same name and size composes the same
+        // upload notice; it must still get its own id.
+        let mut retry = None;
+        let first = retry_item_id(&mut retry, "- plot.png (2.0 KB)", vec![1]);
+        let replaced = retry_item_id(&mut retry, "- plot.png (2.0 KB)", vec![2]);
+        assert_ne!(replaced, first);
     }
 
     #[test]
