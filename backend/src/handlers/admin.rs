@@ -477,10 +477,7 @@ mod operational_stats_tests {
         let cookies = Cookies::default();
         cookies
             .signed(&state.cookie_key)
-            .add(tower_cookies::Cookie::new(
-                shared::protocol::SESSION_COOKIE_NAME,
-                user.id.to_string(),
-            ));
+            .add(crate::auth::web_session::cookie(user.id, false));
         let read = || operational_stats(State(state.clone()), HeaderMap::new(), cookies.clone());
         assert!(matches!(read().await, Err(AppError::Forbidden)));
         diesel::update(schema::users::table.find(user.id))
