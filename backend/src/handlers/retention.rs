@@ -29,6 +29,80 @@ impl RetentionConfig {
     }
 }
 
+/// At most this many dirty sessions are probed in one sweep.
+const MAX_COUNT_PROBES: i64 = 128;
+
+#[derive(Debug, diesel::QueryableByName)]
+pub(crate) struct CountCandidate {
+    #[diesel(sql_type = diesel::sql_types::Uuid)]
+    pub session_id: Uuid,
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    generation: i64,
+}
+
+pub(crate) fn count_candidates(
+    conn: &mut PgConnection,
+    config: RetentionConfig,
+) -> QueryResult<Vec<CountCandidate>> {
+    use diesel::sql_types::BigInt;
+
+    let threshold = (config.max_messages_per_session / 20).max(1);
+    diesel::sql_query(
+        "SELECT session_id, generation FROM session_retention_queue
+         WHERE inserts >= $1 OR dirty_since <= now() - interval '10 minutes'
+         ORDER BY coalesce(last_attempted_at, dirty_since), session_id LIMIT $2",
+    )
+    .bind::<BigInt, _>(threshold)
+    .bind::<BigInt, _>(MAX_COUNT_PROBES)
+    .load(conn)
+}
+
+pub(crate) fn finish_count_candidates(
+    conn: &mut PgConnection,
+    candidates: Vec<CountCandidate>,
+    retry: &[Uuid],
+) -> QueryResult<()> {
+    use diesel::sql_types::{Array, BigInt, Uuid as SqlUuid};
+
+    let retry: HashSet<_> = retry.iter().copied().collect();
+    let (retry, done): (Vec<_>, Vec<_>) = candidates
+        .into_iter()
+        .partition(|candidate| retry.contains(&candidate.session_id));
+    let (ids, generations): (Vec<_>, Vec<_>) = done
+        .into_iter()
+        .map(|candidate| (candidate.session_id, candidate.generation))
+        .unzip();
+
+    // A concurrent message commit replaces the generation. Its dirty work
+    // stays queued even if this sweep already probed or trimmed that session.
+    if !ids.is_empty() {
+        diesel::sql_query(
+            "DELETE FROM session_retention_queue AS q
+             USING unnest($1::uuid[], $2::bigint[]) AS done(session_id, generation)
+             WHERE q.session_id = done.session_id AND q.generation = done.generation",
+        )
+        .bind::<Array<SqlUuid>, _>(ids)
+        .bind::<Array<BigInt>, _>(generations)
+        .execute(conn)?;
+    }
+    if !retry.is_empty() {
+        // Keep retries eligible immediately, and let other eligible sessions
+        // go first if the bounded batch filled with failed or held work.
+        diesel::sql_query(
+            "UPDATE session_retention_queue SET last_attempted_at = now()
+             WHERE session_id = ANY($1)",
+        )
+        .bind::<Array<SqlUuid>, _>(
+            retry
+                .into_iter()
+                .map(|candidate| candidate.session_id)
+                .collect::<Vec<_>>(),
+        )
+        .execute(conn)?;
+    }
+    Ok(())
+}
+
 /// Whether `session_id` holds more than `max` messages.
 ///
 /// Bounded: `LIMIT max + 1` stops the count at the first row past the cap, and
@@ -237,6 +311,69 @@ pub fn run_retention_cleanup(
 mod tests {
     use super::*;
     use crate::test_support::{insert_session, insert_user, shared_pool};
+
+    #[test]
+    fn dirty_work_survives_retries_and_a_new_insert_during_cleanup() {
+        let Some(pool) = shared_pool() else { return };
+        let mut conn = pool.get().unwrap();
+        conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
+            use crate::schema::session_retention_queue as queue;
+
+            let user = insert_user(conn, "retention-dirty");
+            let session = insert_session(conn, user.id, "retention-dirty");
+            let insert = |conn: &mut PgConnection| {
+                diesel::sql_query(
+                    "INSERT INTO messages(session_id, user_id, role, content, agent_type)
+                     VALUES ($1, $2, 'assistant', '{}', 'claude')",
+                )
+                .bind::<diesel::sql_types::Uuid, _>(session.id)
+                .bind::<diesel::sql_types::Uuid, _>(user.id)
+                .execute(conn)
+            };
+            let config = RetentionConfig::new(100, 0);
+            let candidates = |conn: &mut PgConnection| {
+                count_candidates(conn, config).map(|rows| {
+                    rows.into_iter()
+                        .filter(|r| r.session_id == session.id)
+                        .collect::<Vec<_>>()
+                })
+            };
+
+            insert(conn)?;
+            assert!(
+                candidates(conn)?.is_empty(),
+                "one insert below growth threshold"
+            );
+            diesel::update(queue::table.find(session.id))
+                .set(queue::dirty_since.eq(Utc::now() - chrono::Duration::minutes(11)))
+                .execute(conn)?;
+            let due = candidates(conn)?;
+            assert_eq!(due.len(), 1, "a quiet session becomes eligible by age");
+            finish_count_candidates(conn, due, &[session.id])?;
+            let retry = candidates(conn)?;
+            assert_eq!(retry.len(), 1, "held or budget-limited work stays eligible");
+            insert(conn)?;
+            finish_count_candidates(conn, retry, &[])?;
+            let still_dirty = candidates(conn)?;
+            assert_eq!(
+                still_dirty.len(),
+                1,
+                "a new insert invalidates the cleanup generation"
+            );
+            finish_count_candidates(conn, still_dirty, &[])?;
+            assert!(candidates(conn)?.is_empty());
+
+            for _ in 0..5 {
+                insert(conn)?;
+            }
+            assert_eq!(
+                candidates(conn)?.len(),
+                1,
+                "growth makes active work eligible without waiting"
+            );
+            Ok(())
+        });
+    }
 
     /// The bounded probe answers "more than `max`" exactly at the boundary:
     /// a session holding the cap is not over it; one more message is.

@@ -26,7 +26,6 @@ impl SessionManager {
         self.last_input_sender.remove(&session_id);
         self.subagent_tokens.remove(&session_id);
         self.input_dedup.remove(&session_id);
-        self.pending_truncations.remove(&session_id);
         self.active_turns.remove(&session_id);
         self.scheduled_runs.remove(&session_id);
         self.edit_stack_compaction.remove(&session_id);
