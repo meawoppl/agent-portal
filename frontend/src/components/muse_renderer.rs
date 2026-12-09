@@ -131,6 +131,7 @@ fn render_muse_tool_result(result: &task_tree::ToolOutcome, task_kind: Option<&s
                 description: Some(cmd.description.clone()),
                 timeout: None,
                 run_in_background: is_background.then_some(true),
+                allowed_domains: None,
             })
             .unwrap_or(serde_json::Value::Null);
             let output = command_output(&cmd);
