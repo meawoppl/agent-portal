@@ -1696,6 +1696,16 @@
     white-space: nowrap;
 }
 
+.schedule-run-now {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    padding: 0.55rem 0.9rem;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
 .schedule-run-list {
     margin: 0;
     padding: 0;

@@ -91,6 +91,7 @@ pub struct TaskToFire {
 
 pub struct Scheduler {
     tasks: Vec<ActiveTask>,
+    requested_runs: HashSet<Uuid>,
     pending_launches: HashMap<Uuid, PendingLaunch>,
     running: HashMap<Uuid, RunningInfo>,
     pending_prompts: Vec<PendingPrompt>,
@@ -113,6 +114,7 @@ impl Scheduler {
     pub fn new() -> Self {
         Self {
             tasks: Vec::new(),
+            requested_runs: HashSet::new(),
             pending_launches: HashMap::new(),
             running: HashMap::new(),
             pending_prompts: Vec::new(),
@@ -142,11 +144,30 @@ impl Scheduler {
             })
             .collect();
 
+        self.requested_runs.retain(|id| {
+            self.tasks
+                .iter()
+                .any(|task| task.config.enabled && task.config.id == *id)
+        });
+
         info!("Schedule updated: {} task(s)", self.tasks.len());
+    }
+
+    pub fn request_run(&mut self, task_id: Uuid) {
+        if self
+            .tasks
+            .iter()
+            .any(|task| task.config.enabled && task.config.id == task_id)
+        {
+            self.requested_runs.insert(task_id);
+        }
     }
 
     /// Duration until the next task fires. None if no tasks are scheduled.
     pub fn next_fire_duration(&self) -> Option<Duration> {
+        if !self.requested_runs.is_empty() {
+            return Some(Duration::ZERO);
+        }
         let now = Utc::now();
         self.tasks
             .iter()
@@ -258,28 +279,35 @@ impl Scheduler {
         let mut new_prompts = Vec::new();
 
         for task in &mut self.tasks {
-            let Some(next) = task.next_fire else {
-                continue;
-            };
-            if next > now {
+            let task_id = task.config.id;
+            let requested = self.requested_runs.remove(&task_id);
+            let due = task.next_fire.is_some_and(|next| next <= now);
+            if !due && !requested {
                 continue;
             }
 
-            let task_id = task.config.id;
-            let is_continue = task.config.fields.session_mode == shared::SessionMode::Continue;
-            let active_session = active_session_by_task.get(&task_id).copied();
-
-            // Always advance next_fire; whether we launch, inject, or skip below
-            // this firing is consumed either way.
-            let advance = |task: &mut ActiveTask| {
+            // A manual firing leaves the cron clock alone. If both coincide,
+            // consume the cron tick and dispatch the task only once.
+            if due {
                 task.next_fire = compute_next_fire(
                     &task.config.fields.cron_expression,
                     &task.config.fields.timezone,
                 );
-                if let Some(ref next) = task.next_fire {
+                if let Some(next) = task.next_fire {
                     info!("Task '{}': next fire at {}", task.config.fields.name, next);
                 }
-            };
+            }
+
+            if self
+                .pending_launches
+                .values()
+                .any(|launch| launch.kind == PendingLaunchKind::ScheduledTask { task_id })
+            {
+                continue;
+            }
+
+            let is_continue = task.config.fields.session_mode == shared::SessionMode::Continue;
+            let active_session = active_session_by_task.get(&task_id).copied();
 
             match (is_continue, active_session) {
                 // Continue mode, prior run still active: inject into it instead
@@ -297,7 +325,6 @@ impl Scheduler {
                         // No spawn delay: the session is already registered.
                         send_at: Instant::now(),
                     });
-                    advance(task);
                     continue;
                 }
                 // Fresh mode with a prior run still active: overlap policy skips.
@@ -306,7 +333,6 @@ impl Scheduler {
                         "Skipping task '{}': previous run still active",
                         task.config.fields.name
                     );
-                    advance(task);
                     continue;
                 }
                 // No active run: launch. Continue mode resumes the prior session
@@ -349,7 +375,6 @@ impl Scheduler {
                     None => String::new(),
                 }
             );
-            advance(task);
         }
 
         for (request_id, launch) in new_pending {
@@ -548,6 +573,44 @@ mod tests {
     /// Force a task's `next_fire` into the past so `fire_due_tasks()` sees it due.
     fn make_due(scheduler: &mut Scheduler) {
         scheduler.tasks[0].next_fire = Some(Utc::now() - chrono::Duration::seconds(1));
+    }
+
+    #[test]
+    fn run_now_fires_once_without_moving_the_cron_deadline() {
+        let task = make_task("manual", "0 12 * * *");
+        let id = task.id;
+        let mut scheduler = Scheduler::new();
+        scheduler.update_tasks(vec![task]);
+        let next = scheduler.tasks[0].next_fire;
+
+        scheduler.request_run(id);
+        scheduler.request_run(id);
+        assert_eq!(scheduler.next_fire_duration(), Some(Duration::ZERO));
+        let firing = scheduler.fire_due_tasks();
+        assert_eq!(firing.len(), 1);
+        assert_eq!(firing[0].config.id, id);
+        assert_eq!(scheduler.tasks[0].next_fire, next);
+
+        scheduler.request_run(id);
+        assert!(
+            scheduler.fire_due_tasks().is_empty(),
+            "a launch is already pending"
+        );
+        assert_eq!(scheduler.tasks[0].next_fire, next);
+    }
+
+    #[test]
+    fn an_immediate_request_and_due_cron_tick_share_one_firing() {
+        let task = make_task("manual", "0 12 * * *");
+        let id = task.id;
+        let mut scheduler = Scheduler::new();
+        scheduler.update_tasks(vec![task]);
+        make_due(&mut scheduler);
+        scheduler.request_run(id);
+
+        assert_eq!(scheduler.fire_due_tasks().len(), 1);
+        assert!(scheduler.tasks[0].next_fire.unwrap() > Utc::now());
+        assert!(scheduler.fire_due_tasks().is_empty());
     }
 
     #[test]

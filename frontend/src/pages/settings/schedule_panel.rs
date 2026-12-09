@@ -103,6 +103,55 @@ fn run_link(run: &ScheduledTaskRun) -> Html {
     }
 }
 
+#[derive(Properties, PartialEq)]
+struct RunNowProps {
+    task_id: uuid::Uuid,
+    enabled: bool,
+}
+
+#[function_component(RunNow)]
+fn run_now(props: &RunNowProps) -> Html {
+    let pending = use_state(|| false);
+    let result = use_state(|| None::<Result<(), String>>);
+    let onclick = {
+        let pending = pending.clone();
+        let result = result.clone();
+        let id = props.task_id;
+        Callback::from(move |_| {
+            pending.set(true);
+            result.set(None);
+            let (pending, result) = (pending.clone(), result.clone());
+            spawn_local(async move {
+                let response = gloo_net::http::Request::post(&utils::api_url(&format!(
+                    "/api/scheduled-tasks/{id}/run-now"
+                )))
+                .header("Accept", "application/json")
+                .send()
+                .await;
+                let outcome = match response {
+                    Ok(response) if response.ok() => Ok(()),
+                    Ok(response) => Err(utils::error_body(response).await),
+                    Err(error) => Err(error.to_string()),
+                };
+                result.set(Some(outcome));
+                pending.set(false);
+            });
+        })
+    };
+    html! {
+        <div class="schedule-run-now">
+            <button type="button" class="sched-btn" disabled={!props.enabled || *pending}
+                title={if props.enabled { "Run once now" } else { "Enable the task to run it" }}
+                {onclick}>{ if *pending { "Requesting…" } else { "Run now" } }</button>
+            { match &*result {
+                Some(Ok(())) => html! { <span role="status">{ "Run requested" }</span> },
+                Some(Err(error)) => html! { <span class="settings-error" role="alert">{ error }</span> },
+                None => Html::default(),
+            } }
+        </div>
+    }
+}
+
 type TaskRuns = (ScheduledTaskInfo, Result<Vec<ScheduledTaskRun>, String>);
 
 #[derive(Properties, PartialEq)]
@@ -160,6 +209,7 @@ fn recent_runs(props: &RecentRunsProps) -> Html {
                         <h3 title={task.fields.name.clone()}>{ &task.fields.name }</h3>
                         <span>{ format!("{} · {}", task.fields.launch.agent_type.as_str(), task.hostname) }</span>
                     </header>
+                    <RunNow task_id={task.id} enabled={task.enabled} />
                     { match task_runs {
                         Err(error) => html! {
                             <p class="settings-error">{ format!("Could not load runs: {error}") }</p>

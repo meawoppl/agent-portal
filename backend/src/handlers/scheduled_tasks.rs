@@ -439,6 +439,51 @@ pub async fn delete_task_handler(
     Ok(EmptyResponse::NO_CONTENT)
 }
 
+/// Request one immediate run through the task's configured scheduler.
+pub async fn run_task_now(
+    State(app_state): State<Arc<AppState>>,
+    CurrentUserId(user_id): CurrentUserId,
+    Path(task_id): Path<Uuid>,
+) -> Result<EmptyResponse, AppError> {
+    let task = scheduled_tasks::table
+        .filter(scheduled_tasks::id.eq(task_id))
+        .filter(scheduled_tasks::user_id.eq(user_id))
+        .first::<ScheduledTask>(&mut *app_state.conn()?)
+        .optional()?
+        .ok_or(AppError::NotFound("scheduled task"))?;
+    if !task.enabled {
+        return Err(AppError::Conflict("Enable this task before running it"));
+    }
+
+    let launcher = app_state
+        .session_manager
+        .get_launchers_for_user(&user_id)
+        .into_iter()
+        .find(|launcher| launcher.hostname == task.hostname)
+        .ok_or(AppError::ServiceUnavailable(
+            "The task's launcher is offline",
+        ))?;
+    if !launcher_supports_task(&launcher, &task)
+        || !launcher
+            .capabilities
+            .iter()
+            .any(|capability| capability == shared::LAUNCHER_CAPABILITY_RUN_SCHEDULED_TASK)
+    {
+        return Err(AppError::Conflict(
+            "Update the task's launcher to use Run now",
+        ));
+    }
+    if !app_state.session_manager.send_to_launcher(
+        &launcher.launcher_id,
+        ServerToLauncher::RunScheduledTask { task_id },
+    ) {
+        return Err(AppError::ServiceUnavailable(
+            "Could not reach the task's launcher",
+        ));
+    }
+    Ok(EmptyResponse::NO_CONTENT)
+}
+
 /// GET /api/scheduled-tasks/:id/runs
 pub async fn list_runs_handler(
     State(app_state): State<Arc<AppState>>,
