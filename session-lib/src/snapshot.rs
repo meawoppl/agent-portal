@@ -25,6 +25,9 @@ impl std::fmt::Debug for PortalCredentials {
 /// Configuration for creating a session
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SessionConfig {
+    /// Negotiated for this launch; a persisted snapshot cannot enable it.
+    #[serde(skip)]
+    pub managed_human_checkpoints: bool,
     /// Ephemeral containment wrapper; never resume a deleted wrapper from disk.
     #[serde(skip)]
     pub runtime_command: Option<PathBuf>,
@@ -128,6 +131,8 @@ pub struct SessionConfig {
 /// A pending permission request that hasn't been responded to
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingPermission {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<serde_json::Value>,
     /// Unique request identifier (string format from Claude)
     pub request_id: String,
     /// Name of the tool requesting permission
@@ -230,6 +235,7 @@ mod tests {
 
     fn sample_config() -> SessionConfig {
         SessionConfig {
+            managed_human_checkpoints: false,
             runtime_command: None,
             memory_events_path: None,
             recovery_context: None,
@@ -293,6 +299,7 @@ mod tests {
     #[test]
     fn test_pending_permission_serialization() {
         let perm = PendingPermission {
+            suggestions: Vec::new(),
             request_id: "req-123".to_string(),
             tool_name: "Bash".to_string(),
             input: serde_json::json!({"command": "ls -la"}),
@@ -326,6 +333,7 @@ mod tests {
         ];
 
         let pending_permission = Some(PendingPermission {
+            suggestions: Vec::new(),
             request_id: "perm-456".to_string(),
             tool_name: "Write".to_string(),
             input: serde_json::json!({"file_path": "/tmp/test.txt"}),

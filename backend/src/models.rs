@@ -429,6 +429,8 @@ pub struct PendingPermissionRequest {
     pub input: serde_json::Value,
     pub permission_suggestions: Option<JsonVec<shared::PermissionSuggestion>>,
     pub created_at: NaiveDateTime,
+    pub proxy_generation: Option<Uuid>,
+    pub fresh_human_required: bool,
 }
 
 #[derive(Debug, Insertable)]

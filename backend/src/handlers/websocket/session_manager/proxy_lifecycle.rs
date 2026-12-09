@@ -11,6 +11,21 @@ use uuid::Uuid;
 use super::{ProxyConnection, ProxySender, SessionId, SessionManager};
 
 impl SessionManager {
+    /// Pin the current connection while publishing or consuming a checkpoint.
+    /// Superseding a socket takes the same shard's write lock.
+    pub(crate) fn with_permission_proxy<T>(
+        &self,
+        key: &str,
+        expected_socket: Option<u64>,
+        work: impl FnOnce(&ProxyConnection) -> T,
+    ) -> Option<T> {
+        let proxy = self.sessions.get(key)?;
+        if expected_socket.is_some_and(|gen| gen != proxy.gen) {
+            return None;
+        }
+        Some(work(&proxy))
+    }
+
     /// Whether a proxy is currently registered for `session_key`.
     pub fn is_proxy_connected(&self, session_key: &str) -> bool {
         self.sessions.contains_key(session_key)
@@ -44,6 +59,7 @@ impl SessionManager {
                 log_span: tracing::Span::current(),
                 sender,
                 gen,
+                permission_generation: uuid::Uuid::new_v4(),
                 cancel,
                 last_seen: std::sync::atomic::AtomicU64::new(super::liveness::epoch_secs()),
             },

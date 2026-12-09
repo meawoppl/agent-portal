@@ -47,6 +47,8 @@ pub const LAUNCHER_CAPABILITY_HEARTBEAT_ACK: &str = "launcher.heartbeat_ack";
 /// Launcher capability advertised by versions that answer
 /// `ServerToLauncher::Summarize` with a one-shot cheap-model call.
 pub const LAUNCHER_CAPABILITY_SUMMARIZE: &str = "launcher.summarize_v1";
+/// Backend supports fresh human checkpoint decisions and has enabled them.
+pub const SERVER_CAPABILITY_HUMAN_CHECKPOINTS: &str = "server.managed_human_checkpoints_v1";
 /// Backend capability advertised in `LauncherRegisterAck`: the backend
 /// accepts `LauncherToServer::SystemStats` frames between heartbeats, so a
 /// launcher may report resource usage every few seconds instead of only on

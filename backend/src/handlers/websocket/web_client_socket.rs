@@ -262,6 +262,7 @@ pub async fn handle_web_client_socket(
     app_state: Arc<AppState>,
     user_id: Uuid,
     linked: Option<crate::handlers::federation::LinkedAuth>,
+    browser_consent_until: Option<i64>,
 ) {
     use crate::operational_metrics::{SocketKind, SocketLifetime};
     let mut lifetime = SocketLifetime::new(SocketKind::Client);
@@ -302,6 +303,7 @@ pub async fn handle_web_client_socket(
         tx: &tx,
         user_id,
         initial_replay_limit,
+        browser_consent_until,
     };
 
     // Streaming output shares a two-second authorization window per socket;
@@ -464,6 +466,7 @@ struct WebClientCtx<'a> {
     tx: &'a WebClientSender,
     user_id: Uuid,
     initial_replay_limit: i64,
+    browser_consent_until: Option<i64>,
 }
 
 /// Refuse a viewer's mutation with a reply the browser shows. A silent drop
@@ -661,33 +664,56 @@ fn handle_web_client_message(
             );
             false
         }
-        ClientToServer::PermissionResponse(shared::PermissionResponseFields {
-            request_id,
-            allow,
-            input,
-            permissions,
-            reason,
-        }) => {
-            if let (Some(ref key), Some(session_id)) = (session_key, *verified_session_id) {
-                // Approving/denying tool permissions decides whether the
-                // proxy executes the tool — that's a mutation, gate it.
-                if !is_session_mutator(app_state, session_id, user_id) {
-                    reject_viewer(tx, user_id, session_id, "answer permission requests");
+        msg @ (ClientToServer::PermissionResponse(_)
+        | ClientToServer::ManagedPermissionResponse { .. }) => {
+            use super::permissions::BrowserDecision;
+            let (Some(key), Some(session_id)) = (session_key.as_ref(), *verified_session_id) else {
+                return false;
+            };
+            if !is_session_mutator(app_state, session_id, user_id) {
+                reject_viewer(tx, user_id, session_id, "answer permission requests");
+                return false;
+            }
+            let answer = match msg {
+                ClientToServer::PermissionResponse(fields) => BrowserDecision::Ordinary(fields),
+                ClientToServer::ManagedPermissionResponse {
+                    request_id,
+                    decision,
+                } if ctx
+                    .browser_consent_until
+                    .is_some_and(|expires| chrono::Utc::now().timestamp() < expires)
+                    && app_state.managed_human_checkpoints =>
+                {
+                    BrowserDecision::Human {
+                        checkpoint: request_id,
+                        decision,
+                    }
+                }
+                _ => {
+                    let _ = tx.send(ServerToClient::Error { message: "Open the home portal in a signed-in browser to answer this managed checkpoint".into() });
                     return false;
                 }
-                handle_permission_response(
-                    session_manager,
-                    key,
-                    session_id,
-                    db_pool,
-                    request_id,
-                    allow,
-                    input,
-                    permissions,
-                    reason,
-                );
-            } else {
-                warn!("Web client tried to send PermissionResponse without verified session");
+            };
+            match handle_permission_response(
+                session_manager,
+                key,
+                session_id,
+                db_pool,
+                user_id,
+                answer,
+            ) {
+                Ok(true) => (),
+                Ok(false) => {
+                    let _ = tx.send(ServerToClient::Error {
+                        message: "This permission request is no longer active".into(),
+                    });
+                }
+                Err(e) => {
+                    warn!("Permission decision could not commit for {session_id}: {e:?}");
+                    let _ = tx.send(ServerToClient::Error {
+                        message: "The permission decision could not be recorded".into(),
+                    });
+                }
             }
             false
         }
@@ -757,6 +783,7 @@ fn handle_web_register(
         tx,
         user_id,
         initial_replay_limit,
+        ..
     } = ctx;
     let access = app_state.conn().and_then(|mut conn| {
         crate::handlers::session_access::verify_session_reader(&mut conn, session_id, user_id)
@@ -782,7 +809,7 @@ fn handle_web_register(
                 replay_after,
                 initial_replay_limit,
             ));
-            replay_pending_permission(db_pool, session_id, tx);
+            replay_pending_permission(session_manager, &key, db_pool, session_id, tx);
             false
         }
         Err(e) => {
@@ -1015,6 +1042,7 @@ mod viewer_rejection_tests {
             tx,
             user_id,
             initial_replay_limit: 0,
+            browser_consent_until: None,
         };
         handle_web_client_message(
             message,
@@ -1024,6 +1052,42 @@ mod viewer_rejection_tests {
             uploads,
             &mut None,
         );
+    }
+
+    #[test]
+    fn managed_decisions_require_home_browser_credentials_and_enabled_server() {
+        let Some(pool) = shared_pool() else { return };
+        let mut conn = pool.get().unwrap();
+        let owner = insert_user(&mut conn, "checkpoint-actor");
+        let session = insert_session(&mut conn, owner.id, "checkpoint-browser");
+        let mut state = test_app_state(pool);
+        for (expiry, enabled) in [(None, true), (Some(i64::MAX), false), (Some(0), true)] {
+            state.managed_human_checkpoints = enabled;
+            let (tx, mut rx) = super::super::session_manager::conn_channel(8);
+            let ctx = WebClientCtx {
+                app_state: &state,
+                session_manager: &state.session_manager,
+                db_pool: &state.db_pool,
+                tx: &tx,
+                user_id: owner.id,
+                initial_replay_limit: 0,
+                browser_consent_until: expiry,
+            };
+            handle_web_client_message(
+                ClientToServer::ManagedPermissionResponse {
+                    request_id: Uuid::new_v4().to_string(),
+                    decision: shared::HumanDecision::Allow,
+                },
+                ctx,
+                &mut Some(SessionId::from(session.id.to_string())),
+                &mut Some(session.id),
+                &mut HashMap::new(),
+                &mut None,
+            );
+            assert!(
+                matches!(rx.try_recv().unwrap(), ServerToClient::Error {message} if message.contains("signed-in browser"))
+            );
+        }
     }
 
     fn start(upload_id: &str) -> ClientToServer {
@@ -1231,6 +1295,7 @@ mod queued_input_tests {
             tx,
             user_id,
             initial_replay_limit: 0,
+            browser_consent_until: None,
         };
         handle_web_client_message(
             ClientToServer::AgentInput {
@@ -1408,7 +1473,7 @@ mod owner_redaction_tests {
                 let state = socket_state.clone();
                 async move {
                     ws.on_upgrade(move |socket| {
-                        handle_web_client_socket(socket, state, viewer, None)
+                        handle_web_client_socket(socket, state, viewer, None, None)
                     })
                 }
             }),

@@ -197,6 +197,9 @@ pub const HISTORY_RESTORE_INVALID: &str = "HISTORY_RESTORE_INVALID";
 /// health and remove the named stale pending request if it is replayed.
 pub const PERMISSION_CANCEL_PERSIST_FAILED: &str = "PERMISSION_CANCEL_PERSIST_FAILED";
 
+/// The broker could not save a checkpoint and withheld the prompt.
+pub const PERMISSION_REQUEST_PERSIST_FAILED: &str = "PERMISSION_REQUEST_PERSIST_FAILED";
+
 /// Child lifecycle persistence/sweep failure. Repeated events mean database
 /// failure or schema drift; inspect migration state and database health. The
 /// periodic sweep retries automatically; do not manually delete request rows.
@@ -266,6 +269,7 @@ mod tests {
         SESSION_LAUNCH_CRASHLOOP_PAUSED,
         HISTORY_RESTORE_INVALID,
         PERMISSION_CANCEL_PERSIST_FAILED,
+        PERMISSION_REQUEST_PERSIST_FAILED,
         PLUGIN_COMMAND_RECORD_FAILED,
         MEMBER_STATUS_FANOUT_FAILED,
         SESSION_LIST_WATCH_FAILED,

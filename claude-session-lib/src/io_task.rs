@@ -1532,6 +1532,7 @@ for level, text in [('high', 'first'), (None, 'auto')]:
                 allow: true,
                 modified_input: Some(serde_json::json!({"command": "npm test"})),
                 remember: vec![perm],
+                human_decision: None,
                 reason: None,
             },
         );

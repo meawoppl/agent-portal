@@ -973,6 +973,9 @@ impl Component for SessionView {
                     return false;
                 };
                 if let Some(ref sender) = self.ws_sender {
+                    if perm.request_id != request_id || perm.requires_fresh_human_decision() {
+                        return false;
+                    }
                     let frame = build_permission_response(request_id, kind, &perm);
                     send_message(sender, ClientToServer::PermissionResponse(frame));
                 }
@@ -3036,6 +3039,8 @@ impl SessionView {
                 on_register={cb.permission_register.clone()}
                 on_pending_changed={cb.permission_pending_changed.clone()}
                 on_response={cb.permission_response.clone()}
+                on_managed_decision={cb.send_frame.clone()}
+                home_browser={!ctx.props().portal.is_linked()}
                 on_refocus_input={cb.refocus_input.clone()}
             />
         }
