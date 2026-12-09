@@ -267,6 +267,25 @@ pub fn render_live_assistant(
     }
 }
 
+/// `Some(thinking_duration_ms)` when this message would render nothing but an
+/// omitted thinking box: its only block is thinking with blank text, and it
+/// has none of the other things [`render_assistant_message_content`] shows
+/// (interrupted/resumed badges, an API error, a sign-in action). Only such a
+/// message can be folded onto the thinking chip's line without losing anything.
+pub(crate) fn bare_omitted_thinking(msg: &AssistantMessage) -> Option<Option<u64>> {
+    let nothing_else = AssistantCompletionState::for_message(msg).is_empty()
+        && msg.api_error.is_none()
+        && msg.error.is_none();
+    match msg.message.content.as_slice() {
+        [ContentBlock::Thinking(block)]
+            if nothing_else && !utils::is_non_blank(&block.thinking) =>
+        {
+            Some(msg.thinking_duration_ms)
+        }
+        _ => None,
+    }
+}
+
 pub fn render_assistant_message_content(
     msg: &AssistantMessage,
     session_id: Uuid,

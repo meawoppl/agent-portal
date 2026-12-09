@@ -86,3 +86,23 @@ fn only_omitted_thinking_is_folded_onto_the_chip_line() {
         None
     );
 }
+
+/// An omitted thinking block that also carries something else the reply
+/// renders (an interrupted badge, an API error) keeps its own rendering, so
+/// folding never drops a badge, an error or a sign-in action.
+#[test]
+fn omitted_thinking_with_badges_or_errors_is_not_folded() {
+    for extra in [
+        r#","aborted":true"#,
+        r#","resumed_from_incomplete_thinking":true"#,
+        r#","api_error":"rate_limit""#,
+        r#","error":"authentication_failed""#,
+    ] {
+        let message = rendered(assistant_thinking("", extra));
+        assert_eq!(
+            message.facts(shared::AgentType::Claude).omitted_thinking,
+            None,
+            "{extra}"
+        );
+    }
+}
