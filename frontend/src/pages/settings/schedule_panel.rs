@@ -1,6 +1,6 @@
 //! Settings ▸ Schedule: a local-time calendar of enabled firings in the next 72 hours.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use futures_util::future::join_all;
 use shared::api::{
@@ -73,12 +73,12 @@ fn calendar_days(data: &UpcomingScheduledTasksResponse) -> Vec<(String, String)>
     days
 }
 
-fn run_link(run: &ScheduledTaskRun) -> Html {
+fn run_cells(run: &ScheduledTaskRun) -> Html {
     let started = local_date(&run.started_at);
     let label = format!("{} · {}", day_label(&started), time_label(&run.started_at));
     // Runs have no rail pill, so this is the way back to them: the archived
     // transcript once the sweep has it, the live dashboard view before that.
-    let target = if run.archived {
+    let link = if run.archived {
         html! {
             <Link<Route> to={Route::HistorySession {
                 user: run.user_id.to_string(),
@@ -91,15 +91,19 @@ fn run_link(run: &ScheduledTaskRun) -> Html {
         }
     };
     html! {
-        <li class="schedule-run" key={run.session_id.to_string()}>
-            <time datetime={run.started_at.clone()}>{ label }</time>
-            if run.awaiting_permission {
-                <span class="schedule-run-live schedule-run-awaiting">{ "Waiting for approval" }</span>
-            } else if run.active {
-                <span class="schedule-run-live">{ "running" }</span>
-            }
-            { target }
-        </li>
+        <>
+            <td><time datetime={run.started_at.clone()}>{ label }</time></td>
+            <td>
+                if run.awaiting_permission {
+                    <span class="schedule-run-awaiting">{ "Waiting for approval" }</span>
+                } else if run.active {
+                    <span class="schedule-run-live">{ "Running" }</span>
+                } else {
+                    { "Finished" }
+                }
+            </td>
+            <td>{ link }</td>
+        </>
     }
 }
 
@@ -202,30 +206,7 @@ fn recent_runs(props: &RecentRunsProps) -> Html {
         Some(Ok(tasks)) if tasks.is_empty() => {
             html! { <p class="schedule-day-empty">{ "No scheduled tasks yet." }</p> }
         }
-        Some(Ok(tasks)) => html! {
-            { for tasks.iter().map(|(task, task_runs)| html! {
-                <section class="schedule-runs-task" key={task.id.to_string()}>
-                    <header class="schedule-day-header">
-                        <h3 title={task.fields.name.clone()}>{ &task.fields.name }</h3>
-                        <span>{ format!("{} · {}", task.fields.launch.agent_type.as_str(), task.hostname) }</span>
-                    </header>
-                    <RunNow task_id={task.id} enabled={task.enabled} />
-                    { match task_runs {
-                        Err(error) => html! {
-                            <p class="settings-error">{ format!("Could not load runs: {error}") }</p>
-                        },
-                        Ok(task_runs) if task_runs.is_empty() => html! {
-                            <p class="schedule-day-empty">{ "Has not run yet" }</p>
-                        },
-                        Ok(task_runs) => html! {
-                            <ul class="schedule-run-list">
-                                { for task_runs.iter().take(RUNS_PER_TASK).map(run_link) }
-                            </ul>
-                        },
-                    } }
-                </section>
-            }) }
-        },
+        Some(Ok(tasks)) => recent_runs_table(tasks),
     };
 
     html! {
@@ -237,6 +218,72 @@ fn recent_runs(props: &RecentRunsProps) -> Html {
                 </p>
             </div>
             { body }
+        </div>
+    }
+}
+
+fn recent_runs_table(tasks: &[TaskRuns]) -> Html {
+    let mut rows = Vec::new();
+    for (task, runs) in tasks {
+        match runs {
+            Ok(runs) if !runs.is_empty() => {
+                rows.extend(
+                    runs.iter()
+                        .take(RUNS_PER_TASK)
+                        .map(|run| (task, Some(run), None)),
+                );
+            }
+            Ok(_) => rows.push((task, None, None)),
+            Err(error) => rows.push((task, None, Some(error))),
+        }
+    }
+    rows.sort_by_key(|(_, run, _)| std::cmp::Reverse(run.map(|run| run.started_at.as_str())));
+    let mut task_actions = HashSet::new();
+    html! {
+        <div class="schedule-runs-table-scroll" role="region" aria-label="Recent scheduled runs" tabindex="0">
+            <table class="schedule-runs-table">
+                <thead>
+                    <tr>
+                        <th scope="col">{ "Task" }</th>
+                        <th scope="col">{ "Started" }</th>
+                        <th scope="col">{ "Status" }</th>
+                        <th scope="col">{ "Session" }</th>
+                        <th scope="col">{ "Actions" }</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    { for rows.into_iter().map(|(task, run, error)| html! {
+                        <tr key={format!("{}:{}", task.id, run.map(|run| run.session_id).unwrap_or_default())}>
+                            <th scope="row">
+                                { &task.fields.name }
+                                <span class="schedule-run-host">{ format!("{} · {}", task.fields.launch.agent_type.as_str(), task.hostname) }</span>
+                            </th>
+                            { if let Some(run) = run {
+                                run_cells(run)
+                            } else {
+                                html! {
+                                    <>
+                                        <td>{ "—" }</td>
+                                        <td>
+                                            if let Some(error) = error {
+                                                <span class="settings-error">{ format!("Could not load runs: {error}") }</span>
+                                            } else {
+                                                { "Has not run yet" }
+                                            }
+                                        </td>
+                                        <td></td>
+                                    </>
+                                }
+                            } }
+                            <td>
+                                if task_actions.insert(task.id) {
+                                    <RunNow task_id={task.id} enabled={task.enabled} />
+                                }
+                            </td>
+                        </tr>
+                    }) }
+                </tbody>
+            </table>
         </div>
     }
 }
