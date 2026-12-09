@@ -101,6 +101,10 @@ impl SessionManager {
             .is_some_and(|run| run.closing)
     }
 
+    pub(crate) fn tracks_scheduled_run(&self, session_id: Uuid) -> bool {
+        self.scheduled_runs.contains_key(&session_id)
+    }
+
     pub(crate) fn observe_scheduled_output(
         &self,
         session_id: Uuid,

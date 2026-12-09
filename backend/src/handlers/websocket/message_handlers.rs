@@ -458,12 +458,17 @@ fn handle_agent_output_inner(
         .as_object_mut()
         .and_then(|obj| obj.remove(shared::CLAUDE_RESULT_WILL_RETRY))
         .is_some_and(|value| value == true);
-    let scheduled_terminal = (!claude_retry)
-        .then(|| scheduled_terminal(agent_type, &content))
-        .flatten();
     let normalized = normalize_output_content(content);
     let content = normalized.content;
     let releases_edit_stack = edit_stack_output_releases_next(agent_type.as_str(), &content);
+    let scheduled_terminal = if releases_edit_stack
+        && !claude_retry
+        && db_session_id.is_some_and(|id| session_manager.tracks_scheduled_run(id))
+    {
+        scheduled_terminal(agent_type, &content)
+    } else {
+        None
+    };
     // Insert the message FIRST so the live broadcast's `meta` carries the
     // server-assigned `created_at` the historical-read path would surface
     // (closes #784 — silent data-loss on reconnect when the frontend used
@@ -633,9 +638,9 @@ fn scheduled_terminal(agent_type: AgentType, content: &serde_json::Value) -> Opt
             }
             Some(result.is_error)
         }
-        AgentType::Codex if matches!(kind, Some("turn.completed" | "turn.failed")) => {
-            let status = content.get("status").and_then(serde_json::Value::as_str);
-            Some(kind == Some("turn.failed") || status.is_some_and(|status| status != "completed"))
+        AgentType::Codex if kind == Some("turn.failed") => Some(true),
+        AgentType::Codex if kind == Some("turn.completed") => {
+            Some(content.get("status")?.as_str()? != "completed")
         }
         AgentType::Muse => match content.get("payload_type")?.as_str()? {
             "run.terminal.completed" => Some(false),
