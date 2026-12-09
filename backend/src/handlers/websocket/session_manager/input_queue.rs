@@ -103,6 +103,9 @@ impl SessionManager {
                         error!("{INPUT_SEQ_BUMP_FAILED} session={session_id}");
                         crate::errors::AppError::from(error)
                     })?;
+                if let Some((launcher, run_id)) = scheduled_run {
+                    self.replace_scheduled_run(session_id, launcher, run_id);
+                }
                 if self.scheduled_run_is_closing(session_id) {
                     return Err(crate::errors::AppError::Conflict(RUN_CLOSING));
                 }

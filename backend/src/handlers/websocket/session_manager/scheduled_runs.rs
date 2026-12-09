@@ -81,6 +81,20 @@ impl SessionManager {
         }
     }
 
+    /// A launcher can restart before reporting completion. A newly launched
+    /// continue run can reuse the session ID without inheriting its old fence.
+    pub(super) fn replace_scheduled_run(&self, session_id: Uuid, launcher: Uuid, id: Uuid) {
+        if self
+            .scheduled_runs
+            .remove_if(&session_id, |_, run| {
+                run.launcher == launcher && run.id != id
+            })
+            .is_some()
+        {
+            self.mark_turn_finished(session_id);
+        }
+    }
+
     pub(super) fn scheduled_run_is_closing(&self, session_id: Uuid) -> bool {
         self.scheduled_runs
             .get(&session_id)
@@ -266,7 +280,9 @@ mod tests {
         assert!(manager.scheduled_run_is_closing(session.id));
         manager.remove_scheduled_run(session.id, launcher, Some(Uuid::new_v4()));
         assert!(manager.scheduled_run_is_closing(session.id));
-        manager.remove_scheduled_run(session.id, launcher, Some(run_id));
+        manager.replace_scheduled_run(session.id, launcher, run_id);
+        assert!(manager.scheduled_run_is_closing(session.id));
+        manager.replace_scheduled_run(session.id, launcher, Uuid::new_v4());
         assert!(!manager.scheduled_run_is_closing(session.id));
         diesel::delete(crate::schema::users::table.find(user.id))
             .execute(&mut conn)
