@@ -1095,31 +1095,17 @@ fn handle_launcher_message(
                 );
                 return;
             }
-            use crate::schema::scheduled_tasks;
-            let owned = diesel::update(
-                scheduled_tasks::table
-                    .filter(scheduled_tasks::id.eq(task_id))
-                    .filter(scheduled_tasks::user_id.eq(user_id)),
-            )
-            .set((
-                scheduled_tasks::last_run_at.eq(diesel::dsl::now),
-                scheduled_tasks::last_session_id.eq(session_id),
-                scheduled_tasks::updated_at.eq(diesel::dsl::now),
-            ))
-            .execute(&mut db_conn);
-            if owned == Ok(1) {
-                if let Err(e) = crate::scheduled_runs::record_started(
-                    &mut db_conn,
-                    user_id,
-                    task_id,
-                    session_id,
-                    run_id,
-                ) {
-                    error!(
-                        "Failed to record start of scheduled run for task {} session {}: {:?}",
-                        task_id, session_id, e
-                    );
-                }
+            if let Err(e) = crate::scheduled_runs::record_started(
+                &mut db_conn,
+                user_id,
+                task_id,
+                session_id,
+                run_id,
+            ) {
+                error!(
+                    "Failed to record start of scheduled run for task {} session {}: {:?}",
+                    task_id, session_id, e
+                );
             }
         }
         LauncherToServer::ScheduledRunCompleted {

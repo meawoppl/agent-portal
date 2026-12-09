@@ -16,7 +16,7 @@ use diesel::prelude::*;
 use shared::api::ScheduledRunOutcome;
 use uuid::Uuid;
 
-use crate::schema::{scheduled_task_runs, sessions, turn_metrics};
+use crate::schema::{scheduled_task_runs, scheduled_tasks, sessions, turn_metrics};
 
 /// What the session's turn metrics show about a run.
 #[derive(Debug, Default, PartialEq)]
@@ -123,7 +123,7 @@ pub fn record_started(
             ))
             .execute(conn)?;
         }
-        diesel::insert_into(scheduled_task_runs::table)
+        let inserted = diesel::insert_into(scheduled_task_runs::table)
             .values((
                 scheduled_task_runs::id.eq(run_id.unwrap_or_else(Uuid::new_v4)),
                 scheduled_task_runs::task_id.eq(task_id),
@@ -132,6 +132,15 @@ pub fn record_started(
             ))
             .on_conflict_do_nothing()
             .execute(conn)?;
+        if inserted == 1 {
+            diesel::update(scheduled_tasks::table.find(task_id))
+                .filter(scheduled_tasks::user_id.eq(user_id))
+                .set((
+                    scheduled_tasks::last_run_at.eq(diesel::dsl::now),
+                    scheduled_tasks::last_session_id.eq(session_id),
+                ))
+                .execute(conn)?;
+        }
         Ok(())
     })
 }
