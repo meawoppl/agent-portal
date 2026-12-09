@@ -125,6 +125,20 @@ pub struct ScheduledTaskRun {
     pub awaiting_permission: bool,
     /// The archive holds a transcript, so the history view can open it.
     pub archived: bool,
+    /// When the run ended. Absent while it is open, and for sessions that
+    /// started before runs were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<u64>,
+    /// How the run ended. Absent while it is open or when no record exists;
+    /// `Unknown` means it was recorded but could not be attributed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ScheduledRunOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
 }
 
 /// Response for `GET /api/scheduled-tasks/{id}/runs`, newest first.

@@ -242,8 +242,8 @@ pub enum LauncherToServer {
         run_id: Option<Uuid>,
     },
 
-    /// Report that a scheduled task run has completed. `outcome`, `turns` and
-    /// `last_error` are optional so older launchers still parse; without an
+    /// Report that a scheduled task run has completed. `outcome` and `turns`
+    /// are optional so older launchers still parse; without an
     /// outcome the backend records what it can prove and otherwise `Unknown`.
     ///
     /// When `run_id` is present only the run with that id is closed.
@@ -259,9 +259,6 @@ pub enum LauncherToServer {
         /// Agent turns the run completed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turns: Option<u32>,
-        /// The last error the agent reported (auth failure, rate limit, ...).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        last_error: Option<String>,
     },
 
     /// Acknowledge that a live launcher persisted a refreshed auth token.

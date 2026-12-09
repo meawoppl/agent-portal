@@ -25,7 +25,6 @@ pub(super) fn exited(
             duration_secs: run.started_at.elapsed().as_secs(),
             outcome: None,
             turns: None,
-            last_error: None,
         });
     }
     Delivery {
