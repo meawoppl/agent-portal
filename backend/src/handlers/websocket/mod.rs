@@ -1,6 +1,5 @@
 pub(crate) mod browser_redaction;
 mod claude_cost;
-mod scheduled_report;
 use tracing::Instrument;
 mod continuations;
 pub mod launcher_socket;
@@ -10,6 +9,7 @@ mod permissions;
 mod proxy_socket;
 mod registration;
 mod replay;
+mod scheduled_report;
 mod session_manager;
 mod tunnel_socket;
 mod tunnel_ticket;

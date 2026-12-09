@@ -55,6 +55,43 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn accepts_visible_bot_reply_shapes_from_all_four_harnesses() {
+        let id = Uuid::new_v4();
+        let line = format!("PORTAL_SCHEDULE_REPORT {id} failure");
+        for (agent, event) in [
+            (
+                AgentType::Claude,
+                json!({"type":"assistant","message":{"content":[{"type":"text","text":line}]}}),
+            ),
+            (
+                AgentType::Codex,
+                json!({"type":"item.completed","item":{"type":"agent_message","text":line}}),
+            ),
+            (
+                AgentType::Muse,
+                json!({"payload_type":"run.terminal.completed","payload":{"text":line}}),
+            ),
+            (
+                AgentType::Antigravity,
+                json!({"type":"antigravity_event","event":"step_update",
+                "step_kind":"Message","source":"SOURCE_MODEL","target":"TARGET_USER",
+                "is_main": true, "is_final": true, "text":line}),
+            ),
+        ] {
+            assert!(
+                matches!(from_output(agent, &event), Some((seen, ScheduledReportStatus::Failure)) if seen == id)
+            );
+        }
+        assert!(from_output(
+            AgentType::Codex,
+            &json!({
+                "type":"item.completed","item":{"type":"command_execution","text":line}
+            })
+        )
+        .is_none());
+    }
+
+    #[test]
     fn accepts_only_an_exact_last_line_of_assistant_content() {
         let id = Uuid::new_v4();
         let line = format!("PORTAL_SCHEDULE_REPORT {id} success");

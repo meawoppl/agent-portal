@@ -18,6 +18,13 @@ pub(crate) struct ScheduledInputRun {
     pub report_required: bool,
 }
 
+#[derive(Clone, Copy)]
+enum ReportReminder {
+    NotSent,
+    Enqueuing,
+    Sent(i64),
+}
+
 pub(super) struct ActiveRun {
     identity: ScheduledInputRun,
     first_input: i64,
@@ -25,7 +32,7 @@ pub(super) struct ActiveRun {
     turns: u32,
     last_error: bool,
     closing: bool,
-    reminder_after: Option<i64>,
+    reminder: ReportReminder,
 }
 
 impl ActiveRun {
@@ -71,7 +78,7 @@ impl SessionManager {
             turns: 0,
             last_error: false,
             closing: false,
-            reminder_after: None,
+            reminder: ReportReminder::NotSent,
         };
         let mut existing = run.or_insert_with(new_run);
         if existing.identity.id != identity.id {
@@ -156,7 +163,7 @@ impl SessionManager {
         }
         let Ok(mut conn) = pool.get() else { return };
         enum Decision {
-            Remind(ScheduledInputRun, i64),
+            Remind(ScheduledInputRun),
             Stop(Uuid, Uuid, bool, u32),
         }
         let decision = conn.transaction::<_, diesel::result::Error, _>(|conn| {
@@ -183,13 +190,13 @@ impl SessionManager {
                     .1
                     .is_none()
             {
-                match run.reminder_after {
-                    None => {
-                        run.reminder_after = Some(latest);
-                        return Ok(Some(Decision::Remind(run.identity, latest)));
+                match run.reminder {
+                    ReportReminder::NotSent => {
+                        run.reminder = ReportReminder::Enqueuing;
+                        return Ok(Some(Decision::Remind(run.identity)));
                     }
-                    Some(before) if latest <= before => return Ok(None),
-                    Some(_) => {}
+                    ReportReminder::Sent(seq) if latest >= seq => {}
+                    ReportReminder::Enqueuing | ReportReminder::Sent(_) => return Ok(None),
                 }
             }
             run.closing = true;
@@ -202,7 +209,7 @@ impl SessionManager {
         });
         drop(conn);
         match decision {
-            Ok(Some(Decision::Remind(run, before))) => {
+            Ok(Some(Decision::Remind(run))) => {
                 let prompt = format!(
                     "Portal has not received the required scheduled run outcome. Do not repeat the task. {}",
                     shared::api::scheduled_report_instructions(run.id)
@@ -219,11 +226,13 @@ impl SessionManager {
                     },
                     Some(run),
                 );
-                if !queued.durable {
-                    if let Some(mut current) = self.scheduled_runs.get_mut(&session_id) {
-                        if current.identity.id == run.id && current.reminder_after == Some(before) {
-                            current.reminder_after = None;
-                        }
+                if let Some(mut current) = self.scheduled_runs.get_mut(&session_id) {
+                    if current.identity.id == run.id {
+                        current.reminder = if queued.durable {
+                            ReportReminder::Sent(queued.seq)
+                        } else {
+                            ReportReminder::NotSent
+                        };
                     }
                 }
             }
