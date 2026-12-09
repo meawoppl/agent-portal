@@ -100,30 +100,14 @@ pub async fn device_flow_login(
         response.verification_uri, response.user_code
     );
     println!();
-    println!(
-        "{}",
-        "╔═══════════════════════════════════════════════════════╗".bright_blue()
-    );
-    println!(
-        "{}",
-        "║           🔐 Authentication Required                 ║".bright_blue()
-    );
-    println!(
-        "{}",
-        "╚═══════════════════════════════════════════════════════╝".bright_blue()
-    );
+    println!("  {}", "Authentication required".bright_blue().bold());
     println!();
     println!("  To authenticate this machine, visit:");
     println!();
-    println!("    {}", full_url.bright_green().bold());
+    println!("  {}", full_url.bright_green().bold());
+    println!("  Code: {}", response.user_code.bright_yellow().bold());
     println!();
-    println!(
-        "  {} Code: {}",
-        "📋".bright_cyan(),
-        response.user_code.bright_yellow().bold()
-    );
-    println!();
-    println!("  {} Waiting for authentication...", "⏳".bright_cyan());
+    println!("  Waiting for authentication...");
     println!();
 
     let poll_url = format!("{}/api/auth/device/poll", auth_base);

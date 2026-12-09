@@ -122,6 +122,8 @@ fn registration(
             shared::LAUNCHER_CAPABILITY_HISTORY_RESTORE.to_string(),
             shared::LAUNCHER_CAPABILITY_RESTART.to_string(),
             shared::LAUNCHER_CAPABILITY_HEARTBEAT_ACK.to_string(),
+            shared::LAUNCHER_CAPABILITY_RUN_SCHEDULED_TASK.to_string(),
+            shared::LAUNCHER_CAPABILITY_SUMMARIZE.to_string(),
         ],
     }
 }
@@ -390,7 +392,9 @@ pub async fn run_launcher_loop(
 
                             // Enforce max runtime on scheduled sessions
                             for session_id in scheduler.timed_out_sessions() {
-                                process_manager.stop(&session_id).await;
+                                if process_manager.stop(&session_id).await {
+                                    scheduler.mark_timed_out(&session_id);
+                                }
                             }
                         }
 

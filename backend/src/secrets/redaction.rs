@@ -13,6 +13,9 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 pub const MASK: &str = shared::SECRET_MASK;
+/// A live stream stops at the first matching prefix, even for very long
+/// values. This bounds both the lookahead latency and the per-socket buffer.
+pub(crate) const STREAM_PREFIX_BYTES: usize = 16;
 const MAX_RULE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CONTENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
@@ -205,6 +208,7 @@ pub fn snapshot(conn: &mut PgConnection) -> Result<Arc<Redactor>, AppError> {
 struct PatternSet {
     matcher: Option<AhoCorasick>,
     rule_ids: Vec<Vec<Uuid>>,
+    stream_prefixes: Option<AhoCorasick>,
 }
 impl PatternSet {
     fn build(patterns: BTreeMap<String, BTreeSet<Uuid>>) -> Result<Self, AppError> {
@@ -222,10 +226,24 @@ impl PatternSet {
                 .map(Some)
                 .map_err(|_| AppError::ServiceUnavailable("Cannot build secret redaction rules"))
         };
+        let stream_prefixes = if strings.is_empty() {
+            Ok(None)
+        } else {
+            let prefixes: BTreeSet<_> = strings
+                .iter()
+                .map(|value| &value.as_bytes()[..value.len().min(STREAM_PREFIX_BYTES)])
+                .collect();
+            AhoCorasickBuilder::new()
+                .kind(Some(AhoCorasickKind::ContiguousNFA))
+                .build(prefixes)
+                .map(Some)
+                .map_err(|_| unavailable())
+        };
         strings.zeroize();
         Ok(Self {
             matcher: built?,
             rule_ids: ids,
+            stream_prefixes: stream_prefixes?,
         })
     }
 }
@@ -344,6 +362,20 @@ impl Redactor {
                 .is_some_and(|matcher| matcher.is_match(input))
         })
     }
+    pub(crate) fn matches_stream_prefix(&self, input: &[u8]) -> bool {
+        let decoded = input
+            .contains(&b'%')
+            .then(|| Zeroizing::new(urlencoding::decode_binary(input).into_owned()));
+        self.groups().iter().any(|group| {
+            group.stream_prefixes.as_ref().is_some_and(|matcher| {
+                matcher.is_match(input)
+                    || decoded
+                        .as_ref()
+                        .is_some_and(|bytes| matcher.is_match(bytes.as_slice()))
+            })
+        })
+    }
+
     pub fn contains_bytes(&self, input: &[u8]) -> bool {
         if self.is_empty() {
             return false;
@@ -1714,6 +1746,41 @@ mod context_boundary_tests {
         rules.redact_agent_json(&mut tool);
         assert_eq!(tool["name"], "Bash");
         assert!(!tool.to_string().contains("REGISTERED_SECRET"));
+    }
+    /// A document shown with `agent-portal show <file>.md` is stored through
+    /// `insert_message`, which redacts the serialized portal message. A saved
+    /// value in the Markdown or title must be masked, and the stored row must
+    /// still decode as the typed document card.
+    #[test]
+    fn shown_document_is_redacted_and_still_decodes_as_a_document_card() {
+        let rules = rules("REGISTERED_SECRET");
+        let portal = shared::PortalMessage::with_content(vec![shared::PortalContent::Document {
+            markdown: "# Deploy\n\nToken: `REGISTERED_SECRET`\n".into(),
+            file_path: Some("deploy.md".into()),
+            file_size: 38,
+            title: Some("Uses REGISTERED_SECRET".into()),
+            collapsed: true,
+        }]);
+        let stored = rules.redact_agent_content(&portal.to_json().to_string());
+        assert!(!stored.contains("REGISTERED_SECRET"), "{stored}");
+        let decoded: shared::PortalMessage = serde_json::from_str(&stored).unwrap();
+        match decoded.content.as_slice() {
+            [shared::PortalContent::Document {
+                markdown,
+                file_path,
+                file_size,
+                title,
+                collapsed,
+            }] => {
+                assert!(markdown.starts_with("# Deploy"), "{markdown}");
+                assert!(markdown.contains(MASK), "{markdown}");
+                assert_eq!(file_path.as_deref(), Some("deploy.md"));
+                assert_eq!(*file_size, 38);
+                assert!(title.as_deref().is_some_and(|t| t.contains(MASK)));
+                assert!(*collapsed);
+            }
+            other => panic!("expected one document card, got {other:?}"),
+        }
     }
     #[test]
     fn known_claude_tool_and_sdk_validated_muse_payload_preserve_short_value_ids() {

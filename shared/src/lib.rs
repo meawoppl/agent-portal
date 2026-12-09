@@ -42,7 +42,11 @@ pub const LAUNCHER_CAPABILITY_RESTART: &str = "launcher.restart";
 /// `ServerToLauncher::LauncherHeartbeatAck`. The backend only echoes heartbeat
 /// acks to launchers that advertise this, so older launchers never see an
 /// undecodable frame (#1366).
+pub const LAUNCHER_CAPABILITY_RUN_SCHEDULED_TASK: &str = "launcher.run_scheduled_task";
 pub const LAUNCHER_CAPABILITY_HEARTBEAT_ACK: &str = "launcher.heartbeat_ack";
+/// Launcher capability advertised by versions that answer
+/// `ServerToLauncher::Summarize` with a one-shot cheap-model call.
+pub const LAUNCHER_CAPABILITY_SUMMARIZE: &str = "launcher.summarize_v1";
 /// Backend capability advertised in `LauncherRegisterAck`: the backend
 /// accepts `LauncherToServer::SystemStats` frames between heartbeats, so a
 /// launcher may report resource usage every few seconds instead of only on
@@ -294,7 +298,13 @@ impl AgentType {
     /// approve it.
     ///
     /// Codex stays on npm: OpenAI publishes no curl installer, and its npm
-    /// package bundles a native binary (no node-version cliff).
+    /// package bundles a native binary (no node-version cliff). It installs
+    /// with `--prefix ~/.local`, so the binary lands in `~/.local/bin` like
+    /// Claude's: the default global prefix is root-owned on distro node, where
+    /// a plain `npm install -g` fails with EACCES for the launcher's user. npm
+    /// expands the leading `~/` itself, so no shell is involved and the
+    /// displayed line runs as shown. Windows uses
+    /// [`AgentType::windows_install_command`].
     pub fn install_command(self) -> AgentInstallCommand {
         match self {
             AgentType::Claude => AgentInstallCommand {
@@ -303,7 +313,7 @@ impl AgentType {
             },
             AgentType::Codex => AgentInstallCommand {
                 program: "npm",
-                args: vec!["install", "-g", "@openai/codex"],
+                args: vec!["install", "-g", "--prefix", "~/.local", "@openai/codex"],
             },
             AgentType::Muse => AgentInstallCommand {
                 program: "bash",
@@ -316,6 +326,20 @@ impl AgentType {
                     "set -euo pipefail; tmp=$(mktemp -d); python3 -m pip download google-antigravity --no-deps -d \"$tmp\"; mkdir -p ~/.local/bin; unzip -o -j \"$tmp\"/*.whl 'google/antigravity/bin/localharness' -d ~/.local/bin; chmod +x ~/.local/bin/localharness",
                 ],
             },
+        }
+    }
+
+    /// The install command on a Windows launcher. Codex keeps npm's default
+    /// global prefix there: `%APPDATA%\npm` is already per-user and on PATH,
+    /// whereas `~/.local` would leave `codex` off PATH (npm puts Windows
+    /// shims in the prefix itself, not in `bin`).
+    pub fn windows_install_command(self) -> AgentInstallCommand {
+        match self {
+            AgentType::Codex => AgentInstallCommand {
+                program: "npm",
+                args: vec!["install", "-g", "@openai/codex"],
+            },
+            other => other.install_command(),
         }
     }
 }
@@ -1160,6 +1184,19 @@ pub enum PortalContent {
         title: String,
         body: String,
     },
+    /// A Markdown document an agent displayed with `agent-portal show
+    /// <file>.md`. The text is stored inline (not in a TTL media store), so the
+    /// card survives reloads, retention and archiving like any message.
+    Document {
+        markdown: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_path: Option<String>,
+        file_size: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default)]
+        collapsed: bool,
+    },
     /// Action card shown when Claude reports a hard session limit. The
     /// frontend may schedule a one-shot continuation for `reset_at`; the
     /// launcher only injects it if the original local process is still alive.
@@ -1288,6 +1325,20 @@ impl std::fmt::Debug for PortalContent {
                 .debug_struct("Reminder")
                 .field("title", title)
                 .field("body", &format_args!("<{} bytes>", body.len()))
+                .finish(),
+            Self::Document {
+                markdown,
+                file_path,
+                file_size,
+                title,
+                collapsed,
+            } => f
+                .debug_struct("Document")
+                .field("markdown", &format_args!("<{} bytes>", markdown.len()))
+                .field("file_path", file_path)
+                .field("file_size", file_size)
+                .field("title", title)
+                .field("collapsed", collapsed)
                 .finish(),
             Self::ContinuationPrompt {
                 continuation_id,
@@ -1940,13 +1991,31 @@ mod install_command_tests {
         );
     }
 
-    /// Codex stays on npm: no vendor curl installer exists, and its npm
-    /// package bundles a native binary (no node-version cliff).
+    /// Codex stays on npm (no vendor curl installer; the package bundles a
+    /// native binary) but installs per-user into `~/.local`, so it needs no
+    /// root on hosts whose global npm prefix is root-owned. npm is spawned
+    /// directly, and the displayed line is a runnable shell command.
     #[test]
-    fn codex_stays_on_npm() {
+    fn codex_installs_per_user_with_npm() {
+        let cmd = AgentType::Codex.install_command();
+        assert_eq!(cmd.program, "npm");
         assert_eq!(
-            AgentType::Codex.install_command().display(),
+            cmd.display(),
+            "npm install -g --prefix ~/.local @openai/codex"
+        );
+    }
+
+    /// Windows keeps npm's own per-user global prefix, which is on PATH; the
+    /// other agents use the same command everywhere.
+    #[test]
+    fn windows_keeps_the_default_codex_prefix() {
+        assert_eq!(
+            AgentType::Codex.windows_install_command().display(),
             "npm install -g @openai/codex"
+        );
+        assert_eq!(
+            AgentType::Claude.windows_install_command(),
+            AgentType::Claude.install_command()
         );
     }
 

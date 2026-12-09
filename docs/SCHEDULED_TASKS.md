@@ -32,6 +32,13 @@ The launcher is unique per `(hostname, user_id)` and already manages process lif
 
 The backend stores task definitions for persistence and UI display, but the launcher is the scheduler.
 
+### Run now
+
+In **Settings → Schedule → Recent Runs**, use **Run now** next to an enabled
+task to request one immediate firing on its configured launcher. This keeps
+the next cron deadline and uses the task's normal session mode and overlap
+rules. The launcher must be online and support manual firings.
+
 ### Launcher Pinning
 
 A user may have launchers on multiple hostnames (work laptop, CI server, home machine). Each scheduled task is **pinned to a specific hostname** via the required `hostname` column. This ensures exactly one launcher owns each task — no distributed coordination needed, no risk of duplicate runs.

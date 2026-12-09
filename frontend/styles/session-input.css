@@ -94,7 +94,6 @@
     display: inline-flex;
     flex: 0 0 auto;
     flex-direction: column;
-    align-self: center;
     align-items: center;
     gap: 2px;
 }
@@ -106,14 +105,18 @@
 }
 
 .reasoning-effort-select {
-    align-self: center;
+    appearance: none;
     flex: 0 0 auto;
     width: 6.25rem;
     height: 40px;
     padding: 0 1.6rem 0 0.55rem;
     border: 1px solid var(--border);
     border-radius: 6px;
-    background: rgba(0, 0, 0, 0.2);
+    background-color: rgba(0, 0, 0, 0.2);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%238792ad' stroke-width='1.5'/%3E%3C/svg%3E");
+    background-position: right 0.65rem center;
+    background-repeat: no-repeat;
+    background-size: 0.65rem auto;
     color: var(--text-secondary);
     font: 0.8rem var(--font-mono, monospace);
     cursor: pointer;
@@ -180,6 +183,7 @@
 }
 
 .send-mode-toggle {
+    min-width: 40px;
     padding: 0.75rem 0.5rem;
     background: var(--accent);
     border: none;

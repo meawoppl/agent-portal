@@ -6,6 +6,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Browser understands user-channel session list invalidations.
 pub const CLIENT_CAPABILITY_SESSION_LIST: &str = "session-list.invalidate.v1";
 
+/// Browser understands user-channel working-group invalidations.
+pub const CLIENT_CAPABILITY_WORKING_GROUPS: &str = "working-groups.invalidate.v1";
+
 /// Reject incompatible peers before registering them or accepting mutations.
 /// Old clients deliberately remain supported: absence means the original v1
 /// contract, not "latest" (which would silently accept incompatible clients
@@ -48,9 +51,10 @@ pub const MAX_RECONNECT_BACKOFF_SECS: u64 = 30;
 // `MAX_UPLOAD_TOTAL_CHUNKS`.
 
 /// Decoded byte size of each chunk the frontend sends when uploading a
-/// file. Must be ≤ `MAX_UPLOAD_CHUNK_BYTES` or the backend rejects the
-/// chunks.
-pub const UPLOAD_CHUNK_SIZE: usize = 1024;
+/// file: the largest the backend accepts. Every chunk is a separate frame
+/// relayed browser → backend → agent host, so small chunks multiply the
+/// per-frame work and made multi-megabyte uploads slow enough to stall.
+pub const UPLOAD_CHUNK_SIZE: usize = MAX_UPLOAD_CHUNK_BYTES;
 
 /// Per-chunk decoded byte cap enforced by the backend after
 /// base64-decoding each chunk, so the server's total-byte budget can't be
@@ -60,12 +64,9 @@ pub const MAX_UPLOAD_CHUNK_BYTES: usize = 64 * 1024; // 64 KiB
 /// Hard ceiling on the number of chunks per upload, enforced by the
 /// backend at `FileUploadStart` time.
 ///
-/// The ceiling this implies depends on the *sender's* chunk size, not on
-/// `MAX_UPLOAD_CHUNK_BYTES`: our frontend sends `UPLOAD_CHUNK_SIZE`
-/// (1 KiB) chunks, so 65 536 of them is 64 MiB, not the 4 GiB you get by
-/// assuming maximum-size chunks. Either way the **binding** limit
-/// is the per-server `PORTAL_MAX_IMAGE_MB` byte cap — this constant only
-/// stops obviously-pathological `total_chunks` values from being accepted.
+/// The **binding** limit is the per-server `PORTAL_MAX_IMAGE_MB` byte cap;
+/// this constant only stops obviously-pathological `total_chunks` values
+/// from being accepted.
 pub const MAX_UPLOAD_TOTAL_CHUNKS: u32 = 65_536;
 
 /// Secret composer drops are intentionally small: they are for credentials

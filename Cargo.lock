@@ -1540,8 +1540,8 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
 name = "claude-codes"
-version = "2.1.340"
-source = "git+https://github.com/meawoppl/rust-code-agent-sdks?rev=cc486d650c6b99c8dc0c320d5267a8f19580aacf#cc486d650c6b99c8dc0c320d5267a8f19580aacf"
+version = "2.1.342"
+source = "git+https://github.com/meawoppl/rust-code-agent-sdks?rev=9fd76475a3922b78f9c85714cae915a84249df9f#9fd76475a3922b78f9c85714cae915a84249df9f"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1642,9 +1642,9 @@ dependencies = [
 
 [[package]]
 name = "codex-codes"
-version = "0.169.20"
+version = "0.169.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98bf4313ca979a604eca4170afe0f65e34fb4d7b05326c629a633c41924b312d"
+checksum = "6a38f1c0f399be9b1d8b3bb20196c80ad8b1fda3b3c924dbecda56225d0adcc1"
 dependencies = [
  "log",
  "serde",
@@ -2901,6 +2901,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shared",
+ "urlencoding",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -4937,9 +4938,9 @@ dependencies = [
 
 [[package]]
 name = "muse-codes"
-version = "1.4.25"
+version = "1.4.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3405e830457e5e82f44da9355bb20ff3f93fabfca667ba04682ed2f07f3538a0"
+checksum = "bf664c51f2338abadf976d3c5f9bf3c8dac46209c15445b0b92dbd31d9244850"
 dependencies = [
  "log",
  "serde",
@@ -7033,9 +7034,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

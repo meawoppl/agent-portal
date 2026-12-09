@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, State},
     Json,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use croner::Cron;
 use diesel::prelude::*;
 use shared::api::{
@@ -26,6 +26,7 @@ use crate::{
     errors::AppError,
     handlers::responses::EmptyResponse,
     models::{JsonVec, NewScheduledTask, ScheduledTask, ScheduledTaskChangeset, Session},
+    scheduled_runs::{self, RunRecord},
     schema::scheduled_tasks,
     AppState,
 };
@@ -59,6 +60,7 @@ fn task_to_fields(t: &ScheduledTask) -> ScheduledTaskFields {
 
 /// Convert a ScheduledTask model to a ScheduledTaskInfo API response.
 fn task_to_info(t: ScheduledTask) -> ScheduledTaskInfo {
+    let missed_fire_at = missed_fire_at(&t, Utc::now()).map(|time| time.to_rfc3339());
     ScheduledTaskInfo {
         id: t.id,
         fields: task_to_fields(&t),
@@ -66,9 +68,29 @@ fn task_to_info(t: ScheduledTask) -> ScheduledTaskInfo {
         enabled: t.enabled,
         last_session_id: t.last_session_id,
         last_run_at: t.last_run_at.map(|dt| dt.and_utc().to_rfc3339()),
+        missed_fire_at,
         created_at: t.created_at.and_utc().to_rfc3339(),
         updated_at: t.updated_at.and_utc().to_rfc3339(),
     }
+}
+
+fn missed_fire_at(task: &ScheduledTask, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if !task.enabled {
+        return None;
+    }
+    let cron = Cron::from_str(&task.cron_expression).ok()?;
+    let canonical = shared::timezone::canonicalize_timezone(&task.timezone);
+    let timezone = canonical.parse::<chrono_tz::Tz>().unwrap_or(chrono_tz::UTC);
+    // An edit or re-enable starts a new expectation. Leave two minutes after
+    // the expected tick for the launcher to provision and register the proxy.
+    let baseline = task
+        .last_run_at
+        .map_or(task.updated_at, |last| last.max(task.updated_at));
+    let next = cron
+        .find_next_occurrence(&baseline.and_utc().with_timezone(&timezone), false)
+        .ok()?
+        .with_timezone(&Utc);
+    (now >= next + Duration::minutes(2)).then_some(next)
 }
 
 fn validate_cron_expression(cron_expression: &str) -> Result<(), AppError> {
@@ -439,6 +461,51 @@ pub async fn delete_task_handler(
     Ok(EmptyResponse::NO_CONTENT)
 }
 
+/// Request one immediate run through the task's configured scheduler.
+pub async fn run_task_now(
+    State(app_state): State<Arc<AppState>>,
+    CurrentUserId(user_id): CurrentUserId,
+    Path(task_id): Path<Uuid>,
+) -> Result<EmptyResponse, AppError> {
+    let task = scheduled_tasks::table
+        .filter(scheduled_tasks::id.eq(task_id))
+        .filter(scheduled_tasks::user_id.eq(user_id))
+        .first::<ScheduledTask>(&mut *app_state.conn()?)
+        .optional()?
+        .ok_or(AppError::NotFound("scheduled task"))?;
+    if !task.enabled {
+        return Err(AppError::Conflict("Enable this task before running it"));
+    }
+
+    let launcher = app_state
+        .session_manager
+        .get_launchers_for_user(&user_id)
+        .into_iter()
+        .find(|launcher| launcher.hostname == task.hostname)
+        .ok_or(AppError::ServiceUnavailable(
+            "The task's launcher is offline",
+        ))?;
+    if !launcher_supports_task(&launcher, &task)
+        || !launcher
+            .capabilities
+            .iter()
+            .any(|capability| capability == shared::LAUNCHER_CAPABILITY_RUN_SCHEDULED_TASK)
+    {
+        return Err(AppError::Conflict(
+            "Update the task's launcher to use Run now",
+        ));
+    }
+    if !app_state.session_manager.send_to_launcher(
+        &launcher.launcher_id,
+        ServerToLauncher::RunScheduledTask { task_id },
+    ) {
+        return Err(AppError::ServiceUnavailable(
+            "Could not reach the task's launcher",
+        ));
+    }
+    Ok(EmptyResponse::NO_CONTENT)
+}
+
 /// GET /api/scheduled-tasks/:id/runs
 pub async fn list_runs_handler(
     State(app_state): State<Arc<AppState>>,
@@ -460,30 +527,84 @@ pub async fn list_runs_handler(
         pending_permission_requests::table
             .filter(pending_permission_requests::session_id.eq(sessions::id)),
     );
-    let runs = sessions::table
+    let sessions = sessions::table
         .filter(sessions::scheduled_task_id.eq(task_id))
         .order(sessions::created_at.desc())
-        .limit(50)
+        .limit(RUNS_LIMIT)
         .select((Session::as_select(), awaiting_permission))
         .load::<(Session, bool)>(&mut conn)?;
+    let records = scheduled_runs::recent_runs(&mut conn, user_id, task_id, RUNS_LIMIT)?;
 
     Ok(Json(ScheduledTaskRunsResponse {
-        runs: runs
-            .iter()
-            .map(|(session, awaiting_permission)| run_info(session, *awaiting_permission))
-            .collect(),
+        runs: merge_runs(&records, &sessions),
     }))
 }
 
-fn run_info(s: &Session, awaiting_permission: bool) -> ScheduledTaskRun {
-    let active = s.status == shared::SessionStatus::Active.as_str();
+const RUNS_LIMIT: i64 = 50;
+
+/// Recorded runs, plus live sessions that have no record (they started
+/// before runs were recorded), newest first. A fresh-mode run's session is
+/// deleted when it completes, so most records have no session left.
+fn merge_runs(records: &[RunRecord], sessions: &[(Session, bool)]) -> Vec<ScheduledTaskRun> {
+    let mut runs: Vec<(NaiveDateTime, ScheduledTaskRun)> = records
+        .iter()
+        .map(|r| {
+            let live = sessions.iter().find(|(s, _)| s.id == r.session_id);
+            (r.started_at, run_info(r, live))
+        })
+        .chain(
+            sessions
+                .iter()
+                .filter(|(s, _)| !records.iter().any(|r| r.session_id == s.id))
+                .map(|(s, awaiting)| (s.created_at, session_run_info(s, *awaiting))),
+        )
+        .collect();
+    runs.sort_by_key(|run| std::cmp::Reverse(run.0));
+    runs.truncate(RUNS_LIMIT as usize);
+    runs.into_iter().map(|(_, run)| run).collect()
+}
+
+fn session_is_active(s: &Session) -> bool {
+    s.status == shared::SessionStatus::Active.as_str()
+}
+
+fn run_info(r: &RunRecord, live: Option<&(Session, bool)>) -> ScheduledTaskRun {
+    let active = r.ended_at.is_none() && live.is_some_and(|(s, _)| session_is_active(s));
     ScheduledTaskRun {
+        run_id: Some(r.id),
+        session_removed: live.is_none(),
+        session_id: r.session_id,
+        user_id: r.user_id,
+        started_at: r.started_at.and_utc().to_rfc3339(),
+        active,
+        awaiting_permission: active && live.is_some_and(|(_, awaiting)| *awaiting),
+        archived: live.is_some_and(|(s, _)| s.archived_at.is_some()),
+        ended_at: r.ended_at.map(|t| t.and_utc().to_rfc3339()),
+        duration_secs: r.duration_secs.and_then(|d| u64::try_from(d).ok()),
+        outcome: r.outcome.as_deref().and_then(|o| o.parse().ok()),
+        turns: r.turns.and_then(|t| u32::try_from(t).ok()),
+        exit_code: r.exit_code,
+        reported_success: r.reported_success,
+    }
+}
+
+fn session_run_info(s: &Session, awaiting_permission: bool) -> ScheduledTaskRun {
+    let active = session_is_active(s);
+    ScheduledTaskRun {
+        run_id: None,
+        session_removed: false,
         session_id: s.id,
         user_id: s.user_id,
         started_at: s.created_at.and_utc().to_rfc3339(),
         active,
         awaiting_permission: active && awaiting_permission,
         archived: s.archived_at.is_some(),
+        ended_at: None,
+        duration_secs: None,
+        outcome: None,
+        turns: None,
+        exit_code: None,
+        reported_success: None,
     }
 }
 
@@ -532,6 +653,25 @@ mod tests {
     }
 
     #[test]
+    fn overdue_starts_after_the_next_cron_tick_and_launch_grace() {
+        let at = |time| {
+            DateTime::parse_from_rfc3339(time)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let mut schedule = task("0 9 * * *", "America/Los_Angeles");
+        schedule.updated_at = at("2026-09-02T15:00:00Z").naive_utc();
+        schedule.last_run_at = Some(at("2026-09-01T16:00:00Z").naive_utc());
+        assert_eq!(missed_fire_at(&schedule, at("2026-09-02T16:01:59Z")), None);
+        assert_eq!(
+            missed_fire_at(&schedule, at("2026-09-02T16:02:00Z")),
+            Some(at("2026-09-02T16:00:00Z"))
+        );
+        schedule.enabled = false;
+        assert_eq!(missed_fire_at(&schedule, at("2026-09-03T16:02:00Z")), None);
+    }
+
+    #[test]
     fn upcoming_occurrences_are_bounded_and_chronological() {
         let starts_at = DateTime::parse_from_rfc3339("2026-09-02T12:34:00Z")
             .unwrap()
@@ -569,5 +709,41 @@ mod tests {
         );
         assert_eq!(occurrences.len(), 1);
         assert_eq!(occurrences[0].scheduled_for, "2026-09-02T16:00:00+00:00");
+    }
+
+    fn record(minute: u32, outcome: Option<&str>) -> RunRecord {
+        let started_at = chrono::NaiveDate::from_ymd_opt(2026, 12, 9)
+            .unwrap()
+            .and_hms_opt(12, minute, 0)
+            .unwrap();
+        RunRecord {
+            id: Uuid::new_v4(),
+            session_id: Uuid::new_v4(),
+            user_id: Uuid::nil(),
+            started_at,
+            ended_at: outcome.map(|_| started_at + Duration::minutes(1)),
+            duration_secs: outcome.map(|_| 60),
+            exit_code: outcome.map(|_| 0),
+            outcome: outcome.map(str::to_string),
+            turns: outcome.map(|_| 1),
+            reported_success: None,
+        }
+    }
+
+    /// A completed fresh-mode run has no session left; its record alone
+    /// carries the outcome.
+    #[test]
+    fn recorded_runs_list_newest_first_with_their_outcomes() {
+        let runs = merge_runs(&[record(1, Some("finished")), record(5, None)], &[]);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].outcome, None);
+        assert!(!runs[0].active, "an open run with no live session");
+        assert_eq!(
+            runs[1].outcome,
+            Some(shared::api::ScheduledRunOutcome::Finished)
+        );
+        assert_eq!(runs[1].duration_secs, Some(60));
+        assert_eq!(runs[1].turns, Some(1));
+        assert!(runs[1].ended_at.is_some());
     }
 }

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect x="0" y="0" width="2000" height="1200" fill="#16161e"/>
+<text x="55" y="52" font-size="24" fill="#565f89">PR #2612 · Fix downloads for filenames with spaces</text>
+<text x="55" y="100" font-size="34" fill="#e6e9f5">Encoded spaces resolve to the actual file name.</text>
+<line x1="55" y1="165" x2="1945" y2="165" stroke="#3d4666"/>
+<line x1="1000" y1="190" x2="1000" y2="1135" stroke="#3d4666" stroke-dasharray="2 6"/>
+<text x="55" y="212" font-size="22" fill="#f7768e">BEFORE</text>
+<rect x="55" y="275" width="900" height="142" rx="10" fill="#1e202e" stroke="#3d4666"/>
+<text x="90" y="355" font-size="27" fill="#c0caf5">Portal link includes %20</text>
+<path d="M505 417v60m-10-10 10 10 10-10" fill="none" stroke="#f7768e" stroke-width="2"/>
+<rect x="55" y="495" width="900" height="142" rx="10" fill="#1e202e" stroke="#3d4666"/>
+<text x="90" y="575" font-size="27" fill="#c0caf5">Query encoding turns %20 into %2520</text>
+<path d="M505 637v60m-10-10 10 10 10-10" fill="none" stroke="#f7768e" stroke-width="2"/>
+<rect x="55" y="715" width="900" height="142" rx="10" fill="#1e202e" stroke="#3d4666"/>
+<text x="90" y="795" font-size="27" fill="#f7768e">The proxy looks for a literal %20</text>
+<text x="1040" y="212" font-size="22" fill="#9ece6a">AFTER</text>
+<rect x="1040" y="275" width="900" height="142" rx="10" fill="#1e202e" stroke="#3d4666"/>
+<text x="1075" y="355" font-size="27" fill="#c0caf5">portal_file_download_href decodes %20</text>
+<path d="M1490 417v60m-10-10 10 10 10-10" fill="none" stroke="#9ece6a" stroke-width="2"/>
+<rect x="1040" y="495" width="900" height="142" rx="10" fill="#1e202e" stroke="#3d4666"/>
+<text x="1075" y="575" font-size="27" fill="#c0caf5">session_file_pull_url encodes the query</text>
+<path d="M1490 637v60m-10-10 10 10 10-10" fill="none" stroke="#9ece6a" stroke-width="2"/>
+<rect x="1040" y="715" width="900" height="142" rx="10" fill="#1e202e" stroke="#3d4666"/>
+<text x="1075" y="795" font-size="27" fill="#9ece6a">The proxy receives a space</text>
+<text x="55" y="1172" font-size="22" fill="#565f89">The session must be connected to serve its file.</text>
+</svg>

@@ -1,3 +1,5 @@
+mod claude_stream_redaction;
+
 use super::browser_redaction::{CheckFailed, CheckedRules};
 use super::permissions::{handle_permission_response, replay_pending_permission};
 use super::replay::replay_history;
@@ -194,6 +196,8 @@ fn sanitize_outbound(
 fn sanitize_delivery(
     rules: Option<OutboundRules>,
     frame: Delivery<ServerToClient>,
+    stream: &mut claude_stream_redaction::Stream,
+    binding: Option<(Uuid, Option<Uuid>, i64)>,
 ) -> Result<Utf8Bytes, crate::errors::AppError> {
     let (frame, json) = match &frame {
         Delivery::Owned(frame) => (frame, None),
@@ -202,13 +206,19 @@ fn sanitize_delivery(
     let redacted;
     let frame = match rules {
         Some(rules) => {
-            redacted = redact_outbound(frame, rules)?;
+            let replacement = stream.observe(binding, frame, &rules);
+            let mut safe = redact_outbound(frame, rules)?;
+            replacement.apply(&mut safe);
+            redacted = safe;
             &redacted
         }
-        None => match json {
-            Some(json) => return Ok(json.clone()),
-            None => frame,
-        },
+        None => {
+            stream.clear();
+            match json {
+                Some(json) => return Ok(json.clone()),
+                None => frame,
+            }
+        }
     };
     serde_json::to_string(frame).map(Into::into).map_err(|_| {
         crate::errors::AppError::ServiceUnavailable("Content serialization unavailable")
@@ -272,6 +282,7 @@ pub async fn handle_web_client_socket(
     let mut dashboard_ids = std::collections::HashSet::new();
     let mut compatibility_checked = false;
     let mut session_list_updates = false;
+    let mut working_group_updates = false;
     let mut pending_replay: Option<tokio::sync::mpsc::Receiver<std::io::Result<String>>> = None;
     let mut session_key: Option<SessionId> = None;
     let mut verified_session_id: Option<Uuid> = None;
@@ -297,6 +308,7 @@ pub async fn handle_web_client_socket(
     // every incoming command still checks live authority. Forced idle checks
     // close revoked sockets even when no traffic is flowing.
     let mut outbound_auth = OutboundAuthorization::default();
+    let mut stream_redaction = claude_stream_redaction::Stream::default();
     let mut recheck = tokio::time::interval(LINKED_RECHECK_INTERVAL);
     loop {
         tokio::select! {
@@ -342,9 +354,13 @@ pub async fn handle_web_client_socket(
                 if matches!(frame, ServerToClient::SessionListChanged) && !session_list_updates {
                     continue;
                 }
+                if matches!(frame, ServerToClient::WorkingGroupsChanged) && !working_group_updates {
+                    continue;
+                }
                 if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), false, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { lifetime.reason = "auth"; break; }
                 let Some(msg) = with_socket_redaction(&app_state, frame_session(verified_session_id, frame), |checked| {
-                    sanitize_delivery(scoped_rules(checked, user_id), msg)
+                    let binding = verified_session_id.map(|id| (id, checked.owner, checked.catalog.generation));
+                    sanitize_delivery(scoped_rules(checked, user_id), msg, &mut stream_redaction, binding)
                 }).await else { break; };
                 if ws_sender.send_json(msg).await.is_err() { lifetime.reason = "write_failed"; break; }
             }
@@ -372,6 +388,7 @@ pub async fn handle_web_client_socket(
                             if let ClientToServer::Hello { capabilities, .. } = &client_msg {
                                 let rejected = error.is_some();
                                 session_list_updates = capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_SESSION_LIST);
+                                working_group_updates = capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_WORKING_GROUPS);
                                 if ws_sender.send(ServerToClient::HelloAck {
                                     protocol_version: shared::protocol::PROTOCOL_VERSION,
                                     success: !rejected,

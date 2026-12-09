@@ -135,7 +135,7 @@ async fn create(
     headers: HeaderMap,
     DepositBody(request): DepositBody,
 ) -> Result<Json<SecretDepositInfo>, AppError> {
-    if request.items.is_empty() || request.items.len() > 16 {
+    if request.items.len() > 16 || request.items.is_empty() != request.delete_reference.is_some() {
         return Err(AppError::BadRequest("Propose between 1 and 16 secrets"));
     }
     let _permit = state
@@ -259,6 +259,7 @@ async fn create(
             input.description
         };
         let item = SecretDepositItem {
+            delete: false,
             update,
             secret_id: existing
                 .as_ref()
@@ -285,6 +286,38 @@ async fn create(
             .map_err(crypto_error)?;
         items.push(item);
         envelopes.push(envelope);
+    }
+    if let Some(reference) = &request.delete_reference {
+        let mut conn = state.conn()?;
+        let row = access_requests::resolve_for_manage(&mut conn, process.user, reference)?;
+        if row.organization_id != organization {
+            return Err(AppError::Forbidden);
+        }
+        let version_id = row
+            .current_version_id
+            .ok_or(AppError::Conflict("Secret has no current version"))?;
+        let version = secret_versions::table
+            .find(version_id)
+            .select(secret_versions::ordinal)
+            .first(&mut conn)?;
+        items.push(SecretDepositItem {
+            delete: true,
+            update: Some(SecretDepositUpdate {
+                version_id,
+                version,
+                generation: row.acl_generation,
+            }),
+            secret_id: row.id,
+            version_id,
+            namespace: if row.namespace == "personal" {
+                SecretNamespace::Personal
+            } else {
+                SecretNamespace::Organization
+            },
+            name: row.name,
+            description: row.description,
+            recipients: Vec::new(),
+        });
     }
     let (info, message) = {
         let mut conn = state.conn()?;
@@ -611,28 +644,30 @@ async fn decision(
         };
         if row.state == "pending" {
             let items = row.info()?.items;
-            let envelopes: Vec<Envelope> = serde_json::from_value(
-                row.envelopes
-                    .ok_or(AppError::Conflict("Proposal values unavailable"))?,
-            )
-            .map_err(|_| AppError::Internal("Invalid proposal envelopes".into()))?;
-            if items.len() != envelopes.len() {
-                return Err(AppError::Conflict("Proposal is incomplete"));
-            }
-            for (item, envelope) in items.iter().zip(&envelopes) {
-                let _value = state
-                    .secrets
-                    .crypto()?
-                    .open(
-                        Identity {
-                            organization: row.organization_id,
-                            secret: item.secret_id,
-                            version: item.version_id,
-                        },
-                        envelope,
-                    )
-                    .await
-                    .map_err(crypto_error)?;
+            if items.iter().all(|item| !item.delete) {
+                let envelopes: Vec<Envelope> = serde_json::from_value(
+                    row.envelopes
+                        .ok_or(AppError::Conflict("Proposal values unavailable"))?,
+                )
+                .map_err(|_| AppError::Internal("Invalid proposal envelopes".into()))?;
+                if items.len() != envelopes.len() {
+                    return Err(AppError::Conflict("Proposal is incomplete"));
+                }
+                for (item, envelope) in items.iter().zip(&envelopes) {
+                    let _value = state
+                        .secrets
+                        .crypto()?
+                        .open(
+                            Identity {
+                                organization: row.organization_id,
+                                secret: item.secret_id,
+                                version: item.version_id,
+                            },
+                            envelope,
+                        )
+                        .await
+                        .map_err(crypto_error)?;
+                }
             }
         }
     }
@@ -645,12 +680,36 @@ async fn decision(
             if row.state != "pending" {
                 return row.info();
             }
-            let items = if request.approve {
-                edited(row.info()?.items, request.items)?
+            let items = row.info()?.items;
+            let deleting = items.iter().any(|item| item.delete);
+            let items = if request.approve && !deleting {
+                edited(items, request.items)?
             } else {
-                row.info()?.items
+                items
             };
-            if request.approve {
+            if request.approve && deleting {
+                let [item] = items.as_slice() else {
+                    return Err(AppError::Conflict("Invalid deletion proposal"));
+                };
+                let target = item
+                    .update
+                    .as_ref()
+                    .ok_or(AppError::Conflict("Deletion target unavailable"))?;
+                if request.confirm_delete != Some(item.secret_id) {
+                    return Err(AppError::BadRequest("Explicitly confirm secret deletion"));
+                }
+                current(&state, conn, &row)?;
+                let secret = lock(conn, item.secret_id)?;
+                store::require_live(&secret)?;
+                if secret.current_version_id != Some(target.version_id) {
+                    return Err(AppError::Conflict("Secret version changed"));
+                }
+                delete_locked(conn, &secret, target.generation, user)?;
+                if row.expires_at <= Utc::now() {
+                    return Err(AppError::Conflict("Proposal expired"));
+                }
+            }
+            if request.approve && !deleting {
                 let updates: std::collections::BTreeSet<_> = items
                     .iter()
                     .filter(|item| item.update.is_some())

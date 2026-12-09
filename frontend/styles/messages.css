@@ -632,6 +632,12 @@
     color: #bb9af7;
 }
 
+/* "thinking completed in 1.3s", once the omitted thinking block arrives. */
+.thinking-completed {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
 /* Odometer digits: tabular figures so the width doesn't jitter as it rolls. */
 .count-up {
     font-variant-numeric: tabular-nums;
@@ -1000,6 +1006,83 @@
 .portal-reminder-body ul {
     margin: 0.35rem 0;
     padding-left: 1.2rem;
+}
+
+/* Markdown document shown with `agent-portal show <file>.md`. */
+.portal-document {
+    border: 1px solid var(--portal-outline, var(--border));
+    border-radius: 8px;
+    background: var(--portal-surface, var(--bg-darker));
+    margin: 0.25rem 0;
+    overflow: hidden;
+}
+
+.portal-document-header {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.45rem 0.75rem;
+    border-bottom: 1px solid var(--portal-outline, var(--border));
+}
+
+.portal-document-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+    flex: 1;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-weight: 600;
+    text-align: start;
+    cursor: pointer;
+}
+
+.portal-document-title,
+.portal-document-path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.portal-document-path {
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+}
+
+.portal-document-download {
+    color: var(--text-secondary);
+    text-decoration: none;
+}
+
+.portal-document-download:hover {
+    color: var(--text-primary);
+}
+
+.portal-document-body {
+    padding: 0.5rem 0.9rem;
+}
+
+.portal-document-body.clipped {
+    max-height: 28rem;
+    overflow: hidden;
+    mask-image: linear-gradient(to bottom, #000 75%, transparent);
+}
+
+.portal-document-show-all {
+    display: block;
+    width: 100%;
+    padding: 0.4rem;
+    border: 0;
+    border-top: 1px solid var(--portal-outline, var(--border));
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    cursor: pointer;
 }
 
 /* ==========================================================================

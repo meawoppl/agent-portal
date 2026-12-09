@@ -7,6 +7,7 @@ pub(crate) const BUILD_INFO: shared::build_info::BuildInfo = shared::build_info!
 mod config;
 mod connection;
 mod forward;
+mod group;
 mod history_restore;
 mod imports;
 mod login_registry;
@@ -23,6 +24,7 @@ mod plugin_rpc;
 mod plugin_validate;
 mod process_manager;
 mod progress;
+mod scheduled_report;
 mod scheduler;
 mod secret;
 mod seppuku;
@@ -30,6 +32,7 @@ mod service;
 mod session_cgroups;
 mod session_plugins;
 mod session_spawn;
+mod summarize;
 mod work_queue;
 mod worktree;
 
@@ -150,11 +153,31 @@ enum Command {
         #[command(subcommand)]
         action: WorkQueueAction,
     },
-    /// Display an image, video, or portable figure in this session's transcript.
+    /// Display an image, video, or Markdown document in this session's transcript.
+    ///
+    /// A Markdown file (.md, .markdown) is rendered as a document card. The
+    /// file goes straight to the portal; only a one-line confirmation is
+    /// printed, so its text never enters the agent's context.
     #[command(alias = "display")]
     Show {
-        /// Path to the media file (png, jpg, gif, webp, svg, mp4, webm).
+        /// Path to the file (png, jpg, gif, webp, svg, mp4, webm, md, markdown).
         file: String,
+        /// Heading for a Markdown document, shown instead of its file name.
+        #[arg(long)]
+        title: Option<String>,
+        /// Start a Markdown document folded to its header.
+        #[arg(long)]
+        collapsed: bool,
+    },
+    /// Report the outcome of the calling scheduled run.
+    Schedule {
+        #[command(subcommand)]
+        action: scheduled_report::ScheduleCommand,
+    },
+    /// Work with the working group this session's lane belongs to.
+    Group {
+        #[command(subcommand)]
+        action: group::GroupCommand,
     },
     /// Show or update a live progress bar in this session's web view.
     ///
@@ -721,9 +744,15 @@ async fn main() -> anyhow::Result<()> {
                 }
             };
         }
-        Some(Command::Show { file }) => {
-            return media::show(&file).await;
+        Some(Command::Show {
+            file,
+            title,
+            collapsed,
+        }) => {
+            return media::show(&file, title, collapsed).await;
         }
+        Some(Command::Schedule { action }) => return scheduled_report::run(action).await,
+        Some(Command::Group { action }) => return group::run(action).await,
         Some(Command::Progress {
             value,
             label,

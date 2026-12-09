@@ -693,6 +693,9 @@ impl ProcessManager {
             .task_key(session_id)
             .and_then(|key| self.tasks.remove(&key));
         if let Some(mut task) = task {
+            if task.handle.is_finished() {
+                return false;
+            }
             info!("Stopping session task {}", session_id);
             task.cancel.cancel();
             // Give the task a moment to shut down gracefully before aborting
@@ -701,6 +704,16 @@ impl ProcessManager {
                 _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
                     warn!("Session {} did not stop within 5s, force aborting", session_id);
                     task.handle.abort();
+                    let exit_tx = self.exit_tx.clone();
+                    tokio::spawn(async move {
+                        if matches!(task.handle.await, Err(error) if error.is_cancelled()) {
+                            let _ = exit_tx.send(SessionExited {
+                                session_id: task.live_id.get(),
+                                exit_code: None,
+                                reason: SessionExitReason::Stopped,
+                            });
+                        }
+                    });
                 }
             }
             true

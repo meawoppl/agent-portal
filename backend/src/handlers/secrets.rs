@@ -895,9 +895,8 @@ fn bump_acl(
     diesel::update(bindings::table.filter(bindings::secret_id.eq(row.id)))
         .set(bindings::revoked_at.eq(Some(Utc::now())))
         .execute(conn)?;
-    // ACL changes do not alter the retained redaction rule set. Keeping
-    // their outbox generation per key prevents a long archive publication
-    // fence from delaying grant revocation or reversible deletion.
+    // Grant changes keep the per-key ACL generation independent of the
+    // archive publication fence. Delete and restore also change live rules.
     use crate::schema::secret_outbox as outbox;
     diesel::insert_into(outbox::table)
         .values((
@@ -909,6 +908,32 @@ fn bump_acl(
         .execute(conn)?;
     store::audit(conn, user, Some(row.id), action, "allowed")
 }
+
+fn delete_locked(
+    conn: &mut PgConnection,
+    row: &SecretRow,
+    expected_generation: i64,
+    user: Uuid,
+) -> Result<(), AppError> {
+    store::require_generation(row, expected_generation)?;
+    if !store::rights(conn, row, user)?.manage {
+        return Err(AppError::Forbidden);
+    };
+    let mut tags = row.system_tags.clone();
+    if !tags.iter().flatten().any(|tag| tag == "deleted") {
+        tags.push(Some("deleted".into()))
+    };
+    diesel::update(secrets::table.find(row.id))
+        .set((
+            secrets::system_tags.eq(tags),
+            secrets::deleted_at.eq(Some(Utc::now())),
+            secrets::deleted_by.eq(Some(user)),
+        ))
+        .execute(conn)?;
+    bump_acl(conn, row, "delete", user)?;
+    generation(conn, row.id, "redaction_delete")
+}
+
 async fn soft_delete(
     State(state): State<Arc<AppState>>,
     SecretPrincipal(principal): SecretPrincipal,
@@ -921,25 +946,10 @@ async fn soft_delete(
         let mut conn = state.conn()?;
         conn.transaction::<_, AppError, _>(|conn| {
             let row = lock(conn, id)?;
-            store::require_generation(&row, request.expected_generation)?;
-            if !store::rights(conn, &row, principal.user)?.manage {
-                return Err(AppError::Forbidden);
-            };
-            let mut tags = row.system_tags.clone();
-            if !tags.iter().flatten().any(|tag| tag == "deleted") {
-                tags.push(Some("deleted".into()))
-            };
-            diesel::update(secrets::table.find(id))
-                .set((
-                    secrets::system_tags.eq(tags),
-                    secrets::deleted_at.eq(Some(Utc::now())),
-                    secrets::deleted_by.eq(Some(principal.user)),
-                ))
-                .execute(conn)?;
-            bump_acl(conn, &row, "delete", principal.user)?;
-            Ok(())
+            delete_locked(conn, &row, request.expected_generation, principal.user)
         })?;
     };
+    state.secrets.refresh_redaction(&state.db_pool).await?;
     info(State(state), SecretPrincipal(principal), Path(id)).await
 }
 async fn restore(
@@ -984,9 +994,11 @@ async fn restore(
                 ))
                 .execute(conn)?;
             bump_acl(conn, &row, "restore", principal.user)?;
+            generation(conn, id, "redaction_restore")?;
             Ok(())
         })?;
     };
+    state.secrets.refresh_redaction(&state.db_pool).await?;
     info(State(state), SecretPrincipal(principal), Path(id)).await
 }
 async fn no_store(request: axum::extract::Request, next: axum::middleware::Next) -> Response {

@@ -352,6 +352,8 @@ pub struct SecretVerificationRedirect {
 pub struct SecretDepositCreate {
     pub request_id: Uuid,
     pub items: Vec<SecretDepositInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_reference: Option<String>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SecretDepositInput {
@@ -381,6 +383,8 @@ pub struct SecretDepositItem {
     /// Absent for old create-only proposals; pins the exact update target.
     #[serde(default)]
     pub update: Option<SecretDepositUpdate>,
+    #[serde(default)]
+    pub delete: bool,
     pub secret_id: Uuid,
     pub version_id: Uuid,
     pub namespace: SecretNamespace,
@@ -402,6 +406,8 @@ pub struct SecretDepositDecision {
     /// Explicitly acknowledge every replacement; older create-only UIs fail closed.
     #[serde(default)]
     pub confirm_updates: Vec<Uuid>,
+    #[serde(default)]
+    pub confirm_delete: Option<Uuid>,
     /// Optional owner edits, in original item order. Recipient IDs may only be removed.
     pub items: Option<Vec<SecretDepositEdit>>,
 }

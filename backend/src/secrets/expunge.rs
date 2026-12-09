@@ -366,11 +366,16 @@ fn cleanup(
         ("session_attention", "session_id", "preview", false),
         ("sessions", "id", "session_name", false),
         ("sessions", "id", "claude_args", true),
+        ("working_groups", "id", "name", false),
+        ("working_groups", "id", "goal", false),
+        ("working_group_lanes", "id", "status_line", false),
+        ("working_group_lanes", "id", "summary", false),
     ] {
         let mut after = String::new();
         loop {
             let owned = match table {
                 "scheduled_tasks" | "sessions" => "user_id=$2",
+                "working_groups" => "owner_id=$2",
                 _ => "session_id IN (SELECT id FROM sessions WHERE user_id=$2)",
             };
             let filter = if owner.is_some() {

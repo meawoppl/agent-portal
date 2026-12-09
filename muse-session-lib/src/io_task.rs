@@ -50,8 +50,16 @@ pub async fn muse_io_task(
     while let Some(command) = command_rx.recv().await {
         match command {
             IoCommand::UserInput {
-                text, delivered, ..
+                text,
+                delivered,
+                display_event,
+                ..
             } => {
+                if let Some(display) = display_event
+                    .filter(|event| event.get(shared::SCHEDULED_INPUT_SEQUENCE).is_some())
+                {
+                    let _ = event_tx.send(IoEvent::RawOutput(*display));
+                }
                 let mut delivered = delivered;
                 turn_tracker.start(Instant::now(), chrono::Utc::now());
                 let outcome = run_turn(

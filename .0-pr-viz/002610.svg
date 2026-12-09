@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="'Segoe UI', sans-serif">
+  <rect x="0" y="0" width="2000" height="1200" fill="#16161e"/>
+  <text x="55" y="52" font-size="24" letter-spacing="1" fill="#565f89">PR #2610 · Align multiline composer controls</text>
+  <text x="55" y="100" font-size="34" fill="#e6e9f5">The reasoning picker stays level with Mic and Send as the desktop composer grows.</text>
+  <text x="55" y="140" font-size="34" fill="#e6e9f5">Both dropdown arrows have more room around them.</text>
+  <line x1="55" y1="165" x2="1945" y2="165" stroke="#3d4666"/>
+  <text x="55" y="212" font-size="22" font-weight="700" letter-spacing="4" fill="#f7768e">BEFORE</text>
+  <text x="1040" y="212" font-size="22" font-weight="700" letter-spacing="4" fill="#9ece6a">AFTER</text>
+  <line x1="1000" y1="190" x2="1000" y2="1135" stroke="#3d4666" stroke-dasharray="2 6"/>
+  <g>
+    <rect x="55" y="355" width="495" height="260" rx="12" fill="#1e202e" stroke="#3d4666"/>
+    <text x="82" y="421" font-size="27" fill="#c0caf5">A draft with</text>
+    <text x="82" y="465" font-size="27" fill="#c0caf5">more than one line</text>
+    <rect x="575" y="445" width="150" height="80" rx="12" fill="#1e202e" stroke="#f7768e"/>
+    <text x="595" y="495" font-size="27" fill="#c0caf5">Auto</text>
+    <path d="m702 480 8 8 8-8" fill="none" stroke="#a9b1d6" stroke-width="2"/>
+    <rect x="750" y="535" width="64" height="80" rx="12" fill="#1e202e" stroke="#3d4666"/>
+    <text x="762" y="584" font-size="24" fill="#c0caf5">Mic</text>
+    <rect x="830" y="535" width="126" height="80" rx="12" fill="#7aa2f7"/>
+    <text x="844" y="584" font-size="24" fill="#16161e">Send</text>
+    <path d="M920 572h17l-8.5 12z" fill="#16161e"/>
+    <text x="55" y="715" font-size="28" fill="#f7768e">The picker centers itself beside the draft.</text>
+    <text x="55" y="765" font-size="25" fill="#a9b1d6">Mic and Send sit at the bottom edge.</text>
+  </g>
+  <g>
+    <rect x="1040" y="355" width="480" height="260" rx="12" fill="#1e202e" stroke="#3d4666"/>
+    <text x="1067" y="421" font-size="27" fill="#c0caf5">A draft with</text>
+    <text x="1067" y="465" font-size="27" fill="#c0caf5">more than one line</text>
+    <rect x="1545" y="535" width="150" height="80" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+    <text x="1565" y="584" font-size="27" fill="#c0caf5">Auto</text>
+    <path d="m1654 568 8 8 8-8" fill="none" stroke="#a9b1d6" stroke-width="2"/>
+    <rect x="1720" y="535" width="64" height="80" rx="12" fill="#1e202e" stroke="#3d4666"/>
+    <text x="1732" y="584" font-size="24" fill="#c0caf5">Mic</text>
+    <rect x="1800" y="535" width="144" height="80" rx="12" fill="#7aa2f7"/>
+    <path d="M1884 535v80" stroke="#3d4666"/>
+    <text x="1814" y="584" font-size="24" fill="#16161e">Send</text>
+    <path d="M1905 572h17l-8.5 12z" fill="#16161e"/>
+    <path d="M1040 628h904" fill="none" stroke="#9ece6a" stroke-dasharray="6 6"/>
+    <text x="1040" y="715" font-size="28" fill="#9ece6a">The controls share the composer's bottom edge.</text>
+    <text x="1040" y="765" font-size="25" fill="#a9b1d6">The picker chevron is inset and the Send toggle is wider.</text>
+  </g>
+  <text x="55" y="1172" font-size="22" fill="#565f89">Mobile uses a separate row below the text box.</text>
+</svg>

@@ -22,8 +22,9 @@ use uuid::Uuid;
 
 use shared::api::{
     AgentProgressRequest, AgentSessionInfo, AgentSessionsResponse, ProgressBar,
-    SendAgentMessageRequest, SendAgentMessageResponse, SessionActivityState, ShowMediaResponse,
-    MAX_PROGRESS_ID_LEN, MAX_PROGRESS_LABEL_LEN,
+    SendAgentMessageRequest, SendAgentMessageResponse, SessionActivityState, ShowDocumentRequest,
+    ShowDocumentResponse, ShowMediaResponse, MAX_PROGRESS_ID_LEN, MAX_PROGRESS_LABEL_LEN,
+    MAX_SHOW_DOCUMENT_BYTES,
 };
 use shared::media::MediaKind;
 use shared::{AgentType, PortalContent, PortalMessage, ServerToClient, SessionStatus};
@@ -566,16 +567,7 @@ pub async fn show_media(
     }
 
     let mut conn = app_state.conn()?;
-    use crate::schema::{session_members, sessions};
-
-    // Authorize: the caller must be a member of the target session.
-    let session: Session = sessions::table
-        .inner_join(session_members::table.on(session_members::session_id.eq(sessions::id)))
-        .filter(sessions::id.eq(target_id))
-        .filter(session_members::user_id.eq(user_id))
-        .select(Session::as_select())
-        .first(&mut conn)
-        .map_err(|_| AppError::NotFound("session"))?;
+    let session = member_session(&mut conn, target_id, user_id)?;
 
     let filename =
         shared::strings::trimmed_non_blank(query.filename.as_deref()).map(str::to_string);
@@ -643,44 +635,7 @@ pub async fn show_media(
         }
     }
 
-    let content_json = portal.to_json();
-    let agent_type = AgentType::from_str(&session.agent_type).unwrap_or_default();
-
-    // Persist the transcript row (durability + reconnect replay). Broadcast is
-    // best-effort; persistence is the guarantee.
-    let mut persisted = false;
-    let mut meta: Option<shared::PortalMeta> = None;
-    {
-        let new_message = crate::models::NewMessage {
-            session_id: target_id,
-            role: shared::MessageRole::Portal.to_string(),
-            content: content_json.to_string(),
-            user_id: session.user_id,
-            agent_type: session.agent_type.clone(),
-            provenance_kind: None,
-            provenance_session_id: None,
-            provenance_agent_type: None,
-        };
-        match crate::secrets::redaction::insert_message(&mut conn, new_message) {
-            Ok(inserted) => {
-                persisted = true;
-                meta = Some(inserted.portal_meta(None));
-            }
-            Err(_) => error!(
-                "{}: show-media row could not commit",
-                crate::markers::SECRET_REDACTION_FAILED
-            ),
-        }
-    }
-
-    app_state.session_manager.broadcast_to_web_clients(
-        &session.session_key,
-        ServerToClient::AgentOutput {
-            content: content_json,
-            agent_type,
-            meta,
-        },
-    );
+    let persisted = publish_portal_message(&app_state, &mut conn, &session, &portal, "show-media");
 
     info!(
         "show_media: user {} -> session {} ({}, {} bytes, persisted={})",
@@ -693,6 +648,142 @@ pub async fn show_media(
         content_type,
         persisted,
     }))
+}
+
+/// The target session, if the caller is one of its members.
+fn member_session(
+    conn: &mut diesel::PgConnection,
+    target_id: Uuid,
+    user_id: Uuid,
+) -> Result<Session, AppError> {
+    use crate::schema::{session_members, sessions};
+    sessions::table
+        .inner_join(session_members::table.on(session_members::session_id.eq(sessions::id)))
+        .filter(sessions::id.eq(target_id))
+        .filter(session_members::user_id.eq(user_id))
+        .select(Session::as_select())
+        .first(conn)
+        .map_err(|_| AppError::NotFound("session"))
+}
+
+/// Persist a portal message to a session's transcript (durability and
+/// reconnect replay, with secret redaction) and broadcast it to the session's
+/// live web clients. Broadcast is best-effort; persistence is the guarantee.
+/// Returns whether the row committed.
+fn publish_portal_message(
+    app_state: &AppState,
+    conn: &mut diesel::PgConnection,
+    session: &Session,
+    portal: &PortalMessage,
+    what: &str,
+) -> bool {
+    let content_json = portal.to_json();
+    let agent_type = AgentType::from_str(&session.agent_type).unwrap_or_default();
+    let new_message = crate::models::NewMessage {
+        session_id: session.id,
+        role: shared::MessageRole::Portal.to_string(),
+        content: content_json.to_string(),
+        user_id: session.user_id,
+        agent_type: session.agent_type.clone(),
+        provenance_kind: None,
+        provenance_session_id: None,
+        provenance_agent_type: None,
+    };
+    let (persisted, meta) = match crate::secrets::redaction::insert_message(conn, new_message) {
+        Ok(inserted) => (true, Some(inserted.portal_meta(None))),
+        Err(_) => {
+            error!(
+                "{}: {what} row could not commit",
+                crate::markers::SECRET_REDACTION_FAILED
+            );
+            (false, None)
+        }
+    };
+    app_state.session_manager.broadcast_to_web_clients(
+        &session.session_key,
+        ServerToClient::AgentOutput {
+            content: content_json,
+            agent_type,
+            meta,
+        },
+    );
+    persisted
+}
+
+/// POST /api/agent/sessions/{id}/document — display a Markdown document in a
+/// session's transcript (`agent-portal show <file>.md`). The text is stored
+/// inline in a typed `portal` message rather than in a media store, so it
+/// lasts as long as the transcript. Auth mirrors [`show_media`].
+pub async fn show_document(
+    State(app_state): State<Arc<AppState>>,
+    Path(target_id): Path<Uuid>,
+    headers: HeaderMap,
+    cookies: Cookies,
+    Json(request): Json<ShowDocumentRequest>,
+) -> Result<Json<ShowDocumentResponse>, AppError> {
+    let user_id = resolve_user(&app_state, &headers, &cookies)?;
+    if request.markdown.trim().is_empty() {
+        return Err(AppError::BadRequest("empty document"));
+    }
+    let file_size = request.markdown.len();
+    if file_size > MAX_SHOW_DOCUMENT_BYTES {
+        return Err(AppError::PayloadTooLarge(format!(
+            "{:.0} KB exceeds the {} KB limit for documents",
+            file_size as f64 / 1024.0,
+            MAX_SHOW_DOCUMENT_BYTES / 1024,
+        )));
+    }
+
+    let mut conn = app_state.conn()?;
+    let session = member_session(&mut conn, target_id, user_id)?;
+
+    let portal = PortalMessage::with_content(vec![PortalContent::Document {
+        markdown: request.markdown,
+        file_path: shared::strings::trimmed_non_blank(request.file_path.as_deref())
+            .map(str::to_string),
+        file_size: file_size as u64,
+        title: shared::strings::trimmed_non_blank(request.title.as_deref()).map(str::to_string),
+        collapsed: request.collapsed,
+    }]);
+    let persisted =
+        publish_portal_message(&app_state, &mut conn, &session, &portal, "show-document");
+
+    info!(
+        "show_document: user {} -> session {} ({} bytes, persisted={})",
+        user_id, target_id, file_size, persisted
+    );
+
+    Ok(Json(ShowDocumentResponse {
+        session_name: session.session_name,
+        persisted,
+    }))
+}
+
+/// Record the final outcome from the token bound to the running session.
+pub async fn post_scheduled_report(
+    State(app_state): State<Arc<AppState>>,
+    Path(session_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(req): Json<shared::api::ScheduledReportRequest>,
+) -> Result<StatusCode, AppError> {
+    let bearer = crate::auth::bearer_token(&headers).ok_or(AppError::Unauthorized)?;
+    let mut conn = app_state.conn()?;
+    let verified = crate::handlers::proxy_tokens::verify_and_get_user_with_token(
+        &app_state, &mut conn, bearer,
+    )?;
+    if verified.token.session_id != Some(session_id) {
+        return Err(AppError::Forbidden);
+    }
+    if !crate::scheduled_runs::record_report(&mut conn, session_id, req.run_id, req.status)? {
+        return Err(AppError::Conflict(
+            "No matching open run or outcome was already reported",
+        ));
+    }
+    drop(conn);
+    app_state
+        .session_manager
+        .try_end_scheduled_run(session_id, &app_state.db_pool);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /api/agent/sessions/{id}/progress` — `agent-portal progress`. Creates,
@@ -749,6 +840,30 @@ pub async fn post_agent_progress(
             .set_agent_progress(target_id, members, bar)
             .map_err(|_| AppError::Conflict("too many progress bars; clear one first"))?;
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `agent-portal group status`: set or clear the one-line status of the
+/// working-group lane this session fills.
+pub async fn post_group_status(
+    State(app_state): State<Arc<AppState>>,
+    Path(target_id): Path<Uuid>,
+    headers: HeaderMap,
+    cookies: Cookies,
+    Json(req): Json<shared::api::GroupStatusRequest>,
+) -> Result<StatusCode, AppError> {
+    let user_id = resolve_user(&app_state, &headers, &cookies)?;
+    let mut conn = app_state.conn()?;
+    crate::handlers::session_access::verify_session_mutator(&mut conn, target_id, user_id)?;
+    let owner = crate::handlers::working_groups::set_status_line(
+        &mut conn,
+        target_id,
+        req.line.as_deref(),
+    )?;
+    drop(conn);
+    app_state
+        .session_manager
+        .broadcast_to_user(&owner, shared::ServerToClient::WorkingGroupsChanged);
     Ok(StatusCode::NO_CONTENT)
 }
 

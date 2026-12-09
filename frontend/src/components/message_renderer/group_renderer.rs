@@ -177,6 +177,8 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
             let visible = visible_group_indices(*category, messages);
             let mut thinking_chip_count = 0;
             let mut thinking_burst: Option<(usize, i64)> = None;
+            // An omitted-thinking frame already shown on the chip line before it.
+            let mut folded_thinking: Option<usize> = None;
             // Render each member first, dropping the ones that produce nothing
             // (empty assistant/user bodies, empty tool results, etc.) so we
             // never emit an empty `grouped-message-part` — a zero-height flex
@@ -185,34 +187,48 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                 .iter()
                 .filter_map(|(i, item_id)| {
                     let i = *i;
+                    if folded_thinking == Some(i) {
+                        return None;
+                    }
                     let message = &messages[i];
-                    let tokens = (*category == GroupCategory::Assistant)
-                        .then(|| message.facts(props.agent_type).thinking_tokens)
-                        .flatten();
-                    if let Some(tokens) = tokens {
-                            let (first, peak) = thinking_burst.unwrap_or((i, 0));
-                            let peak = peak.max(tokens);
-                            if messages.get(i + 1).is_some_and(|next| {
-                                next.facts(props.agent_type).thinking_tokens.is_some()
-                            }) {
-                                thinking_burst = Some((first, peak));
-                                return None;
-                            }
-                            thinking_burst = None;
+                    let assistant = *category == GroupCategory::Assistant;
+                    let facts = message.facts(props.agent_type);
+                    let thinking_key = |index: usize| {
+                        messages[index]
+                            .raw_iso()
+                            .map(|iso| format!("thinking-{iso}"))
+                            .unwrap_or_else(|| format!("thinking-{index}"))
+                    };
+                    if let Some(tokens) = facts.thinking_tokens.filter(|_| assistant) {
+                        let (first, peak) = thinking_burst.unwrap_or((i, 0));
+                        let peak = peak.max(tokens);
+                        if messages.get(i + 1).is_some_and(|next| {
+                            next.facts(props.agent_type).thinking_tokens.is_some()
+                        }) {
+                            thinking_burst = Some((first, peak));
+                            return None;
+                        }
+                        thinking_burst = None;
                         thinking_chip_count += 1;
-                            let key = messages[first].raw_iso()
-                                .map(|iso| format!("thinking-{iso}"))
-                                .unwrap_or_else(|| format!("thinking-{first}"));
-                            return Some(html! {
-                                <div {key} class="grouped-message-part thinking-pulse-group">
-                                    <span class="message-type-badge thinking">{ "thinking" }</span>
-                                    if peak > 0 {
-                                        <span class="message-count" title={format!("~{peak} thinking tokens")}>
-                                            <crate::components::CountUp target={peak} start={peak} animate={props.animate_thinking && i + 1 == messages.len() && message.is_live()} suffix={" tokens"} compact={true} />
-                                        </span>
-                                    }
-                                </div>
-                            });
+                        // The omitted thinking block that ends this burst has
+                        // only a duration to show: it joins the chip's line.
+                        let completed = messages
+                            .get(i + 1)
+                            .and_then(|next| next.facts(props.agent_type).omitted_thinking);
+                        if completed.is_some() {
+                            folded_thinking = Some(i + 1);
+                        }
+                        let animate =
+                            props.animate_thinking && i + 1 == messages.len() && message.is_live();
+                        return Some(thinking_line(
+                            thinking_key(first),
+                            Some((peak, animate)),
+                            completed,
+                        ));
+                    }
+                    if let Some(duration) = facts.omitted_thinking.filter(|_| assistant) {
+                        thinking_chip_count += 1;
+                        return Some(thinking_line(thinking_key(i), None, Some(duration)));
                     }
                     let content = dispatch::render_identity_group_part(
                         message,
@@ -274,5 +290,48 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                 </div>
             }
         }
+    }
+}
+
+/// One thinking line: the `thinking` badge, the token count while estimates
+/// exist (rolling as they stream in when `animate`), and, once the omitted
+/// thinking block arrives, how long the thinking took. `completed` is the
+/// block's `thinking_duration_ms`: `Some(None)` when it arrived without one.
+fn thinking_line(key: String, tokens: Option<(i64, bool)>, completed: Option<Option<u64>>) -> Html {
+    html! {
+        <div {key} class="grouped-message-part thinking-pulse-group">
+            <span class="message-type-badge thinking">{ "thinking" }</span>
+            if let Some((peak, animate)) = tokens.filter(|(peak, _)| *peak > 0) {
+                <span class="message-count" title={format!("~{peak} thinking tokens")}>
+                    <crate::components::CountUp target={peak} start={peak} {animate} suffix={" tokens"} compact={true} />
+                </span>
+            }
+            if let Some(duration) = completed {
+                <span class="thinking-completed">
+                    { thinking_completed_text(duration) }
+                </span>
+            }
+        </div>
+    }
+}
+
+fn thinking_completed_text(duration_ms: Option<u64>) -> String {
+    match duration_ms {
+        Some(ms) => format!("thinking completed in {}", shared::fmt::format_duration(ms)),
+        None => "thinking completed".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::thinking_completed_text;
+
+    #[test]
+    fn completed_bumper_names_the_duration_when_known() {
+        assert_eq!(
+            thinking_completed_text(Some(1300)),
+            "thinking completed in 1.3s"
+        );
+        assert_eq!(thinking_completed_text(None), "thinking completed");
     }
 }

@@ -18,6 +18,8 @@ pub enum Action {
     /// Create or update secrets through one owner-approved, write-only batch.
     #[command(alias = "propose")]
     Set(proposals::SetArgs),
+    /// Ask the session owner to approve soft deletion of one secret.
+    Delete(proposals::DeleteArgs),
     /// Ask the session owner in the web UI to approve pinned secret access.
     Request(requests::RequestArgs),
     /// Render a template using an approved credential group; never prints values.
@@ -46,6 +48,7 @@ pub async fn run(action: Action, backend: Option<String>, dev: bool) -> anyhow::
     match action {
         Action::List => list(dev).await,
         Action::Set(args) => proposals::run(&args, dev).await,
+        Action::Delete(args) => proposals::delete(args, dev).await,
         Action::Request(args) => requests::run(&args, dev).await,
         Action::Run { binding, command } => bindings::execute(&binding, &command, dev).await,
         Action::Inject(args) => inject::bound(&args, dev).await,
@@ -148,7 +151,6 @@ mod tests {
             "read",
             "share",
             "unshare",
-            "delete",
             "restore",
             "bind",
             "bindings",
@@ -180,6 +182,18 @@ mod tests {
         ])
         .is_err());
         assert!(crate::Args::try_parse_from(["agent-portal", "secret", "list"]).is_ok());
+        assert!(crate::Args::try_parse_from(["agent-portal", "secret", "delete"]).is_err());
+        assert!(crate::Args::try_parse_from([
+            "agent-portal",
+            "secret",
+            "delete",
+            "org/EXAMPLE",
+            "--wait",
+        ])
+        .is_ok());
+        assert!(
+            crate::Args::try_parse_from(["agent-portal", "secret", "delete", "EXAMPLE",]).is_err()
+        );
         let id = "00000000-0000-0000-0000-000000000001";
         assert!(crate::Args::try_parse_from([
             "agent-portal",
