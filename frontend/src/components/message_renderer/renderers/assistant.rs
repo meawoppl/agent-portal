@@ -217,7 +217,10 @@ pub fn render_live_assistant(
 ) -> Html {
     use claude_codes::io::LiveContent;
     let label = assistant_label(live.model.as_deref().unwrap_or_default());
-    let blocks = live.live_blocks().map(|(_, block)| match &block.content {
+    // Bodyless thinking is already represented by the purple token chip.
+    let mut blocks = live.live_blocks().filter(|(_, block)| {
+        !matches!(&block.content, LiveContent::Thinking { thinking, .. } if !utils::is_non_blank(thinking))
+    }).map(|(_, block)| match &block.content {
         LiveContent::Text { text, .. } if text.is_empty() && masked => html! {
             <div class="assistant-text muted" title="Portal checks live text for secrets. Withheld text is resolved when the reply completes.">
                 { "Streaming…" }
@@ -226,20 +229,10 @@ pub fn render_live_assistant(
         LiveContent::Text { text, .. } => html! {
             <div class="assistant-text">{ render_markdown_for_session(text, session_id) }</div>
         },
-        LiveContent::Thinking {
-            thinking,
-            estimated_tokens,
-            ..
-        } => html! {
+        LiveContent::Thinking { thinking, .. } => html! {
             <div class="thinking-block">
                 <span class="thinking-label">{ "thinking" }</span>
-                if utils::is_non_blank(thinking) {
-                    <div class="thinking-content">{ crate::components::markdown::linkify_urls(thinking) }</div>
-                } else if *estimated_tokens > 0 {
-                    <div class="thinking-content muted">{ format!("thinking… ~{estimated_tokens} tokens") }</div>
-                } else {
-                    <div class="thinking-content muted">{ "thinking…" }</div>
-                }
+                <div class="thinking-content">{ crate::components::markdown::linkify_urls(thinking) }</div>
             </div>
         },
         LiveContent::ToolUse { name, partial_json, .. } => match block.tool_input() {
@@ -255,7 +248,10 @@ pub fn render_live_assistant(
             },
         },
         LiveContent::Other(block) => render_block(block, session_id, None).unwrap_or_default(),
-    });
+    }).peekable();
+    if blocks.peek().is_none() {
+        return Html::default();
+    }
     html! {
         <div class="claude-message assistant-message live-assistant-message">
             <div class="message-header">
