@@ -199,4 +199,77 @@ mod tests {
         assert_eq!(run.turns, 2);
         assert!(run.last_error);
     }
+
+    #[test]
+    fn scheduled_stop_waits_for_the_durable_queue_to_empty() {
+        let Some(pool) = crate::test_support::shared_pool() else {
+            return;
+        };
+        let mut conn = pool.get().unwrap();
+        let user = crate::test_support::insert_user(&mut conn, "scheduled_drain");
+        let session = crate::test_support::insert_session(&mut conn, user.id, "scheduled drain");
+        let manager = SessionManager::new();
+        let launcher = Uuid::new_v4();
+        let run_id = Uuid::new_v4();
+        let (sender, mut receiver) = crate::handlers::websocket::conn_channel(4);
+        manager
+            .try_register_launcher(
+                launcher,
+                super::super::LauncherConnection {
+                    log_span: tracing::Span::none(),
+                    sender,
+                    launcher_name: "scheduled drain test".into(),
+                    hostname: "scheduled drain host".into(),
+                    user_id: user.id,
+                    running_sessions: vec![session.id],
+                    working_directory: None,
+                    version: "test".into(),
+                    capabilities: vec![],
+                    cancel: tokio_util::sync::CancellationToken::new(),
+                    gen: 0,
+                    last_seen: Default::default(),
+                    system: None,
+                },
+            )
+            .unwrap();
+
+        diesel::update(sessions::table.find(session.id))
+            .set(sessions::input_seq.eq(1_i64))
+            .execute(&mut conn)
+            .unwrap();
+        diesel::insert_into(pending_inputs::table)
+            .values(crate::models::NewPendingInput {
+                session_id: session.id,
+                seq_num: 1,
+                content: "scheduled prompt".into(),
+                send_mode: "normal".into(),
+                client_msg_id: None,
+                reasoning_effort: None,
+            })
+            .execute(&mut conn)
+            .unwrap();
+
+        manager.track_scheduled_input(session.id, launcher, run_id, 1);
+        manager.observe_scheduled_output(session.id, Some(1), None, &pool);
+        manager.observe_scheduled_output(session.id, None, Some(false), &pool);
+        assert!(receiver.try_recv().is_err());
+        diesel::delete(pending_inputs::table.filter(pending_inputs::session_id.eq(session.id)))
+            .execute(&mut conn)
+            .unwrap();
+
+        manager.try_end_scheduled_run(session.id, &pool);
+        assert!(
+            matches!(receiver.try_recv().unwrap(), shared::ServerToLauncher::EndScheduledRun {
+            session_id, run_id: id, is_error: false, turns: 1,
+        } if session_id == session.id && id == run_id)
+        );
+        assert!(manager.scheduled_run_is_closing(session.id));
+        manager.remove_scheduled_run(session.id, launcher, Some(Uuid::new_v4()));
+        assert!(manager.scheduled_run_is_closing(session.id));
+        manager.remove_scheduled_run(session.id, launcher, Some(run_id));
+        assert!(!manager.scheduled_run_is_closing(session.id));
+        diesel::delete(crate::schema::users::table.find(user.id))
+            .execute(&mut conn)
+            .unwrap();
+    }
 }
