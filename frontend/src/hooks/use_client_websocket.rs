@@ -52,6 +52,8 @@ pub struct UseClientWebSocket {
     /// `use_effect_with` on it to refetch `/api/launchers` (#710).
     pub launcher_event_counter: u32,
     pub session_list_revisions: HashMap<ConnId, u32>,
+    /// Ticks when the home portal's working groups change.
+    pub working_groups_revision: u32,
     /// Services monitor table (backend plus the user's launchers), from the
     /// newest `ServerToClient::ServiceStatsUpdate`.
     pub service_stats: Vec<ServiceStats>,
@@ -222,7 +224,7 @@ fn use_live_client_websocket() -> UseClientWebSocket {
                                     }
                                 }
                                 if portal.conn() == ConnId::HOME { shutdown_reason.set(Some("Connecting to server".into())); }
-                                match crate::browser_protocol::connect(&portal, &[shared::protocol::CLIENT_CAPABILITY_SESSION_LIST], |msg| {
+                                match crate::browser_protocol::connect(&portal, &[shared::protocol::CLIENT_CAPABILITY_SESSION_LIST, shared::protocol::CLIENT_CAPABILITY_WORKING_GROUPS], |msg| {
                                     handle_server_message(portal.conn(), msg, &shutdown_reason, &live);
                                 }).await {
                                         Ok((conn, config)) => {
@@ -358,6 +360,7 @@ fn use_live_client_websocket() -> UseClientWebSocket {
             .filter(|(conn, _)| current.contains(conn))
             .map(|(conn, rev)| (*conn, *rev))
             .collect(),
+        working_groups_revision: live.working_groups_revision,
         service_stats: live.service_stats.clone(),
         service_cpu_history: live
             .service_cpu_history

@@ -41,6 +41,9 @@ pub(crate) struct ClientWsState {
     pub launch_event_counter: u32,
     pub launcher_event_counter: u32,
     pub session_list_revisions: HashMap<ConnId, u32>,
+    /// Ticks on each home `ServerToClient::WorkingGroupsChanged`; the groups
+    /// view refetches `/api/groups` when it changes.
+    pub working_groups_revision: u32,
     /// Services monitor table from the newest
     /// `ServerToClient::ServiceStatsUpdate`; backend first.
     pub service_stats: Vec<ServiceStats>,
@@ -141,6 +144,7 @@ pub(crate) enum ClientWsAction {
     SessionListChanged(ConnId),
     SessionListHint(ConnId),
     SessionListDisconnected(ConnId),
+    WorkingGroupsChanged,
     /// A launch result for a session: success clears its failure.
     LaunchResult {
         session: SessionKey,
@@ -171,6 +175,7 @@ impl Reducible for ClientWsState {
             launch_event_counter: self.launch_event_counter,
             launcher_event_counter: self.launcher_event_counter,
             session_list_revisions: self.session_list_revisions.clone(),
+            working_groups_revision: self.working_groups_revision,
             service_stats: self.service_stats.clone(),
             service_cpu_history: self.service_cpu_history.clone(),
             session_failures: self.session_failures.clone(),
@@ -261,6 +266,9 @@ impl Reducible for ClientWsState {
             }
             ClientWsAction::SessionListDisconnected(conn) => {
                 next.session_list_revisions.remove(&conn);
+            }
+            ClientWsAction::WorkingGroupsChanged => {
+                next.working_groups_revision = next.working_groups_revision.wrapping_add(1);
             }
             ClientWsAction::LauncherEvent => {
                 next.launcher_event_counter = next.launcher_event_counter.wrapping_add(1);
@@ -399,6 +407,11 @@ pub(crate) fn handle_server_message(
         }
         ServerToClient::SessionListChanged => {
             live.dispatch(ClientWsAction::SessionListChanged(conn));
+        }
+        ServerToClient::WorkingGroupsChanged => {
+            if conn == ConnId::HOME {
+                live.dispatch(ClientWsAction::WorkingGroupsChanged);
+            }
         }
         ServerToClient::LaunchersChanged => {
             live.dispatch(ClientWsAction::SessionListHint(conn));

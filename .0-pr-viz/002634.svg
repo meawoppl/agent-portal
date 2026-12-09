@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="52" font-size="24" fill="#565f89" >PR #2634 · Require an explicit outcome from scheduled runs</text>
+<text x="55" y="105" font-size="34" fill="#e6e9f5" >Scheduled agents report the result of the job before Portal records success.</text>
+<path d="M55 165h1890" stroke="#3d4666"/><path d="M1000 190v945" stroke="#3d4666" stroke-dasharray="2 6"/>
+<text x="55" y="215" font-size="22" fill="#f7768e" font-weight="bold" letter-spacing="4">BEFORE</text>
+<rect x="55" y="285" width="900" height="150" rx="12" fill="#1e202e" stroke="#3d4666"/>
+<text x="89" y="339" font-size="29" fill="#7aa2f7" >Scheduled prompt starts a turn</text>
+<text x="89" y="385" font-size="23" fill="#a9b1d6" >Portal sends the task prompt to the agent.</text>
+<path d="M505 435v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="55" y="529" width="900" height="150" rx="12" fill="#1e202e" stroke="#f7768e"/>
+<text x="89" y="583" font-size="29" fill="#f7768e" >Terminal result ends the session</text>
+<text x="89" y="629" font-size="23" fill="#a9b1d6" >A normal end can mean the task failed cleanly.</text>
+<path d="M505 679v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="55" y="773" width="900" height="150" rx="12" fill="#1e202e" stroke="#f7768e"/>
+<text x="89" y="827" font-size="29" fill="#f7768e" >Recent Runs shows Finished</text>
+<text x="89" y="873" font-size="23" fill="#a9b1d6" >The owner cannot tell what the agent thought happened.</text>
+<text x="1040" y="215" font-size="22" fill="#9ece6a" font-weight="bold" letter-spacing="4">AFTER</text>
+<rect x="1040" y="285" width="900" height="150" rx="12" fill="#1e202e" stroke="#3d4666"/>
+<text x="1074" y="339" font-size="29" fill="#7aa2f7" >Scheduled prompt asks for a final report</text>
+<text x="1074" y="385" font-size="23" fill="#a9b1d6" >The CLI or a structured reply sends success or failure.</text>
+<path d="M1490 435v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="1040" y="529" width="900" height="150" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1074" y="583" font-size="29" fill="#9ece6a" >One reminder for a missing report</text>
+<text x="1074" y="629" font-size="23" fill="#a9b1d6" >Portal waits for the reminder turn and queued input to drain.</text>
+<path d="M1490 679v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="1040" y="773" width="900" height="150" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1074" y="827" font-size="29" fill="#9ece6a" >Recent Runs records the outcome</text>
+<text x="1074" y="873" font-size="23" fill="#a9b1d6" >Succeeded, Reported failure, or Missing report.</text>
+<text x="55" y="1172" font-size="22" fill="#565f89" >The runtime cap still applies if the agent hangs. An unanswered reminder leaves its transcript available.</text>
+</svg>

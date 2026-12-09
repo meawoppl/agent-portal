@@ -7,6 +7,7 @@ pub(crate) const BUILD_INFO: shared::build_info::BuildInfo = shared::build_info!
 mod config;
 mod connection;
 mod forward;
+mod group;
 mod history_restore;
 mod imports;
 mod login_registry;
@@ -23,6 +24,7 @@ mod plugin_rpc;
 mod plugin_validate;
 mod process_manager;
 mod progress;
+mod scheduled_report;
 mod scheduler;
 mod secret;
 mod seppuku;
@@ -30,6 +32,7 @@ mod service;
 mod session_cgroups;
 mod session_plugins;
 mod session_spawn;
+mod summarize;
 mod work_queue;
 mod worktree;
 
@@ -165,6 +168,16 @@ enum Command {
         /// Start a Markdown document folded to its header.
         #[arg(long)]
         collapsed: bool,
+    },
+    /// Report the outcome of the calling scheduled run.
+    Schedule {
+        #[command(subcommand)]
+        action: scheduled_report::ScheduleCommand,
+    },
+    /// Work with the working group this session's lane belongs to.
+    Group {
+        #[command(subcommand)]
+        action: group::GroupCommand,
     },
     /// Show or update a live progress bar in this session's web view.
     ///
@@ -738,6 +751,8 @@ async fn main() -> anyhow::Result<()> {
         }) => {
             return media::show(&file, title, collapsed).await;
         }
+        Some(Command::Schedule { action }) => return scheduled_report::run(action).await,
+        Some(Command::Group { action }) => return group::run(action).await,
         Some(Command::Progress {
             value,
             label,

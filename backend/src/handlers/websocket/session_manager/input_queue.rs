@@ -60,7 +60,20 @@ impl SessionManager {
         session_id: Uuid,
         input: EnqueueInput,
     ) -> EnqueueOutcome {
+        self.enqueue_input_with_run(db_pool, session_key, session_id, input, None)
+    }
+
+    pub(crate) fn enqueue_input_with_run(
+        &self,
+        db_pool: &DbPool,
+        session_key: &str,
+        session_id: Uuid,
+        input: EnqueueInput,
+        scheduled_run: Option<super::ScheduledInputRun>,
+    ) -> EnqueueOutcome {
         use crate::schema::{pending_inputs, sessions};
+        const RUN_CLOSING: &str = "Scheduled run is closing";
+        const RUN_REPLACED: &str = "Scheduled run is no longer current";
 
         let EnqueueInput {
             content,
@@ -91,6 +104,28 @@ impl SessionManager {
                         error!("{INPUT_SEQ_BUMP_FAILED} session={session_id}");
                         crate::errors::AppError::from(error)
                     })?;
+                if let Some(run) = scheduled_run {
+                    if crate::scheduled_runs::open_run_id(conn, owner, session_id)? != Some(run.id)
+                    {
+                        return Err(crate::errors::AppError::Conflict(RUN_REPLACED));
+                    }
+                    self.replace_scheduled_run(session_id, run.launcher, run.id);
+                }
+                if self.scheduled_run_is_closing(session_id) {
+                    return Err(crate::errors::AppError::Conflict(RUN_CLOSING));
+                }
+                let track_run = if let Some(run) = scheduled_run {
+                    // A resumed process may already be handling a prompt
+                    // replayed from its previous lifetime. Its terminal must
+                    // never be used as evidence for the new scheduled prompt.
+                    let older_pending = diesel::select(diesel::dsl::exists(
+                        pending_inputs::table.filter(pending_inputs::session_id.eq(session_id)),
+                    ))
+                    .get_result::<bool>(conn)?;
+                    (!older_pending && !self.is_turn_active(session_id)).then_some(run)
+                } else {
+                    None
+                };
                 let row = NewPendingInput {
                     session_id,
                     seq_num: seq,
@@ -104,17 +139,25 @@ impl SessionManager {
                 diesel::insert_into(pending_inputs::table)
                     .values(row)
                     .execute(conn)?;
+                if let Some(run) = track_run {
+                    self.track_scheduled_input(session_id, run, seq);
+                }
                 Ok((seq, content))
             })
         })();
         let (seq, content) = match stored {
             Ok(stored) => stored,
-            Err(_) => {
-                error!("{PENDING_INPUT_PERSIST_FAILED}: input rejected before delivery for session {session_id}");
-                error!(
-                    "{}: input requires a durable sanitized commit",
-                    crate::markers::SECRET_REDACTION_FAILED
-                );
+            Err(error) => {
+                if !matches!(
+                    error,
+                    crate::errors::AppError::Conflict(RUN_CLOSING | RUN_REPLACED)
+                ) {
+                    error!("{PENDING_INPUT_PERSIST_FAILED}: input rejected before delivery for session {session_id}");
+                    error!(
+                        "{}: input requires a durable sanitized commit",
+                        crate::markers::SECRET_REDACTION_FAILED
+                    );
+                }
                 return EnqueueOutcome {
                     seq: 0,
                     delivered: false,
@@ -125,6 +168,7 @@ impl SessionManager {
             }
         };
 
+        self.mark_turn_input_delivered(session_id);
         let (content, automated) = shared::PortalMessage::input_wire_parts(content);
         let sent = if seq > 0 {
             self.send_or_queue(
@@ -150,7 +194,6 @@ impl SessionManager {
                 },
             )
         };
-        self.mark_turn_input_delivered(session_id);
 
         EnqueueOutcome {
             seq,

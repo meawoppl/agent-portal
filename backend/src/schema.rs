@@ -230,6 +230,27 @@ diesel::table! {
 }
 
 diesel::table! {
+    scheduled_task_runs (id) {
+        id -> Uuid,
+        task_id -> Uuid,
+        user_id -> Uuid,
+        session_id -> Uuid,
+        started_at -> Timestamp,
+        ended_at -> Nullable<Timestamp>,
+        duration_secs -> Nullable<Int8>,
+        exit_code -> Nullable<Int4>,
+        #[max_length = 32]
+        outcome -> Nullable<Varchar>,
+        turns -> Nullable<Int4>,
+        last_turn_at -> Nullable<Timestamp>,
+        #[max_length = 64]
+        stop_reason -> Nullable<Varchar>,
+        report_required -> Bool,
+        reported_success -> Nullable<Bool>,
+    }
+}
+
+diesel::table! {
     scheduled_tasks (id) {
         id -> Uuid,
         user_id -> Uuid,
@@ -781,6 +802,34 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    working_group_lanes (id) {
+        id -> Uuid,
+        group_id -> Uuid,
+        session_id -> Uuid,
+        #[max_length = 16]
+        role -> Varchar,
+        position -> Int4,
+        status_line -> Nullable<Text>,
+        status_updated_at -> Nullable<Timestamp>,
+        created_at -> Timestamp,
+        summary -> Nullable<Text>,
+        summary_updated_at -> Nullable<Timestamp>,
+    }
+}
+
+diesel::table! {
+    working_groups (id) {
+        id -> Uuid,
+        owner_id -> Uuid,
+        name -> Text,
+        goal -> Nullable<Text>,
+        created_at -> Timestamp,
+        updated_at -> Timestamp,
+        summarizer_model -> Nullable<Text>,
+    }
+}
+
 diesel::joinable!(claude_result_cost_ledger -> sessions (session_id));
 diesel::joinable!(custom_subdomains -> sessions (session_id));
 diesel::joinable!(custom_subdomains -> users (created_by));
@@ -799,6 +848,8 @@ diesel::joinable!(portal_connections -> users (user_id));
 diesel::joinable!(proxy_auth_tokens -> sessions (session_id));
 diesel::joinable!(proxy_auth_tokens -> users (user_id));
 diesel::joinable!(push_subscriptions -> users (user_id));
+diesel::joinable!(scheduled_task_runs -> scheduled_tasks (task_id));
+diesel::joinable!(scheduled_task_runs -> users (user_id));
 diesel::joinable!(scheduled_tasks -> users (user_id));
 diesel::joinable!(secret_access_request_groups -> secret_access_requests (request_id));
 diesel::joinable!(secret_access_requests -> messages (notice_message_id));
@@ -850,6 +901,9 @@ diesel::joinable!(turn_metrics -> messages (user_message_id));
 diesel::joinable!(turn_metrics -> sessions (session_id));
 diesel::joinable!(turn_metrics -> users (user_id));
 diesel::joinable!(user_identities -> users (user_id));
+diesel::joinable!(working_group_lanes -> sessions (session_id));
+diesel::joinable!(working_group_lanes -> working_groups (group_id));
+diesel::joinable!(working_groups -> users (owner_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     audit_events,
@@ -868,6 +922,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     portal_instance,
     proxy_auth_tokens,
     push_subscriptions,
+    scheduled_task_runs,
     scheduled_tasks,
     secret_access_request_groups,
     secret_access_requests,
@@ -904,4 +959,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     user_identities,
     users,
     web_push_keys,
+    working_group_lanes,
+    working_groups,
 );

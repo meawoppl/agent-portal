@@ -12,9 +12,10 @@ use super::session_view::SessionView;
 use super::types::{
     load_group_by_host, load_header_collapsed, load_hidden_sessions, load_inactive_hidden,
     load_nav_mode_shortcut, load_pill_width, load_rail_position, load_reading_width,
-    load_side_rail_width, reading_width_css, save_header_collapsed, save_hidden_sessions,
-    save_inactive_hidden, PortalSession,
+    load_side_rail_width, load_working_groups_enabled, reading_width_css, save_header_collapsed,
+    save_hidden_sessions, save_inactive_hidden, PortalSession,
 };
+use super::working_groups::{use_working_groups, GroupEditor, GroupStrip, WorkerCards};
 use crate::components::{
     ConfirmModal, ConfirmModalStyle, HelpOverlay, LaunchDialog, OnboardingTutorial, ServiceMonitor,
 };
@@ -126,6 +127,7 @@ pub fn dashboard_page() -> Html {
     let pill_width = use_state(load_pill_width);
     let side_rail_width = use_state(load_side_rail_width);
     let reading_width = use_state(load_reading_width);
+    let working_groups_enabled = use_state(load_working_groups_enabled);
 
     // Push-driven session refresh: the backend broadcasts
     // `ServerToClient::LaunchSessionResult` the moment the launcher's
@@ -406,6 +408,7 @@ pub fn dashboard_page() -> Html {
         let pill_width = pill_width.clone();
         let side_rail_width = side_rail_width.clone();
         let reading_width = reading_width.clone();
+        let working_groups_enabled = working_groups_enabled.clone();
         Callback::from(move |_: ()| {
             // The Appearance panel may have changed this; re-sync from
             // localStorage so the dashboard picks up the new value when
@@ -415,6 +418,7 @@ pub fn dashboard_page() -> Html {
             pill_width.set(load_pill_width());
             side_rail_width.set(load_side_rail_width());
             reading_width.set(load_reading_width());
+            working_groups_enabled.set(load_working_groups_enabled());
             ui_state.dispatch(DashboardUiAction::CloseSettings);
         })
     };
@@ -675,6 +679,99 @@ pub fn dashboard_page() -> Html {
         .iter()
         .filter(|id| !effective_hidden_sessions.contains(id))
         .count();
+    // Working groups (opt-in, desktop only). An open group shows its lead's
+    // already-mounted session view beside a card per worker. Opening a card,
+    // or focusing any session other than the lead, leaves the group view.
+    let groups_on = *working_groups_enabled && !is_mobile_dashboard;
+    let working_groups = use_working_groups(groups_on);
+    let open_group_id = use_state(|| None::<Uuid>);
+    // `Some(None)` creates a group, `Some(Some(id))` edits one.
+    let group_editor = use_state(|| None::<Option<Uuid>>);
+    let open_group = groups_on
+        .then(|| {
+            working_groups
+                .groups
+                .iter()
+                .find(|g| Some(g.id) == *open_group_id)
+                .cloned()
+        })
+        .flatten();
+    let group_view = open_group.is_some();
+    let group_lead: Option<SessionKey> = open_group
+        .as_ref()
+        .and_then(|group| group.lead())
+        .map(|lane| SessionKey::home(lane.session_id))
+        .filter(|key| active_sessions.iter().any(|s| s.key == *key));
+    // Opening a group focuses its lead once the lead is listed; a lead just
+    // launched from the group dialog is only listed after the next poll.
+    let focus_lead_pending = use_mut_ref(|| false);
+    let group_open_count = use_state(|| 0u32);
+    {
+        let session_state = session_state.clone();
+        let pending = focus_lead_pending.clone();
+        let on_select = focus.on_select_session.clone();
+        let active_sessions = active_sessions.clone();
+        let leadless = open_group.as_ref().is_some_and(|g| g.lead().is_none());
+        use_effect_with(
+            (group_lead, leadless, *group_open_count),
+            move |(lead, leadless, _)| {
+                if *leadless {
+                    pending.replace(false);
+                }
+                if let Some(lead) = lead {
+                    session_state.dispatch(DashboardSessionAction::Activate(*lead));
+                    if pending.replace(false) && session_state.focused_id != Some(*lead) {
+                        if let Some(index) = active_sessions.iter().position(|s| s.key == *lead) {
+                            on_select.emit(index);
+                        }
+                    }
+                }
+            },
+        );
+    }
+    // Focusing anything but the lead (the rail, keyboard nav, a card) shows
+    // that session in the normal view.
+    {
+        let open_group_id = open_group_id.clone();
+        let pending = focus_lead_pending.clone();
+        use_effect_with(session_state.focused_id, move |focused| {
+            if open_group_id.is_some() && !*pending.borrow() && *focused != group_lead {
+                open_group_id.set(None);
+            }
+        });
+    }
+    let on_open_group = {
+        let open_group_id = open_group_id.clone();
+        let pending = focus_lead_pending.clone();
+        let group_open_count = group_open_count.clone();
+        Callback::from(move |id: Option<Uuid>| {
+            *pending.borrow_mut() = id.is_some();
+            open_group_id.set(id);
+            group_open_count.set(group_open_count.wrapping_add(1));
+        })
+    };
+    let on_open_worker = {
+        let open_group_id = open_group_id.clone();
+        let active_sessions = active_sessions.clone();
+        let on_select = focus.on_select_session.clone();
+        Callback::from(move |key: SessionKey| {
+            open_group_id.set(None);
+            if let Some(index) = active_sessions.iter().position(|s| s.key == key) {
+                on_select.emit(index);
+            }
+        })
+    };
+    let on_group_saved = {
+        let group_editor = group_editor.clone();
+        let refresh = working_groups.refresh.clone();
+        let on_open_group = on_open_group.clone();
+        Callback::from(move |saved: Option<Uuid>| {
+            group_editor.set(None);
+            refresh.emit(());
+            on_open_group.emit(saved);
+        })
+    };
+
     // SessionView creation starts its REST history query and then its websocket
     // subscription. This order is deliberately independent of the pill order:
     // new views are created focused session first, then the sessions the user
@@ -903,6 +1000,16 @@ pub fn dashboard_page() -> Html {
                 />
             }
 
+            if let Some(editing) = *group_editor {
+                <GroupEditor
+                    group={editing.and_then(|id| working_groups.groups.iter().find(|g| g.id == id).cloned())}
+                    sessions={active_sessions.clone()}
+                    launcher_refresh={ws_hook.launcher_event_counter}
+                    on_close={{ let group_editor = group_editor.clone(); Callback::from(move |()| group_editor.set(None)) }}
+                    on_saved={on_group_saved.clone()}
+                />
+            }
+
             if loading {
                 <div class="loading">
                     <div class="spinner"></div>
@@ -962,17 +1069,57 @@ pub fn dashboard_page() -> Html {
                         } else {
                             None
                         },
+                        groups_on.then_some("has-group-strip"),
+                        group_view.then_some("group-mode"),
+                        (group_view && group_lead.is_none()).then_some("group-leadless"),
                     )}>
+                        // The strip and cards slots are always present, so
+                        // toggling them never shifts the keyed session views.
+                        {
+                            if groups_on {
+                                html! {
+                                    <GroupStrip
+                                        groups={working_groups.groups.clone()}
+                                        showing={open_group.as_ref().map(|g| g.id)}
+                                        on_open={on_open_group.clone()}
+                                        on_new={{ let group_editor = group_editor.clone(); Callback::from(move |()| group_editor.set(Some(None))) }}
+                                        on_edit={{ let group_editor = group_editor.clone(); Callback::from(move |id| group_editor.set(Some(Some(id)))) }}
+                                    />
+                                }
+                            } else {
+                                html! {}
+                            }
+                        }
+                        {
+                            match &open_group {
+                                Some(group) => html! {
+                                    <WorkerCards
+                                        group={group.clone()}
+                                        sessions={active_sessions.clone()}
+                                        attention={attention.rows.clone()}
+                                        on_open={on_open_worker.clone()}
+                                    />
+                                },
+                                None => html! {},
+                            }
+                        }
                         {
                             session_view_order.iter().filter_map(|&index| {
                                 let session = active_sessions.get(index)?;
                                 let is_focused = index == focus.focused_index;
                                 let is_activated = session_state.activated_sessions.contains(&session.key);
                                 Some(if is_activated {
+                                    let visibility = if group_view {
+                                        if group_lead == Some(session.key) { "group-lead" } else { "hidden" }
+                                    } else if is_focused {
+                                        "focused"
+                                    } else {
+                                        "hidden"
+                                    };
                                     html! {
                                         <div
                                             key={session.key.to_string()}
-                                            class={classes!("session-view-wrapper", if is_focused { "focused" } else { "hidden" })}
+                                            class={classes!("session-view-wrapper", visibility)}
                                         >
                                             <SessionView
                                                 on_renamed={sessions_hook.refresh.clone()}

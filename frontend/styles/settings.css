@@ -1575,23 +1575,98 @@
 
 /* Settings ▸ Schedule */
 .schedule-calendar {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: 1rem;
-    align-items: start;
-}
-
-.schedule-day {
-    min-width: 0;
-    overflow: hidden;
-    background: var(--bg-darker);
+    position: relative;
+    max-height: min(65vh, 40rem);
+    overflow: auto;
     border: 1px solid var(--border);
     border-radius: 10px;
+    background: var(--bg-darker);
 }
 
-.schedule-day.is-today {
-    border-color: rgba(122, 162, 247, 0.65);
-    box-shadow: 0 0 0 1px rgba(122, 162, 247, 0.12);
+.schedule-calendar:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.schedule-time-grid {
+    width: 100%;
+    table-layout: fixed;
+    border-spacing: 0;
+}
+
+.schedule-time-grid thead {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+}
+
+.schedule-time-grid th,
+.schedule-time-grid td {
+    padding: 0.45rem;
+    border-bottom: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+}
+
+.schedule-time-grid tr > :last-child {
+    border-right: 0;
+}
+
+.schedule-time-grid tbody tr:last-child > * {
+    border-bottom: 0;
+}
+
+.schedule-time-grid thead th {
+    padding: 0.75rem 0.6rem;
+    background: var(--bg-dark);
+    color: var(--text-primary);
+    font-size: 0.85rem;
+}
+
+.schedule-time-grid .schedule-hour-label {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    width: 4.5rem;
+    background: var(--bg-darker);
+    color: var(--text-secondary);
+    font-size: 0.72rem;
+    font-weight: 500;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.schedule-time-grid .is-today {
+    color: var(--accent);
+}
+
+.schedule-today-label {
+    margin-right: 0.45rem;
+    font-weight: 600;
+}
+
+.schedule-current-hour {
+    box-shadow: inset 0 2px var(--accent);
+}
+
+.schedule-hour-events {
+    display: grid;
+    align-content: start;
+    min-height: 3.6rem;
+    gap: 0.25rem;
+}
+
+.schedule-hour-overflow > summary {
+    width: fit-content;
+    padding: 0.15rem 0.35rem;
+    color: var(--accent);
+    cursor: pointer;
+    font-size: 0.75rem;
+}
+
+.schedule-hour-overflow .schedule-event {
+    margin-top: 0.25rem;
 }
 
 .schedule-day-header {
@@ -1616,53 +1691,57 @@
     font-size: 0.75rem;
 }
 
-.schedule-day-events {
-    display: flex;
-    flex-direction: column;
-    max-height: min(58vh, 36rem);
-    overflow-y: auto;
-}
-
 .schedule-event {
-    display: grid;
-    grid-template-columns: 4.6rem minmax(0, 1fr);
-    gap: 0.7rem;
-    padding: 0.7rem 0.8rem;
-    border-left: 3px solid var(--accent);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+    --schedule-event-color: var(--accent);
+
+    min-width: 0;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--schedule-event-color) 13%, var(--bg-darker));
+    color: var(--text-primary);
+    font-size: 0.78rem;
 }
 
-.schedule-event.agent-codex { border-left-color: #9ece6a; }
-.schedule-event.agent-muse { border-left-color: #bb9af7; }
+.schedule-event.agent-codex { --schedule-event-color: #9ece6a; }
+.schedule-event.agent-muse { --schedule-event-color: #bb9af7; }
+
+.schedule-event summary {
+    display: flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    width: auto;
+    padding: 0.25rem 0.4rem;
+    color: inherit;
+    cursor: pointer;
+    font-size: inherit;
+    list-style: none;
+}
+
+.schedule-event summary::-webkit-details-marker {
+    display: none;
+}
+
+.schedule-event-metadata {
+    padding: 0 0.4rem 0.35rem;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+}
 
 .schedule-event time {
-    color: var(--text-teal, #7dcfff);
-    font: 0.78rem var(--font-mono);
+    flex-shrink: 0;
+    color: var(--schedule-event-color);
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
 
-.schedule-event-details {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 0.15rem;
-}
-
-.schedule-event-details strong {
+.schedule-event span {
     overflow: hidden;
-    color: var(--text-primary);
-    font-size: 0.85rem;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.schedule-event-details span,
 .schedule-day-empty {
     color: var(--text-secondary);
     font-size: 0.75rem;
-}
-
-.schedule-day-empty {
     margin: 0;
     padding: 1.4rem 0.9rem;
     text-align: center;
@@ -1683,41 +1762,55 @@
     margin-top: 1.5rem;
 }
 
-.schedule-runs-task {
-    overflow: hidden;
+.schedule-runs-table-scroll {
+    overflow-x: auto;
     background: var(--bg-darker);
     border: 1px solid var(--border);
     border-radius: 10px;
 }
 
-.schedule-runs-task h3 {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.schedule-run-list {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-}
-
-.schedule-run {
-    display: flex;
-    align-items: baseline;
-    gap: 0.75rem;
-    padding: 0.55rem 0.9rem;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+.schedule-runs-table {
+    width: 100%;
+    min-width: 36rem;
+    border-collapse: collapse;
     font-size: 0.8rem;
 }
 
-.schedule-run:last-child {
-    border-bottom: none;
+.schedule-runs-table th,
+.schedule-runs-table td {
+    padding: 0.55rem 0.8rem;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: middle;
 }
 
-.schedule-run time {
+.schedule-runs-table thead {
+    background: var(--bg-dark);
+}
+
+.schedule-runs-table tbody tr:last-child > * {
+    border-bottom: 0;
+}
+
+.schedule-runs-table time {
     color: var(--text-secondary);
-    font-family: var(--font-mono);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.schedule-run-host {
+    display: block;
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 400;
+}
+
+.schedule-run-now {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    color: var(--text-secondary);
 }
 
 .schedule-run-live {
@@ -1729,23 +1822,13 @@
     color: var(--warning);
 }
 
-.schedule-run a {
-    margin-left: auto;
+.schedule-runs-table a {
     color: var(--accent);
 }
 
 @media (max-width: 768px) {
-    .schedule-calendar {
-        display: flex;
-        margin-inline: -1rem;
-        padding-inline: 1rem;
-        overflow-x: auto;
-        scroll-snap-type: x proximity;
-    }
-
-    .schedule-day {
-        flex: 0 0 min(84vw, 320px);
-        scroll-snap-align: start;
+    .schedule-time-grid {
+        min-width: 45rem;
     }
 }
 

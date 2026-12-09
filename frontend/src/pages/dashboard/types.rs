@@ -329,6 +329,19 @@ pub fn save_group_by_host(enabled: bool) {
     save_bool_pref(SESSION_RAIL_GROUP_BY_HOST_STORAGE_KEY, enabled);
 }
 
+/// Storage key for the opt-in working-groups pane.
+const WORKING_GROUPS_STORAGE_KEY: &str = "claude-portal-working-groups";
+
+/// Load whether the working-groups pane is enabled (default: off).
+pub fn load_working_groups_enabled() -> bool {
+    load_bool_pref(WORKING_GROUPS_STORAGE_KEY)
+}
+
+/// Save the working-groups pane preference to localStorage.
+pub fn save_working_groups_enabled(enabled: bool) {
+    save_bool_pref(WORKING_GROUPS_STORAGE_KEY, enabled);
+}
+
 /// Minimum horizontal pill width. Compact preserves automatic shrinking;
 /// the original 180px floor restores fixed-width tabs. Host groups must use
 /// the same floor so their children cannot spill into the next group.

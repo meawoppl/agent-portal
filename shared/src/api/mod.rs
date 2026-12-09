@@ -26,6 +26,7 @@ mod sessions;
 mod settings;
 mod spawn;
 mod users;
+mod working_groups;
 
 pub use auth::*;
 pub use dashboard::*;
@@ -51,6 +52,7 @@ pub use sessions::*;
 pub use settings::*;
 pub use spawn::*;
 pub use users::*;
+pub use working_groups::*;
 
 #[cfg(test)]
 mod tests {
@@ -587,6 +589,7 @@ mod tests {
             enabled: true,
             last_session_id: None,
             last_run_at: Some("2026-01-01T00:00:00+00:00".to_string()),
+            missed_fire_at: None,
             created_at: "2026-01-01T00:00:00+00:00".to_string(),
             updated_at: "2026-01-01T00:00:00+00:00".to_string(),
         };

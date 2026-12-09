@@ -385,10 +385,19 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             "/api/agent/sessions/{id}/document",
             post(handlers::agent_comms::show_document),
         )
+        .route(
+            "/api/agent/sessions/{id}/scheduled-report",
+            post(handlers::agent_comms::post_scheduled_report),
+        )
         // `agent-portal progress`: create/update/clear a live progress bar.
         .route(
             "/api/agent/sessions/{id}/progress",
             post(handlers::agent_comms::post_agent_progress),
+        )
+        // `agent-portal group status`: the lane's one-line status.
+        .route(
+            "/api/agent/sessions/{id}/group-status",
+            post(handlers::agent_comms::post_group_status),
         )
         // Serve videos shown via `agent-portal show`, with HTTP Range support.
         .route("/api/media/{id}", get(handlers::media_store::serve_media))
@@ -476,6 +485,16 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             "/api/sessions/{id}/files/pull",
             get(handlers::files::pull_session_file),
         )
+        // Working groups (sessions arranged side by side as lanes)
+        .route(
+            "/api/groups",
+            get(handlers::working_groups::list_groups).post(handlers::working_groups::create_group),
+        )
+        .route(
+            "/api/groups/{id}",
+            axum::routing::patch(handlers::working_groups::update_group)
+                .delete(handlers::working_groups::delete_group),
+        )
         // Scheduled task management endpoints
         .route(
             "/api/scheduled-tasks",
@@ -490,6 +509,10 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         .route(
             "/api/scheduled-tasks/upcoming",
             get(handlers::scheduled_tasks::upcoming_tasks_handler),
+        )
+        .route(
+            "/api/scheduled-tasks/{id}/run-now",
+            post(handlers::scheduled_tasks::run_task_now),
         )
         .route(
             "/api/scheduled-tasks/{id}/runs",

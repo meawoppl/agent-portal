@@ -329,6 +329,11 @@ pub enum ServerToClient {
     /// The authorized session list for this user should be fetched again.
     SessionListChanged,
 
+    /// This user's working groups (membership or a lane status line) changed;
+    /// fetch `GET /api/groups` again. Sent only to sockets that advertised
+    /// `CLIENT_CAPABILITY_WORKING_GROUPS`.
+    WorkingGroupsChanged,
+
     /// Server is shutting down
     ServerShutdown {
         reason: String,

@@ -759,6 +759,33 @@ pub async fn show_document(
     }))
 }
 
+/// Record the final outcome from the token bound to the running session.
+pub async fn post_scheduled_report(
+    State(app_state): State<Arc<AppState>>,
+    Path(session_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(req): Json<shared::api::ScheduledReportRequest>,
+) -> Result<StatusCode, AppError> {
+    let bearer = crate::auth::bearer_token(&headers).ok_or(AppError::Unauthorized)?;
+    let mut conn = app_state.conn()?;
+    let verified = crate::handlers::proxy_tokens::verify_and_get_user_with_token(
+        &app_state, &mut conn, bearer,
+    )?;
+    if verified.token.session_id != Some(session_id) {
+        return Err(AppError::Forbidden);
+    }
+    if !crate::scheduled_runs::record_report(&mut conn, session_id, req.run_id, req.status)? {
+        return Err(AppError::Conflict(
+            "No matching open run or outcome was already reported",
+        ));
+    }
+    drop(conn);
+    app_state
+        .session_manager
+        .try_end_scheduled_run(session_id, &app_state.db_pool);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `POST /api/agent/sessions/{id}/progress` — `agent-portal progress`. Creates,
 /// updates, or clears one of the session's live progress bars and pushes the
 /// resulting set to its web clients. Restricted to owners/editors: a viewer
@@ -813,6 +840,30 @@ pub async fn post_agent_progress(
             .set_agent_progress(target_id, members, bar)
             .map_err(|_| AppError::Conflict("too many progress bars; clear one first"))?;
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `agent-portal group status`: set or clear the one-line status of the
+/// working-group lane this session fills.
+pub async fn post_group_status(
+    State(app_state): State<Arc<AppState>>,
+    Path(target_id): Path<Uuid>,
+    headers: HeaderMap,
+    cookies: Cookies,
+    Json(req): Json<shared::api::GroupStatusRequest>,
+) -> Result<StatusCode, AppError> {
+    let user_id = resolve_user(&app_state, &headers, &cookies)?;
+    let mut conn = app_state.conn()?;
+    crate::handlers::session_access::verify_session_mutator(&mut conn, target_id, user_id)?;
+    let owner = crate::handlers::working_groups::set_status_line(
+        &mut conn,
+        target_id,
+        req.line.as_deref(),
+    )?;
+    drop(conn);
+    app_state
+        .session_manager
+        .broadcast_to_user(&owner, shared::ServerToClient::WorkingGroupsChanged);
     Ok(StatusCode::NO_CONTENT)
 }
 

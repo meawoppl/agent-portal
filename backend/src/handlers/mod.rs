@@ -44,6 +44,7 @@ pub mod sessions;
 pub mod stt;
 pub mod turn_metrics;
 pub mod websocket;
+pub mod working_groups;
 
 pub mod agent_follow;
 pub mod dashboard_rpc;

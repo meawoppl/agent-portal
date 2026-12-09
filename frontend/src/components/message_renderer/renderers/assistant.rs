@@ -217,7 +217,10 @@ pub fn render_live_assistant(
 ) -> Html {
     use claude_codes::io::LiveContent;
     let label = assistant_label(live.model.as_deref().unwrap_or_default());
-    let blocks = live.live_blocks().map(|(_, block)| match &block.content {
+    // Bodyless thinking is already represented by the purple token chip.
+    let mut blocks = live.live_blocks().filter(|(_, block)| {
+        !matches!(&block.content, LiveContent::Thinking { thinking, .. } if !utils::is_non_blank(thinking))
+    }).map(|(_, block)| match &block.content {
         LiveContent::Text { text, .. } if text.is_empty() && masked => html! {
             <div class="assistant-text muted" title="Portal checks live text for secrets. Withheld text is resolved when the reply completes.">
                 { "Streaming…" }
@@ -226,20 +229,10 @@ pub fn render_live_assistant(
         LiveContent::Text { text, .. } => html! {
             <div class="assistant-text">{ render_markdown_for_session(text, session_id) }</div>
         },
-        LiveContent::Thinking {
-            thinking,
-            estimated_tokens,
-            ..
-        } => html! {
+        LiveContent::Thinking { thinking, .. } => html! {
             <div class="thinking-block">
                 <span class="thinking-label">{ "thinking" }</span>
-                if utils::is_non_blank(thinking) {
-                    <div class="thinking-content">{ crate::components::markdown::linkify_urls(thinking) }</div>
-                } else if *estimated_tokens > 0 {
-                    <div class="thinking-content muted">{ format!("thinking… ~{estimated_tokens} tokens") }</div>
-                } else {
-                    <div class="thinking-content muted">{ "thinking…" }</div>
-                }
+                <div class="thinking-content">{ crate::components::markdown::linkify_urls(thinking) }</div>
             </div>
         },
         LiveContent::ToolUse { name, partial_json, .. } => match block.tool_input() {
@@ -255,7 +248,10 @@ pub fn render_live_assistant(
             },
         },
         LiveContent::Other(block) => render_block(block, session_id, None).unwrap_or_default(),
-    });
+    }).peekable();
+    if blocks.peek().is_none() {
+        return Html::default();
+    }
     html! {
         <div class="claude-message assistant-message live-assistant-message">
             <div class="message-header">
@@ -264,6 +260,25 @@ pub fn render_live_assistant(
             </div>
             <div class="message-body">{ for blocks }</div>
         </div>
+    }
+}
+
+/// `Some(thinking_duration_ms)` when this message would render nothing but an
+/// omitted thinking box: its only block is thinking with blank text, and it
+/// has none of the other things [`render_assistant_message_content`] shows
+/// (interrupted/resumed badges, an API error, a sign-in action). Only such a
+/// message can be folded onto the thinking chip's line without losing anything.
+pub(crate) fn bare_omitted_thinking(msg: &AssistantMessage) -> Option<Option<u64>> {
+    let nothing_else = AssistantCompletionState::for_message(msg).is_empty()
+        && msg.api_error.is_none()
+        && msg.error.is_none();
+    match msg.message.content.as_slice() {
+        [ContentBlock::Thinking(block)]
+            if nothing_else && !utils::is_non_blank(&block.thinking) =>
+        {
+            Some(msg.thinking_duration_ms)
+        }
+        _ => None,
     }
 }
 

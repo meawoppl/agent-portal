@@ -1,11 +1,11 @@
 use crate::components::{load_voice_hold_open, save_voice_hold_open};
 use crate::pages::dashboard::{
     load_group_by_host, load_nav_mode_shortcut, load_pill_width, load_rail_position,
-    load_reading_width, load_side_rail_width, load_vim_mode, save_group_by_host,
-    save_nav_mode_shortcut, save_pill_width, save_rail_position, save_reading_width,
-    save_side_rail_width, save_vim_mode, NavModeShortcut, RailPosition, COMPACT_PILL_WIDTH,
-    FULL_READING_WIDTH, MAX_SIDE_RAIL_WIDTH, MIN_READING_WIDTH, MIN_SIDE_RAIL_WIDTH,
-    ORIGINAL_PILL_WIDTH,
+    load_reading_width, load_side_rail_width, load_vim_mode, load_working_groups_enabled,
+    save_group_by_host, save_nav_mode_shortcut, save_pill_width, save_rail_position,
+    save_reading_width, save_side_rail_width, save_vim_mode, save_working_groups_enabled,
+    NavModeShortcut, RailPosition, COMPACT_PILL_WIDTH, FULL_READING_WIDTH, MAX_SIDE_RAIL_WIDTH,
+    MIN_READING_WIDTH, MIN_SIDE_RAIL_WIDTH, ORIGINAL_PILL_WIDTH,
 };
 use yew::prelude::*;
 
@@ -92,6 +92,17 @@ pub fn appearance_panel() -> Html {
             let enabled = input.checked();
             save_voice_hold_open(enabled);
             voice_hold_open.set(enabled);
+        })
+    };
+
+    let working_groups = use_state(load_working_groups_enabled);
+    let on_toggle_working_groups = {
+        let working_groups = working_groups.clone();
+        Callback::from(move |e: Event| {
+            let input: web_sys::HtmlInputElement = e.target_unchecked_into();
+            let enabled = input.checked();
+            save_working_groups_enabled(enabled);
+            working_groups.set(enabled);
         })
     };
 
@@ -219,6 +230,25 @@ pub fn appearance_panel() -> Html {
                         onchange={on_toggle_group_by_host}
                     />
                     <span>{ if *group_by_host { "Enabled" } else { "Disabled" } }</span>
+                </label>
+            </div>
+
+            <div class="appearance-setting">
+                <h3>{ "Working groups (experimental)" }</h3>
+                <p class="setting-description">
+                    { "Show a groups strip on the desktop dashboard. A working \
+                       group lays several sessions out side by side as columns, \
+                       each headed by a short status line its agent maintains. \
+                       Off by default; the normal dashboard is unchanged while \
+                       no group is open." }
+                </p>
+                <label class="toggle-label">
+                    <input
+                        type="checkbox"
+                        checked={*working_groups}
+                        onchange={on_toggle_working_groups}
+                    />
+                    <span>{ if *working_groups { "Enabled" } else { "Disabled" } }</span>
                 </label>
             </div>
 

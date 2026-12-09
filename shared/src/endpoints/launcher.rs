@@ -7,6 +7,11 @@ use crate::{
     AgentInstall, AgentLoginOutcome, AgentType, DirectoryEntry, LoginInteraction, LoginPresentable,
 };
 
+/// Proxy-authored correlation on a scheduled session's visible input echo.
+/// The hub strips it before storing or publishing the transcript.
+pub const SCHEDULED_INPUT_SEQUENCE: &str = "portal_scheduled_input_seq";
+pub const CLAUDE_RESULT_WILL_RETRY: &str = "portal_result_will_retry";
+
 pub struct LauncherEndpoint;
 
 impl WsEndpoint for LauncherEndpoint {
@@ -112,6 +117,8 @@ pub enum LauncherToServer {
     SessionExited {
         session_id: Uuid,
         exit_code: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scheduled_run_id: Option<Uuid>,
         /// Why the session ended, so the backend can throttle crash loops.
         /// `#[serde(default)]` keeps older launchers (no `reason`) deserializing
         /// as `Completed` (the neutral default).
@@ -147,6 +154,12 @@ pub enum LauncherToServer {
         error: Option<String>,
         #[serde(default)]
         resolved_path: Option<String>,
+    },
+
+    /// Reply to `Summarize`: the model's text, or why the call failed.
+    SummarizeResult {
+        request_id: Uuid,
+        result: Result<String, String>,
     },
 
     /// Reply to `StartAgentLogin`: either what the user must act on
@@ -214,7 +227,14 @@ pub enum LauncherToServer {
     },
 
     /// Inject input into a session on behalf of the scheduler
-    InjectInput { session_id: Uuid, content: String },
+    InjectInput {
+        session_id: Uuid,
+        content: String,
+        /// One identity for the scheduled process, including overlapping ticks
+        /// injected into an existing continue-mode run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scheduled_run_id: Option<Uuid>,
+    },
 
     /// A one-shot hard-limit continuation was injected into the still-running
     /// local session.
@@ -231,15 +251,33 @@ pub enum LauncherToServer {
         reason: String,
     },
 
-    /// Report that a scheduled task run has started
-    ScheduledRunStarted { task_id: Uuid, session_id: Uuid },
+    /// Report the scheduled process start. Its run ID stays the same across
+    /// overlapping firings injected into that process.
+    ScheduledRunStarted {
+        task_id: Uuid,
+        session_id: Uuid,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        report_required: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<Uuid>,
+    },
 
-    /// Report that a scheduled task run has completed
+    /// Report that a scheduled task run has completed. `outcome` and `turns`
+    /// are optional so older launchers still parse; without an
+    /// outcome the backend records what it can prove and otherwise `Unknown`.
+    /// When supplied, the run ID identifies the exact run to close.
     ScheduledRunCompleted {
         task_id: Uuid,
         session_id: Uuid,
         exit_code: Option<i32>,
         duration_secs: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<crate::api::ScheduledRunOutcome>,
+        /// Agent turns the run completed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turns: Option<u32>,
     },
 
     /// Acknowledge that a live launcher persisted a refreshed auth token.
@@ -269,6 +307,13 @@ pub enum LauncherRejectReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ServerToLauncher {
+    /// A committed terminal result drained this scheduled run's input.
+    EndScheduledRun {
+        session_id: Uuid,
+        run_id: Uuid,
+        is_error: bool,
+        turns: u32,
+    },
     /// Inventory or update the installed plugin skills selected for one session.
     SessionPlugins {
         request_id: Uuid,
@@ -402,6 +447,16 @@ pub enum ServerToLauncher {
     /// Request directory listing
     ListDirectories { request_id: Uuid, path: String },
 
+    /// Run one tool-less `claude -p` call with `model` on `prompt` and reply
+    /// `SummarizeResult`. Sent only to launchers advertising
+    /// `LAUNCHER_CAPABILITY_SUMMARIZE`; working groups use it for card
+    /// summaries.
+    Summarize {
+        request_id: Uuid,
+        model: String,
+        prompt: String,
+    },
+
     /// Ask the launcher to (re-)probe its agent CLIs. The launcher replies
     /// with `LauncherToServer::ProbeAgentsResult` carrying the fresh state.
     ProbeAgents { request_id: Uuid },
@@ -451,6 +506,9 @@ pub enum ServerToLauncher {
 
     /// Sync scheduled task definitions to the launcher
     ScheduleSync { tasks: Vec<ScheduledTaskConfig> },
+
+    /// Request one extra firing without changing the recurring schedule.
+    RunScheduledTask { task_id: Uuid },
 
     /// Sync one-shot hard-limit continuations to the launcher.
     ContinuationSync {

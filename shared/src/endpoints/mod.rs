@@ -464,6 +464,7 @@ mod tests {
         let msg = LauncherToServer::InjectInput {
             session_id: Uuid::nil(),
             content: "Check for updates".into(),
+            scheduled_run_id: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"InjectInput""#));
@@ -473,8 +474,10 @@ mod tests {
     #[test]
     fn scheduled_run_started_roundtrip() {
         let msg = LauncherToServer::ScheduledRunStarted {
+            report_required: false,
             task_id: Uuid::nil(),
             session_id: Uuid::nil(),
+            run_id: Some(Uuid::new_v4()),
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"ScheduledRunStarted""#));
@@ -488,9 +491,56 @@ mod tests {
             session_id: Uuid::nil(),
             exit_code: Some(0),
             duration_secs: 120,
+            run_id: Some(Uuid::new_v4()),
+            outcome: Some(crate::api::ScheduledRunOutcome::Finished),
+            turns: Some(1),
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"ScheduledRunCompleted""#));
-        let _: LauncherToServer = serde_json::from_str(&json).unwrap();
+        assert!(json.contains(r#""outcome":"finished""#));
+        match serde_json::from_str::<LauncherToServer>(&json).unwrap() {
+            LauncherToServer::ScheduledRunCompleted { outcome, turns, .. } => {
+                assert_eq!(outcome, Some(crate::api::ScheduledRunOutcome::Finished));
+                assert_eq!(turns, Some(1));
+            }
+            other => panic!("expected ScheduledRunCompleted, got {other:?}"),
+        }
+    }
+
+    /// A launcher that predates run outcomes sends only the original fields.
+    #[test]
+    fn scheduled_run_completed_from_an_older_launcher_has_no_outcome() {
+        let json = format!(
+            r#"{{"type":"ScheduledRunCompleted","task_id":"{0}","session_id":"{0}","exit_code":0,"duration_secs":1800}}"#,
+            Uuid::nil()
+        );
+        match serde_json::from_str::<LauncherToServer>(&json).unwrap() {
+            LauncherToServer::ScheduledRunCompleted {
+                run_id,
+                outcome,
+                turns,
+                ..
+            } => assert_eq!((run_id, outcome, turns), (None, None, None)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_outcomes_round_trip_through_their_strings() {
+        use crate::api::ScheduledRunOutcome as O;
+        for outcome in [
+            O::Finished,
+            O::TimedOut,
+            O::Errored,
+            O::Crashed,
+            O::Cancelled,
+            O::Unknown,
+        ] {
+            assert_eq!(outcome.as_str().parse::<O>(), Ok(outcome));
+            assert_eq!(
+                serde_json::to_string(&outcome).unwrap(),
+                format!("\"{}\"", outcome.as_str())
+            );
+        }
     }
 }

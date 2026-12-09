@@ -58,14 +58,17 @@ pub(super) fn due_prompts(scheduler: &mut Scheduler) -> Vec<Delivery> {
         );
 
         let started = LauncherToServer::ScheduledRunStarted {
+            report_required: true,
             task_id,
             session_id,
+            run_id: scheduler.run_id(&session_id),
         };
         frames.push(started);
 
         let inject = LauncherToServer::InjectInput {
             session_id,
             content,
+            scheduled_run_id: scheduler.run_id(&session_id),
         };
         frames.push(inject);
         deliveries.push(Delivery {
@@ -94,6 +97,7 @@ pub(super) fn due_continuations(scheduler: &mut Scheduler, running: &[Uuid]) -> 
             let inject = LauncherToServer::InjectInput {
                 session_id: continuation.session_id,
                 content: continuation.prompt.clone(),
+                scheduled_run_id: None,
             };
             frames.push(inject);
             let fired = LauncherToServer::ContinuationFired {

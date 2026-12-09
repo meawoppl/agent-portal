@@ -77,11 +77,15 @@ impl SessionManager {
     pub fn update_launcher_running_sessions(
         &self,
         launcher_id: Uuid,
+        generation: u64,
         running_sessions: Vec<Uuid>,
     ) -> bool {
         let Some(mut launcher) = self.launchers.get_mut(&launcher_id) else {
             return false;
         };
+        if launcher.gen != generation {
+            return false;
+        }
         launcher.running_sessions = running_sessions;
         true
     }

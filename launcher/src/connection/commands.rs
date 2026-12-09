@@ -235,6 +235,7 @@ pub(super) async fn handle_message(
                         let inject = LauncherToServer::InjectInput {
                             session_id,
                             content: prompt,
+                            scheduled_run_id: None,
                         };
                         if ws_sender.send(inject).await.is_err() {
                             warn!("Failed to send relaunched continuation InjectInput");
@@ -273,6 +274,17 @@ pub(super) async fn handle_message(
 
             if ws_sender.send(response).await.is_err() {
                 warn!("Failed to send launch session result");
+            }
+        }
+        ServerToLauncher::EndScheduledRun {
+            session_id,
+            run_id,
+            is_error,
+            turns,
+        } => {
+            if scheduler.is_current_run(&session_id, run_id) {
+                scheduler.mark_terminal(&session_id, is_error, turns);
+                process_manager.stop(&session_id).await;
             }
         }
         ServerToLauncher::StopSession { session_id, .. } => {
@@ -433,6 +445,22 @@ pub(super) async fn handle_message(
                     .await;
             });
         }
+        ServerToLauncher::Summarize {
+            request_id,
+            model,
+            prompt,
+        } => {
+            let sender = import_reply_tx.clone();
+            tokio::spawn(async move {
+                let result = crate::summarize::run(&model, &prompt).await;
+                if let Err(error) = &result {
+                    debug!("Summarize failed: {error}");
+                }
+                let _ = sender
+                    .send(LauncherToServer::SummarizeResult { request_id, result })
+                    .await;
+            });
+        }
         ServerToLauncher::ListDirectories { request_id, path } => {
             let response = list_directory(&path, request_id);
             if ws_sender.send(response).await.is_err() {
@@ -535,6 +563,7 @@ pub(super) async fn handle_message(
                 warn!("Failed to send install agent result");
             }
         }
+        ServerToLauncher::RunScheduledTask { task_id } => scheduler.request_run(task_id),
         ServerToLauncher::ScheduleSync { tasks } => {
             info!("Received ScheduleSync with {} task(s)", tasks.len());
             scheduler.update_tasks(tasks);

@@ -162,6 +162,7 @@ pub enum RegisterError {
 /// Contains channels and state that are specific to a single connection attempt.
 /// Note: input_rx is passed separately as it persists across reconnections.
 struct ConnectionState {
+    scheduled: bool,
     /// Session id for metadata updates.
     session_id: Uuid,
     /// Receiver for permission responses from frontend
@@ -475,6 +476,7 @@ async fn run_message_loop<A: Agent>(
 
     // Create connection state (per-connection channels and timing)
     let mut conn_state = ConnectionState {
+        scheduled: config.scheduled_task_id.is_some(),
         session_id,
         perm_rx,
         interrupt_rx,
@@ -577,7 +579,17 @@ async fn run_main_loop<A: Agent>(
                 return ConnectionResult::ServerShutdown(Duration::from_millis(shutdown.reconnect_delay_ms));
             }
 
-            Some(input) = input_rx.recv() => {
+            Some(mut input) = input_rx.recv() => {
+                if state.scheduled {
+                    if let Some(ack) = &input.ack {
+                        let display = input.display_event.get_or_insert_with(|| {
+                            crate::io_task::claude_user_echo_value(input.text.clone(), state.session_id)
+                        });
+                        if let Some(object) = display.as_object_mut() {
+                            object.insert(shared::SCHEDULED_INPUT_SEQUENCE.into(), ack.seq.into());
+                        }
+                    }
+                }
                 if let Some(result) = session_lib::proxy_session::input_delivery::handle_input(
                     &state.ws_write,
                     state.session_id,
