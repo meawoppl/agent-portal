@@ -696,30 +696,6 @@
     cursor: help;
 }
 
-/* Claude reply still streaming (ClaudeLiveTurn); replaced by durable frames. */
-.live-badge {
-    color: #7aa2f7;
-    font-size: 0.7rem;
-    font-weight: 500;
-    padding: 0.1rem 0.4rem;
-    background: rgba(122, 162, 247, 0.15);
-    border-radius: 3px;
-    cursor: help;
-    animation: live-badge-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes live-badge-pulse {
-    50% {
-        opacity: 0.45;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .live-badge {
-        animation: none;
-    }
-}
-
 .live-tool-use .tool-result-content {
     max-height: 8rem;
     overflow: hidden;

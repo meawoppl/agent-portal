@@ -210,17 +210,21 @@ pub fn render_assistant_message(
 /// A Claude reply that is still streaming (see `ClaudeLiveTurn`): only the
 /// blocks no durable `assistant` frame has delivered yet. `masked` means
 /// secret redaction withheld deltas, so empty text blocks show a placeholder.
-pub fn render_live_assistant(
+/// The streaming blocks of a live Claude message, one keyed part each, ready
+/// to sit at the end of the reply's group body. Empty when nothing visible
+/// is streaming yet.
+pub fn render_live_assistant_parts(
     live: &claude_codes::io::LiveMessage,
     masked: bool,
     session_id: Uuid,
-) -> Html {
+) -> Vec<Html> {
     use claude_codes::io::LiveContent;
-    let label = assistant_label(live.model.as_deref().unwrap_or_default());
     // Bodyless thinking is already represented by the purple token chip.
-    let mut blocks = live.live_blocks().filter(|(_, block)| {
+    live.live_blocks().filter(|(_, block)| {
         !matches!(&block.content, LiveContent::Thinking { thinking, .. } if !utils::is_non_blank(thinking))
-    }).map(|(_, block)| match &block.content {
+    }).map(|(index, block)| {
+        let key = format!("live-{}-{index}", live.api_message_id);
+        let content = match &block.content {
         LiveContent::Text { text, .. } if text.is_empty() && masked => html! {
             <div class="assistant-text muted" title="Portal checks live text for secrets. Withheld text is resolved when the reply completes.">
                 { "Streaming…" }
@@ -248,17 +252,35 @@ pub fn render_live_assistant(
             },
         },
         LiveContent::Other(block) => render_block(block, session_id, None).unwrap_or_default(),
-    }).peekable();
-    if blocks.peek().is_none() {
+        };
+        html! { <div {key} class="grouped-message-part live-part">{ content }</div> }
+    }).collect()
+}
+
+/// The header label a live message's durable frames will carry, once its
+/// `message_start` has named the model.
+pub fn live_assistant_label(live: &claude_codes::io::LiveMessage) -> Option<String> {
+    live.model.as_deref().map(assistant_label)
+}
+
+/// A live Claude message with no reply group to join (the first message of
+/// a turn): the same card markup the group will have once it is durable.
+pub fn render_live_assistant(
+    live: &claude_codes::io::LiveMessage,
+    masked: bool,
+    session_id: Uuid,
+) -> Html {
+    let parts = render_live_assistant_parts(live, masked, session_id);
+    if parts.is_empty() {
         return Html::default();
     }
+    let label = assistant_label(live.model.as_deref().unwrap_or_default());
     html! {
         <div class="claude-message assistant-message live-assistant-message">
             <div class="message-header">
                 <span class="message-type-badge assistant">{ label }</span>
-                <span class="live-badge" title="Streaming; the complete reply replaces this as each part finishes">{ "streaming" }</span>
             </div>
-            <div class="message-body">{ for blocks }</div>
+            <div class="message-body grouped-message-body">{ for parts }</div>
         </div>
     }
 }
