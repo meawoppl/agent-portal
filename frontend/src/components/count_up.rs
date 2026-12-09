@@ -1,8 +1,10 @@
 //! A small "odometer" component that animates an integer climbing toward a
-//! target value. Used for token totals in the turn-metrics footer.
+//! target value. Used for the per-turn reasoning-token chip in the turn-metrics
+//! footer and for the condensed `thinking` token-count chip.
 //!
 //! It climbs from its *current* displayed value to the target — not from 0 — so
-//! when the target keeps growing, the number keeps ticking upward smoothly instead of
+//! when the target keeps growing (e.g. live `thinking_tokens` estimates arriving
+//! one after another), the number keeps ticking upward smoothly instead of
 //! snapping back to 0 and re-racing on every update. On mount the current value
 //! is `start` (0 by default), so the first reveal rolls start→target. The timer
 //! is dropped once the target is reached and on unmount, so historical

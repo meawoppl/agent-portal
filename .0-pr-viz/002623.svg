@@ -23,7 +23,6 @@
   <text x="140" y="609" font-size="24" fill="#565f89">THINKING</text>
   <text x="140" y="659" font-size="29" fill="#a9b1d6">thinking... ~1850 tokens</text>
   <text x="55" y="909" font-size="28" fill="#f7768e">A second card repeats the estimate.</text>
-  <text x="1040" y="909" font-size="28" fill="#9ece6a">The reported estimate appears once, at a steady width.</text>
-  <text x="1040" y="957" font-size="24" fill="#a9b1d6">The live estimate and streaming badge need no animation.</text>
+  <text x="1040" y="909" font-size="28" fill="#9ece6a">The rolling estimate appears once.</text>
   <text x="55" y="1172" font-size="22" fill="#565f89">The live card still appears for actual thinking text, replies, and tool content.</text>
 </svg>
