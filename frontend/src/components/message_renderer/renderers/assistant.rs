@@ -404,17 +404,19 @@ fn render_block(
                 format!("Encrypted thinking signature:\n{}", th.signature)
             };
             html! {
-                <div class="thinking-block">
-                    <span class="thinking-label" title={sig_title}>{ "thinking" }</span>
-                    if let Some(duration) = thinking_duration_ms {
-                        <span class="thinking-duration">{ format!("thought for {}", shared::fmt::format_duration(duration)) }</span>
-                    }
+                <div class="thinking-block claude-thinking-block">
+                    <div class="thinking-heading">
+                        <span class="thinking-label" title={sig_title}>{ "thinking" }</span>
+                        if let Some(duration) = thinking_duration_ms {
+                            <span class="thinking-duration">{ format!("thought for {}", shared::fmt::format_duration(duration)) }</span>
+                        }
+                    </div>
                     if !utils::is_non_blank(&th.thinking) {
                         <div class="thinking-content muted" title="Thinking text was omitted by the model; the encrypted signature is preserved in the raw message.">
                             { "thinking omitted" }
                         </div>
                     } else {
-                        <div class="thinking-content">{ crate::components::markdown::linkify_urls(&th.thinking) }</div>
+                        <div class="thinking-content">{ crate::components::markdown::linkify_urls(th.thinking.trim_matches(['\r', '\n']).trim_end()) }</div>
                     }
                 </div>
             }
@@ -548,11 +550,14 @@ mod tests {
     fn transcript_metadata_thinking_duration_only_attaches_to_its_thinking_frame() {
         let mut message = assistant(r#", "thinking_duration_ms": 12000"#);
         message.message.content = vec![serde_json::from_str(
-            r#"{"type":"thinking","thinking":"reasoning","signature":""}"#,
+            r#"{"type":"thinking","thinking":"\nreasoning\n\nnext step\n\n","signature":""}"#,
         )
         .unwrap()];
         let html = render_assistant_message_content(&message, Uuid::nil(), None).unwrap();
         assert!(super::super::visible_text(&html).contains("thought for 12.0s"));
+        let text = super::super::visible_text(&html);
+        assert!(text.contains("reasoning\n\nnext step"));
+        assert!(!text.contains("next step\n"));
         message.thinking_duration_ms = None;
         let html = render_assistant_message_content(&message, Uuid::nil(), None).unwrap();
         assert!(!super::super::visible_text(&html).contains("thought for"));

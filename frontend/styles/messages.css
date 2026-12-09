@@ -1096,6 +1096,22 @@
     opacity: 0.6;
 }
 
+.claude-thinking-block {
+    padding-block: 0.25rem;
+}
+
+.thinking-heading {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0 0.5rem;
+}
+
+.thinking-heading > .thinking-label,
+.thinking-heading > .thinking-duration {
+    margin: 0;
+}
+
 /* Inside a grouped body the flex `gap` is the single source of inter-part
    spacing. Flex item margins do NOT collapse into `gap` — they add to it — so
    any part whose outermost element carries its own vertical margin
