@@ -1,4 +1,4 @@
-//! Working groups (opt-in, desktop): the group strip, the worker cards, and
+//! Working groups (opt-in, desktop): the group manager, the worker cards, and
 //! the dialog that creates and edits a group.
 //!
 //! An open group shows its lead's conversation (the lead's ordinary, already
@@ -6,6 +6,7 @@
 //! Cards read only the group record and the attention feed, so a worker's
 //! session view is never mounted just to draw its card.
 
+use super::session_order::{host_group_label, session_display_cmp};
 use super::types::PortalSession;
 use crate::components::{FloatingPane, LaunchDialog};
 use crate::hooks::use_client_websocket;
@@ -80,67 +81,54 @@ pub(super) fn use_working_groups(enabled: bool) -> UseWorkingGroups {
     }
 }
 
-#[derive(Properties, PartialEq)]
-pub(super) struct GroupStripProps {
-    pub groups: Rc<Vec<WorkingGroupInfo>>,
-    /// The group whose view is on screen.
-    pub showing: Option<Uuid>,
-    /// `None` returns to the normal single-session view.
-    pub on_open: Callback<Option<Uuid>>,
-    pub on_new: Callback<()>,
-    pub on_edit: Callback<Uuid>,
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum GroupDialog {
+    Manage,
+    Create,
+    Edit(Uuid),
 }
 
-#[function_component(GroupStrip)]
-pub(super) fn group_strip(props: &GroupStripProps) -> Html {
+#[derive(Properties, PartialEq)]
+pub(super) struct GroupManagerProps {
+    pub groups: Rc<Vec<WorkingGroupInfo>>,
+    pub on_close: Callback<()>,
+    pub on_choose: Callback<GroupDialog>,
+}
+
+#[function_component(GroupManager)]
+pub(super) fn group_manager(props: &GroupManagerProps) -> Html {
+    let mut groups: Vec<_> = props.groups.iter().collect();
+    groups.sort_by_cached_key(|g| (g.name.to_lowercase(), g.id));
+    let on_new = props.on_choose.reform(|_: MouseEvent| GroupDialog::Create);
     html! {
-        <nav class="group-strip" aria-label="Working groups">
-            <span class="group-strip-label">{ "Groups" }</span>
-            { for props.groups.iter().map(|group| {
-                let active = props.showing == Some(group.id);
-                let id = group.id;
-                let on_open = props.on_open.clone();
-                let onclick = Callback::from(move |_: MouseEvent| {
-                    on_open.emit(if active { None } else { Some(id) });
-                });
-                html! {
-                    <button
-                        key={group.id.to_string()}
-                        type="button"
-                        class={classes!("group-chip", active.then_some("active"))}
-                        aria-pressed={active.to_string()}
-                        title={group.goal.clone().unwrap_or_default()}
-                        {onclick}
-                    >
-                        <span class="group-chip-name">{ &group.name }</span>
-                        <span class="group-chip-count">{ group.lanes.len() }</span>
-                    </button>
+        <FloatingPane overlay_class="launch-dialog-backdrop" pane_class="launch-dialog group-manager" on_close={props.on_close.clone()}>
+            <section role="dialog" aria-modal="true" aria-labelledby="group-manager-title">
+                <h3 id="group-manager-title">{ "Edit groups" }</h3>
+                if groups.is_empty() {
+                    <p class="launch-info">{ "No working groups yet." }</p>
+                } else {
+                    <ul class="group-manager-list">
+                        { for groups.into_iter().map(|group| {
+                            let id = group.id;
+                            let count = group.lanes.len();
+                            let onclick = props.on_choose.reform(move |_: MouseEvent| GroupDialog::Edit(id));
+                            html! {
+                                <li key={id.to_string()}>
+                                    <button type="button" {onclick} aria-label={format!("Edit {}", group.name)}>
+                                        <span>{ &group.name }</span>
+                                        <small>{ if count == 1 { "1 session".into() } else { format!("{count} sessions") } }</small>
+                                    </button>
+                                </li>
+                            }
+                        }) }
+                    </ul>
                 }
-            }) }
-            if let Some(id) = props.showing {
-                <button
-                    type="button"
-                    class="group-strip-action"
-                    onclick={{ let on_edit = props.on_edit.clone(); Callback::from(move |_| on_edit.emit(id)) }}
-                >
-                    { "Edit" }
-                </button>
-                <button
-                    type="button"
-                    class="group-strip-action"
-                    onclick={{ let on_open = props.on_open.clone(); Callback::from(move |_| on_open.emit(None)) }}
-                >
-                    { "Close group" }
-                </button>
-            }
-            <button
-                type="button"
-                class="group-strip-action"
-                onclick={{ let on_new = props.on_new.clone(); Callback::from(move |_| on_new.emit(())) }}
-            >
-                { "+ Group" }
-            </button>
-        </nav>
+                <div class="launch-actions">
+                    <button type="button" class="launch-button-cancel" onclick={props.on_close.reform(|_: MouseEvent| ())}>{ "Close" }</button>
+                    <button type="button" class="launch-button" onclick={on_new}>{ "New group" }</button>
+                </div>
+            </section>
+        </FloatingPane>
     }
 }
 
@@ -149,6 +137,7 @@ pub(super) struct WorkerCardsProps {
     pub group: WorkingGroupInfo,
     pub sessions: Vec<PortalSession>,
     pub attention: std::collections::HashMap<crate::portal_client::SessionKey, SessionAttention>,
+    pub on_close: Callback<()>,
     /// Opens a worker's full session view.
     pub on_open: Callback<crate::portal_client::SessionKey>,
 }
@@ -164,11 +153,15 @@ pub(super) fn worker_cards(props: &WorkerCardsProps) -> Html {
         .collect();
     html! {
         <aside class={classes!("group-cards", props.group.lead().is_none().then_some("leadless"))} aria-label="Workers">
+            <div class="group-cards-heading">
+                <strong>{ &props.group.name }</strong>
+                <button type="button" class="header-button" onclick={props.on_close.reform(|_: MouseEvent| ())}>{ "Close group" }</button>
+            </div>
             if let Some(goal) = &props.group.goal {
                 <p class="group-goal" title={goal.clone()}>{ goal }</p>
             }
             if workers.is_empty() {
-                <p class="group-cards-empty">{ "No workers yet. Add sessions with Edit." }</p>
+                <p class="group-cards-empty">{ "No workers yet. Add sessions from Edit groups." }</p>
             }
             { for workers.into_iter().map(|lane| {
                 let key = crate::portal_client::SessionKey::home(lane.session_id);
@@ -321,22 +314,25 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
     let confirm_delete = use_state(|| false);
     let error = use_state(|| None::<String>);
 
-    // Only sessions the user owns can join a group (the server refuses the
-    // rest), and only home sessions: groups live on the home portal.
-    let candidates: Vec<&PortalSession> = props
+    // Use the rail's alphabetical ordering even when the rail groups children
+    // or hosts together. Scheduled runs are short-lived and aren't candidates.
+    let mut candidates: Vec<&PortalSession> = props
         .sessions
         .iter()
-        .filter(|s| s.key.conn == ConnId::HOME && s.info.my_role == SessionRole::Owner)
+        .filter(|s| {
+            s.key.conn == ConnId::HOME
+                && s.info.my_role == SessionRole::Owner
+                && s.info.scheduled_task_id.is_none()
+        })
         .collect();
-    let session_name = |id: Uuid| -> String {
+    candidates.sort_by(|a, b| session_display_cmp(a, b));
+    let session_label =
+        |s: &PortalSession| format!("{} ({})", s.info.session_name, host_group_label(s));
+    let home_session = |id: Uuid| {
         props
             .sessions
             .iter()
             .find(|s| s.key.conn == ConnId::HOME && s.info.id == id)
-            .map_or_else(
-                || "New session (starting)".to_string(),
-                |s| s.info.session_name.clone(),
-            )
     };
 
     if *launching_lead {
@@ -523,12 +519,12 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
                             <option value="" selected={lead.is_none()}>{ "No lead" }</option>
                             if !lead_listed {
                                 if let Some(id) = *lead {
-                                    <option value={id.to_string()} selected=true>{ session_name(id) }</option>
+                                    <option value={id.to_string()} selected=true disabled=true>{ home_session(id).map(session_label).unwrap_or_else(|| "New session (starting)".into()) }</option>
                                 }
                             }
                             { for candidates.iter().map(|s| html! {
                                 <option value={s.info.id.to_string()} selected={*lead == Some(s.info.id)}>
-                                    { format!("{} ({})", s.info.session_name, s.info.hostname) }
+                                    { session_label(s) }
                                 </option>
                             }) }
                         </select>
@@ -541,7 +537,7 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
                         <label class="group-editor-check">
                             <input type="checkbox" checked={*brief_lead} disabled={*busy}
                                 onchange={{ let brief_lead = brief_lead.clone(); Callback::from(move |e: Event| brief_lead.set(e.target_unchecked_into::<HtmlInputElement>().checked())) }} />
-                            { "Send the lead the goal and its workers as a first message" }
+                            { "Ask the lead to start work on the group goal" }
                         </label>
                     }
                 </div>
@@ -570,12 +566,23 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
                                         disabled={*busy || (!checked && full)} onchange={on_toggle} />
                                     <label for={checkbox_id}>
                                         <span class="group-editor-session-name">{ &session.info.session_name }</span>
-                                        <span class="group-editor-session-host">{ &session.info.hostname }</span>
+                                        <span class="group-editor-session-host">{ host_group_label(session) }</span>
                                     </label>
                                 </li>
                             }
                         }) }
                     </ul>
+                    // Keep pre-existing scheduled members removable without offering them in the picker.
+                    { for workers.iter().filter_map(|id| home_session(*id)).filter(|s| s.info.scheduled_task_id.is_some()).map(|s| {
+                        let workers = workers.clone();
+                        let id = s.info.id;
+                        html! {
+                            <button type="button" class="launch-button-cancel" disabled={*busy}
+                                onclick={Callback::from(move |_| workers.set(workers.iter().copied().filter(|w| *w != id).collect()))}>
+                                { format!("Remove scheduled worker {}", session_label(s)) }
+                            </button>
+                        }
+                    }) }
                 </div>
                 <div class="launch-field">
                     <label class="group-editor-check">

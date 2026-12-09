@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use crate::portal_client::SessionKey;
 use shared::AgentType;
+use wasm_bindgen::JsCast;
 use web_sys::Element;
 use yew::prelude::*;
 
@@ -50,9 +51,7 @@ pub(super) enum BroadcastUnits {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct RenderedSessionPosition {
-    pub id: SessionKey,
-    pub agent_type: AgentType,
+struct PillPosition {
     /// Center along the travel axis (x horizontal, y vertical), relative to the
     /// rail container origin — where the orb starts/ends.
     pub center: f64,
@@ -82,108 +81,66 @@ impl BroadcastRef {
         self.0.borrow().iter().any(|e| e.timestamp > cutoff)
     }
 
-    pub(super) fn active_session_ids(&self, now: f64) -> (Vec<SessionKey>, Vec<SessionKey>) {
+    pub(super) fn active_session_ids(
+        &self,
+        now: f64,
+        slots: &[Vec<(SessionKey, AgentType)>],
+    ) -> (Vec<SessionKey>, Vec<SessionKey>) {
         let cutoff = now - BROADCAST_WINDOW_MS;
         let mut senders = Vec::new();
         let mut receivers = Vec::new();
         for event in self.0.borrow().iter().filter(|e| e.timestamp > cutoff) {
+            // Group pills also light up at the endpoints of a flight. Suppress
+            // the glow as well as the orb when both sessions share a pill.
+            if slot_for(slots, event.from_session_id).is_some_and(|(slot, _)| {
+                slots[slot].iter().any(|(id, _)| *id == event.to_session_id)
+            }) {
+                continue;
+            }
             push_unique(&mut senders, event.from_session_id);
             push_unique(&mut receivers, event.to_session_id);
         }
         (senders, receivers)
     }
 
-    #[cfg(test)]
-    pub(super) fn view_for(
+    /// Each rail slot represents one visible pill. A group routes every
+    /// member through the same slot but the orb keeps the actual sender's hue.
+    fn views(
         &self,
-        rendered_session_ids: &[SessionKey],
+        slots: &[Vec<(SessionKey, AgentType)>],
+        measured: Option<&[PillPosition]>,
         now: f64,
     ) -> Vec<BroadcastView> {
-        let rendered_sessions: Vec<_> = rendered_session_ids
-            .iter()
-            .map(|id| (*id, AgentType::Claude))
-            .collect();
-        self.view_for_sessions(&rendered_sessions, now)
-    }
-
-    pub(super) fn view_for_sessions(
-        &self,
-        rendered_sessions: &[(SessionKey, AgentType)],
-        now: f64,
-    ) -> Vec<BroadcastView> {
-        let rendered_session_ids: Vec<SessionKey> =
-            rendered_sessions.iter().map(|(id, _)| *id).collect();
-        if rendered_session_ids.len() < 2 {
-            return Vec::new();
-        }
-
-        let cutoff = now - BROADCAST_WINDOW_MS;
+        let center = |index: usize| {
+            measured.map_or_else(
+                || slot_pct(index, slots.len()),
+                |positions| positions[index].center,
+            )
+        };
         self.0
             .borrow()
             .iter()
-            .filter(|event| event.timestamp > cutoff)
+            .filter(|e| e.timestamp > now - BROADCAST_WINDOW_MS)
             .filter_map(|event| {
-                let from_idx = rendered_session_ids
-                    .iter()
-                    .position(|id| *id == event.from_session_id)?;
-                let to_idx = rendered_session_ids
-                    .iter()
-                    .position(|id| *id == event.to_session_id)?;
-                if from_idx == to_idx {
+                let (from, agent_type) = slot_for(slots, event.from_session_id)?;
+                let (to, _) = slot_for(slots, event.to_session_id)?;
+                if from == to {
                     return None;
                 }
-                let from_pct = slot_pct(from_idx, rendered_session_ids.len());
-                let to_pct = slot_pct(to_idx, rendered_session_ids.len());
+                let (start, end) = (center(from), center(to));
                 Some(BroadcastView {
                     from_session_id: event.from_session_id,
                     to_session_id: event.to_session_id,
                     timestamp: event.timestamp,
-                    start: from_pct.min(to_pct),
-                    end: from_pct.max(to_pct),
-                    units: BroadcastUnits::Percent,
-                    reverse: from_pct > to_pct,
-                    agent_type: rendered_sessions
-                        .get(from_idx)
-                        .map(|(_, agent_type)| *agent_type)
-                        .unwrap_or_default(),
-                })
-            })
-            .collect()
-    }
-
-    pub(super) fn view_for_positions(
-        &self,
-        rendered_positions: &[RenderedSessionPosition],
-        now: f64,
-    ) -> Vec<BroadcastView> {
-        if rendered_positions.len() < 2 {
-            return Vec::new();
-        }
-
-        let cutoff = now - BROADCAST_WINDOW_MS;
-        self.0
-            .borrow()
-            .iter()
-            .filter(|event| event.timestamp > cutoff)
-            .filter_map(|event| {
-                let from = rendered_positions
-                    .iter()
-                    .find(|pos| pos.id == event.from_session_id)?;
-                let to = rendered_positions
-                    .iter()
-                    .find(|pos| pos.id == event.to_session_id)?;
-                if from.id == to.id {
-                    return None;
-                }
-                Some(BroadcastView {
-                    from_session_id: event.from_session_id,
-                    to_session_id: event.to_session_id,
-                    timestamp: event.timestamp,
-                    start: from.center.min(to.center),
-                    end: from.center.max(to.center),
-                    units: BroadcastUnits::Pixels,
-                    reverse: from.center > to.center,
-                    agent_type: from.agent_type,
+                    start: start.min(end),
+                    end: start.max(end),
+                    units: if measured.is_some() {
+                        BroadcastUnits::Pixels
+                    } else {
+                        BroadcastUnits::Percent
+                    },
+                    reverse: start > end,
+                    agent_type,
                 })
             })
             .collect()
@@ -205,11 +162,14 @@ impl Default for BroadcastRef {
 pub(super) fn render_broadcasts(
     broadcasts: &BroadcastRef,
     rail_ref: &NodeRef,
-    rendered_sessions: &[(SessionKey, AgentType)],
+    slots: &[Vec<(SessionKey, AgentType)>],
     axis: RailAxis,
     render_time: f64,
 ) -> Html {
-    let measured = measure_rendered_positions(rail_ref, rendered_sessions, axis);
+    if !broadcasts.is_animating(render_time) || slots.len() < 2 {
+        return html! {};
+    }
+    let measured = measure_rendered_positions(rail_ref, slots, axis);
     // Ride the pills' actual cross-axis line rather than the rail's fixed 50%
     // (#1609). Every pill row sits at the same cross offset (uniform group
     // header + row height), so one value positions the whole layer; the CSS
@@ -219,9 +179,7 @@ pub(super) fn render_broadcasts(
         (RailAxis::Vertical, Some(p)) => format!("left: {:.2}px;", p.cross),
         _ => String::new(),
     };
-    let views = measured
-        .map(|positions| broadcasts.view_for_positions(&positions, render_time))
-        .unwrap_or_else(|| broadcasts.view_for_sessions(rendered_sessions, render_time));
+    let views = broadcasts.views(slots, measured.as_deref(), render_time);
     if views.is_empty() {
         return html! {};
     }
@@ -243,12 +201,6 @@ pub(super) fn render_broadcasts(
                         format!("top: {:.2}{unit}; height: {:.2}{unit};", view.start, span)
                     }
                 };
-                let orb_class = match view.agent_type {
-                    AgentType::Claude => "claude",
-                    AgentType::Codex => "codex",
-                    AgentType::Muse => "muse",
-                    AgentType::Antigravity => "antigravity",
-                };
                 let (s1, s2, s3) = plasma_seeds(&view);
                 let style =
                     format!("{style} --pl-s1: {s1:.4}; --pl-s2: {s2:.4}; --pl-s3: {s3:.4};");
@@ -258,7 +210,7 @@ pub(super) fn render_broadcasts(
                         class={classes!("agent-broadcast-path", view.reverse.then_some("reverse"))}
                         {style}
                     >
-                        <span class={classes!("agent-broadcast-orb", orb_class)}>
+                        <span class={classes!("agent-broadcast-orb", view.agent_type.as_str())}>
                             <span class="agent-broadcast-core" />
                             <span class="agent-broadcast-arc a1" />
                             <span class="agent-broadcast-arc a2" />
@@ -283,9 +235,9 @@ impl BroadcastUnits {
 
 fn measure_rendered_positions(
     rail_ref: &NodeRef,
-    rendered_sessions: &[(SessionKey, AgentType)],
+    slots: &[Vec<(SessionKey, AgentType)>],
     axis: RailAxis,
-) -> Option<Vec<RenderedSessionPosition>> {
+) -> Option<Vec<PillPosition>> {
     let rail = rail_ref.cast::<Element>()?;
     let container = rail.parent_element()?;
     let container_rect = container.get_bounding_client_rect();
@@ -296,10 +248,18 @@ fn measure_rendered_positions(
         RailAxis::Vertical => (container_rect.top(), container_rect.left()),
     };
 
-    let mut positions = Vec::with_capacity(rendered_sessions.len());
-    for (id, agent_type) in rendered_sessions {
-        let selector = format!("[data-session-key=\"{id}\"]");
-        let pill = rail.query_selector(&selector).ok().flatten()?;
+    let pills = rail.query_selector_all(".session-pill").ok()?;
+    if pills.length() as usize != slots.len() {
+        return None;
+    }
+    let mut positions = Vec::with_capacity(slots.len());
+    for (index, members) in slots.iter().enumerate() {
+        let pill = pills.item(index as u32)?.dyn_into::<Element>().ok()?;
+        // Measurements come from the previous render. An empty group is a
+        // real slot with no endpoint; validate the rest against their keys.
+        if pill.get_attribute("data-session-key") != members.first().map(|(id, _)| id.to_string()) {
+            return None;
+        }
         let rect = pill.get_bounding_client_rect();
         let (center, cross) = match axis {
             RailAxis::Horizontal => (
@@ -311,14 +271,18 @@ fn measure_rendered_positions(
                 (rect.left() + rect.right()) / 2.0 - cross_origin,
             ),
         };
-        positions.push(RenderedSessionPosition {
-            id: *id,
-            agent_type: *agent_type,
-            center,
-            cross,
-        });
+        positions.push(PillPosition { center, cross });
     }
     Some(positions)
+}
+
+fn slot_for(slots: &[Vec<(SessionKey, AgentType)>], key: SessionKey) -> Option<(usize, AgentType)> {
+    slots.iter().enumerate().find_map(|(index, members)| {
+        members
+            .iter()
+            .find(|(id, _)| *id == key)
+            .map(|(_, agent)| (index, *agent))
+    })
 }
 
 fn slot_pct(index: usize, total: usize) -> f64 {
@@ -365,6 +329,12 @@ mod tests {
         SessionKey::home(Uuid::from_u128(n))
     }
 
+    fn single_session_slots(ids: &[SessionKey]) -> Vec<Vec<(SessionKey, AgentType)>> {
+        ids.iter()
+            .map(|id| vec![(*id, AgentType::Claude)])
+            .collect()
+    }
+
     #[test]
     fn broadcast_view_maps_visible_sender_and_receiver_to_slots() {
         let events = BroadcastRef::default();
@@ -374,7 +344,7 @@ mod tests {
             timestamp: 1_000.0,
         });
 
-        let view = events.view_for(&[id(1), id(2), id(3)], 1_200.0);
+        let view = events.views(&single_session_slots(&[id(1), id(2), id(3)]), None, 1_200.0);
         assert_eq!(view.len(), 1);
         assert!((view[0].start - 16.666).abs() < 0.01);
         assert!((view[0].end - 83.333).abs() < 0.01);
@@ -391,7 +361,7 @@ mod tests {
             timestamp: 1_000.0,
         });
 
-        let view = events.view_for(&[id(1), id(2), id(3)], 1_200.0);
+        let view = events.views(&single_session_slots(&[id(1), id(2), id(3)]), None, 1_200.0);
         assert_eq!(view.len(), 1);
         assert!(view[0].reverse);
     }
@@ -405,17 +375,50 @@ mod tests {
             timestamp: 1_000.0,
         });
 
-        let view = events.view_for_sessions(
+        let view = events.views(
             &[
-                (id(1), AgentType::Claude),
-                (id(2), AgentType::Codex),
-                (id(3), AgentType::Claude),
+                vec![(id(1), AgentType::Claude)],
+                vec![(id(3), AgentType::Claude), (id(2), AgentType::Codex)],
             ],
+            None,
             1_200.0,
         );
 
         assert_eq!(view.len(), 1);
         assert_eq!(view[0].agent_type, AgentType::Codex);
+    }
+
+    #[test]
+    fn messages_inside_a_group_have_no_glow_or_orb() {
+        let slots = [
+            vec![(id(1), AgentType::Claude), (id(2), AgentType::Codex)],
+            vec![],
+            vec![(id(3), AgentType::Muse)],
+        ];
+        let events = BroadcastRef::default();
+        events.push(AgentMessageBroadcast {
+            from_session_id: id(1),
+            to_session_id: id(2),
+            timestamp: 1_000.0,
+        });
+        assert_eq!(events.active_session_ids(1_200.0, &slots), (vec![], vec![]));
+        assert!(events.views(&slots, None, 1_200.0).is_empty());
+
+        events.push(AgentMessageBroadcast {
+            from_session_id: id(3),
+            to_session_id: id(2),
+            timestamp: 1_100.0,
+        });
+        assert_eq!(
+            events.active_session_ids(1_200.0, &slots),
+            (vec![id(3)], vec![id(2)])
+        );
+        let flights = events.views(&slots, None, 1_200.0);
+        assert_eq!(flights.len(), 1);
+        assert!(flights[0].reverse);
+        assert_eq!(flights[0].agent_type, AgentType::Muse);
+        assert_eq!(flights[0].start, slot_pct(0, slots.len()));
+        assert_eq!(flights[0].end, slot_pct(2, slots.len()));
     }
 
     fn view_at(from: SessionKey, to: SessionKey, timestamp: f64) -> BroadcastView {
@@ -477,27 +480,26 @@ mod tests {
             timestamp: 1_000.0,
         });
 
-        let view = events.view_for_positions(
+        let view = events.views(
             &[
-                RenderedSessionPosition {
-                    id: id(1),
-                    agent_type: AgentType::Claude,
+                vec![(id(1), AgentType::Claude)],
+                vec![(id(2), AgentType::Codex)],
+                vec![(id(3), AgentType::Codex)],
+            ],
+            Some(&[
+                PillPosition {
                     center: 120.0,
                     cross: 17.0,
                 },
-                RenderedSessionPosition {
-                    id: id(2),
-                    agent_type: AgentType::Codex,
+                PillPosition {
                     center: 310.0,
                     cross: 17.0,
                 },
-                RenderedSessionPosition {
-                    id: id(3),
-                    agent_type: AgentType::Codex,
+                PillPosition {
                     center: 575.0,
                     cross: 17.0,
                 },
-            ],
+            ]),
             1_200.0,
         );
 
@@ -518,7 +520,9 @@ mod tests {
             timestamp: 1_000.0,
         });
 
-        assert!(events.view_for(&[id(1), id(2)], 1_200.0).is_empty());
+        assert!(events
+            .views(&single_session_slots(&[id(1), id(2)]), None, 1_200.0)
+            .is_empty());
     }
 
     #[test]
@@ -530,11 +534,11 @@ mod tests {
             timestamp: 1_000.0,
         });
 
-        let (senders, receivers) = events.active_session_ids(1_100.0);
+        let (senders, receivers) = events.active_session_ids(1_100.0, &[]);
         assert_eq!(senders, vec![id(1)]);
         assert_eq!(receivers, vec![id(2)]);
 
-        let (senders, receivers) = events.active_session_ids(4_000.0);
+        let (senders, receivers) = events.active_session_ids(4_000.0, &[]);
         assert!(senders.is_empty());
         assert!(receivers.is_empty());
     }

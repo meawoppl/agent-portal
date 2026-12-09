@@ -263,25 +263,47 @@
     width: 64px;
     height: 64px;
     pointer-events: none;
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: contain;
+    mask: var(--agent-mark) center / contain no-repeat;
+    background-color: color-mix(in srgb, var(--pl-core) 65%, var(--pl-edge));
     opacity: 0.22;
     z-index: 0;
 }
-.pill-watermark.claude { background-image: url('/anthropic-mark.svg'); }
-.pill-watermark.codex  { background-image: url('/openai-mark.png'); }
 
-.pill-watermark.antigravity {
-    background-image: url('/antigravity-mark.svg');
-}
-
-/* Muse watermark 30% larger (64×1.3 = 83.2) — recentered so horizontal center stays at x=16 (left = 16 - 83.2/2 = -25.6) */
+/* Keep familiar full-size marks on ordinary pills. A group fits all of its
+   distinct agent marks into one cluster behind the session name. */
 .pill-watermark.muse {
-    background-image: url('/meta-mark.svg');
     width: 83.2px;
     height: 83.2px;
     left: -25.6px;
+}
+
+.group-watermark {
+    position: absolute;
+    pointer-events: none;
+    left: -4px;
+    inset-block: 0;
+    width: 62px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: minmax(0, 1fr);
+    align-items: center;
+    justify-items: center;
+    z-index: 0;
+}
+
+.group-watermark > .pill-watermark {
+    position: static;
+    transform: none;
+    width: 115%;
+    height: 115%;
+}
+
+.group-watermark > :only-child {
+    grid-column: 1 / -1;
+}
+
+.group-watermark > :last-child:nth-child(3) {
+    grid-column: 1 / -1;
 }
 
 /* Model-version watermark — the session's compact model number (e.g. "4.8")
@@ -578,22 +600,26 @@
 /* Agent identity is carried by hue rather than by a glyph — a mark inside a
    plasma ball fights the effect. Claude: Anthropic orange. Codex: sampled from
    its mark (#3f3aff indigo -> #7193fe -> #b49cfc lavender). */
-.agent-broadcast-orb.claude {
+:is(.agent-broadcast-orb, .pill-watermark).claude {
+    --agent-mark: url('/anthropic-mark.svg');
     --pl-core: #ffc9a8;
     --pl-edge: #d97757;
 }
 
-.agent-broadcast-orb.codex {
+:is(.agent-broadcast-orb, .pill-watermark).codex {
+    --agent-mark: url('/openai-mark.png');
     --pl-core: #b9a8ff;
     --pl-edge: #5b57fb;
 }
 
-.agent-broadcast-orb.muse {
+:is(.agent-broadcast-orb, .pill-watermark).muse {
+    --agent-mark: url('/meta-mark.svg');
     --pl-core: #b7d9ff;
     --pl-edge: #7aa2f7;
 }
 
-.agent-broadcast-orb.antigravity {
+:is(.agent-broadcast-orb, .pill-watermark).antigravity {
+    --agent-mark: url('/antigravity-mark.svg');
     --pl-core: #e7d7ff;
     --pl-edge: #bb9af7;
 }
@@ -1611,4 +1637,10 @@ a.pill-menu-option.pr-link:hover {
     .pill-role-badge {
         display: none;
     }
+}
+
+/* The group occupies the same rail slot as an individual session. */
+.working-group-pill {
+    font: inherit;
+    text-align: left;
 }

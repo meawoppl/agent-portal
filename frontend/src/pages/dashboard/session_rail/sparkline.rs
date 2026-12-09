@@ -25,6 +25,7 @@ struct SparklineRange {
 }
 
 /// Everything the sparkline renderer needs for one session.
+#[derive(Default)]
 struct SparklineView {
     ticks: Vec<SparklineTick>,
     compaction_ranges: Vec<SparklineRange>,
@@ -144,6 +145,35 @@ pub fn render_activity_sparkline(
     render_time: f64,
 ) -> Html {
     let view = activity_timestamps.view_for(session_id, render_time);
+    render_view(&view)
+}
+
+/// Merge complete per-session views so a start in one lane can never be
+/// paired with an end in a different lane.
+pub(super) fn render_group_sparkline(
+    activity: &ActivityRef,
+    members: impl Iterator<Item = SessionKey>,
+    now: f64,
+) -> Html {
+    render_view(&group_view(activity, members, now))
+}
+
+fn group_view(
+    activity: &ActivityRef,
+    members: impl Iterator<Item = SessionKey>,
+    now: f64,
+) -> SparklineView {
+    let mut combined = SparklineView::default();
+    for member in members {
+        let view = activity.view_for(member, now);
+        combined.ticks.extend(view.ticks);
+        combined.task_ranges.extend(view.task_ranges);
+        combined.compaction_ranges.extend(view.compaction_ranges);
+    }
+    combined
+}
+
+fn render_view(view: &SparklineView) -> Html {
     if view.is_empty() {
         return html! {};
     }
@@ -198,4 +228,26 @@ fn extract_ranges(
         });
     }
     ranges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn aggregate_ranges_pair_only_within_their_lane() {
+        let activity = ActivityRef::default();
+        let lead = SessionKey::home(Uuid::new_v4());
+        let worker = SessionKey::home(Uuid::new_v4());
+        let now = SPARKLINE_WINDOW_MS;
+        activity.push(lead, ActivityTag::TaskStart, now * 0.25);
+        activity.push(worker, ActivityTag::TaskEnd, now * 0.75);
+        let view = group_view(&activity, [lead, worker].into_iter(), now);
+        assert_eq!(view.task_ranges.len(), 2);
+        assert_eq!(view.task_ranges[0].start_pct, 25.0);
+        assert_eq!(view.task_ranges[0].end_pct, 100.0);
+        assert_eq!(view.task_ranges[1].start_pct, 0.0);
+        assert_eq!(view.task_ranges[1].end_pct, 75.0);
+    }
 }

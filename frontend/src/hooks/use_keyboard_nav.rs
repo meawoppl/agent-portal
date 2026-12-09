@@ -72,12 +72,11 @@ fn focus_active_message_input() {
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
         return;
     };
-    // Prefer the focused session's box; fall back to the only one on screen.
+    // A leadless working group has no composer; background panes stay mounted.
     let el = doc
         .query_selector(".session-view.focused .message-input")
         .ok()
-        .flatten()
-        .or_else(|| doc.query_selector(".message-input").ok().flatten());
+        .flatten();
     if let Some(input) = el
         .as_ref()
         .and_then(|e| e.dyn_ref::<web_sys::HtmlElement>())
@@ -123,15 +122,13 @@ fn ensure_focus_in_dashboard() {
     }
 }
 
-/// Look up the focused session's transcript ("text window") element. Prefers the
-/// focused session's pane and falls back to the only one on screen. Shared by the
+/// Look up the focused session's transcript ("text window") element. Shared by the
 /// nav-mode transcript-scroll helpers (`j`/`k` and `gg`).
 fn focused_transcript() -> Option<web_sys::Element> {
     let doc = web_sys::window().and_then(|w| w.document())?;
     doc.query_selector(".session-view.focused .session-view-messages")
         .ok()
         .flatten()
-        .or_else(|| doc.query_selector(".session-view-messages").ok().flatten())
 }
 
 /// Scroll the focused session's transcript ("text window") by a few lines.
@@ -202,6 +199,55 @@ pub fn use_interrupt_hotkey(on_interrupt: Callback<()>) {
         );
         move || drop(listener)
     });
+}
+
+/// A group can represent multiple session indices, or none at all. Follow the
+/// rendered rail for group navigation so its numbering, host order and hidden
+/// section match exactly what the user can select with the mouse.
+fn navigate_grouped_rail(key: &str, shift_tab: bool, nav_mode: bool) -> bool {
+    if !shift_tab && !nav_mode {
+        return false;
+    }
+    let number = key.parse::<usize>().ok().filter(|n| (1..=9).contains(n));
+    let forward = shift_tab || matches!(key, "ArrowDown" | "ArrowRight" | "l" | "w");
+    if !forward && number.is_none() && !matches!(key, "ArrowUp" | "ArrowLeft" | "h") {
+        return false;
+    }
+    let Some(rail) = gloo::utils::document()
+        .query_selector(".session-rail[data-grouped='true']")
+        .ok()
+        .flatten()
+    else {
+        return false;
+    };
+    let selector = if number.is_some() {
+        ".session-pill"
+    } else {
+        ".session-pill:not(.hidden)"
+    };
+    let Ok(nodes) = rail.query_selector_all(selector) else {
+        return true;
+    };
+    let pills: Vec<_> = (0..nodes.length())
+        .filter_map(|i| nodes.item(i)?.dyn_into::<web_sys::HtmlElement>().ok())
+        .collect();
+    if pills.is_empty() {
+        return true;
+    }
+    let current = pills
+        .iter()
+        .position(|pill| pill.matches(".focused").unwrap_or(false));
+    let index = if let Some(number) = number {
+        number - 1
+    } else if forward {
+        current.map_or(0, |i| (i + 1) % pills.len())
+    } else {
+        (current.unwrap_or(0) + pills.len() - 1) % pills.len()
+    };
+    if let Some(pill) = pills.get(index) {
+        pill.click();
+    }
+    true
 }
 
 /// Configuration for the keyboard navigation hook.
@@ -317,6 +363,10 @@ pub fn use_keyboard_nav(config: KeyboardNavConfig) -> UseKeyboardNav {
                 return;
             }
             let in_nav_mode = *nav_mode;
+            if navigate_grouped_rail(&e.key(), e.shift_key() && e.key() == "Tab", in_nav_mode) {
+                e.prevent_default();
+                return;
+            }
             let len = sessions.len();
 
             // Helper: navigate to next non-hidden session

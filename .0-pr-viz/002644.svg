@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200" viewBox="0 0 2000 1200" font-family="sans-serif" role="img" aria-labelledby="title"><title id="title">Working groups in the session rail</title><rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="55" font-size="24" fill="#a9b1d6">PR #2644 · Working groups in the session rail</text>
+<text x="55" y="123" font-size="34" fill="#e6e9f5">One rail pill represents the whole group. Agents receive a reminder when their roster or goal changes.</text>
+<path d="M55 162 H1945 M1000 194 V1130" fill="none" stroke="#565f89" stroke-dasharray="8 6"/>
+<text x="55" y="224" font-size="25" fill="#f7768e">BEFORE</text>
+<rect x="55" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="327" font-size="30" fill="#c0caf5">Separate group strip</text>
+<text x="81" y="383" font-size="24" fill="#a9b1d6">GroupStrip sits above the conversation.</text>
+<text x="81" y="428" font-size="24" fill="#a9b1d6">Member sessions also occupy individual rail pills.</text>
+<rect x="55" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="605" font-size="30" fill="#c0caf5">Per-session activity</text>
+<text x="81" y="661" font-size="24" fill="#a9b1d6">Each session has its own logo and activity crawl.</text>
+<text x="81" y="706" font-size="24" fill="#a9b1d6">Messages between members draw plasma across the rail.</text>
+<rect x="55" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="883" font-size="30" fill="#c0caf5">Lead kickoff on creation</text>
+<text x="81" y="939" font-size="24" fill="#a9b1d6">The lead can receive a first message.</text>
+<text x="81" y="984" font-size="24" fill="#a9b1d6">Later roster edits give agents no updated group context.</text>
+<text x="1055" y="224" font-size="25" fill="#9ece6a">AFTER</text>
+<rect x="1055" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="327" font-size="30" fill="#c0caf5">A group occupies one slot</text>
+<text x="1081" y="383" font-size="24" fill="#a9b1d6">GroupPill opens the lead conversation and worker cards.</text>
+<text x="1081" y="428" font-size="24" fill="#a9b1d6">Edit groups sits beside Launch Session.</text>
+<rect x="1055" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="605" font-size="30" fill="#c0caf5">One combined activity crawl</text>
+<text x="1081" y="661" font-size="24" fill="#a9b1d6">Member events share a five-minute timeline and logo cluster.</text>
+<text x="1081" y="706" font-size="24" fill="#a9b1d6">Messages crossing group boundaries keep the sender hue.</text>
+<rect x="1055" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="883" font-size="30" fill="#c0caf5">Durable group reminders</text>
+<text x="1081" y="939" font-size="24" fill="#a9b1d6">A roster or goal edit queues collapsed agent reminders.</text>
+<text x="1081" y="984" font-size="24" fill="#a9b1d6">The edit and pending inputs commit together.</text>
+<text x="55" y="1168" font-size="22" fill="#a9b1d6">Scope · Working groups are opt-in on desktop. Scheduled runs are excluded from the picker and reminder delivery.</text>
+</svg>

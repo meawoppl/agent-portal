@@ -1,86 +1,60 @@
-/* ==========================================================================
-   Working groups (opt-in, desktop) — the group strip, the lead's
-   conversation (its ordinary `.session-view-wrapper`) and the worker cards.
-   ========================================================================== */
+/* Working groups are managed from the desktop header and opened in the rail. */
+.group-manager-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 50vh;
+    overflow-y: auto;
+}
 
-.group-strip {
-    order: -1;
+.group-manager-list button {
     display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    padding: 0.35rem 0.75rem;
-    background: var(--bg-darker);
-    border-bottom: 1px solid var(--border);
-    overflow-x: auto;
-    flex: 0 0 auto;
-}
-
-.group-strip-label {
-    color: var(--text-muted);
-    font-size: 0.75rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    margin-right: 0.25rem;
-}
-
-.group-chip,
-.group-strip-action {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    padding: 0.2rem 0.65rem;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--text-secondary);
-    font-size: 0.8rem;
-    cursor: pointer;
-    white-space: nowrap;
-}
-
-.group-chip:hover,
-.group-strip-action:hover {
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    width: 100%;
+    padding: 0.65rem 0.75rem;
+    text-align: left;
+    font: inherit;
     color: var(--text-primary);
+    background: var(--bg-darker);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.group-manager-list li + li {
+    margin-top: 0.35rem;
+}
+
+.group-manager-list button:hover,
+.group-manager-list button:focus-visible {
     border-color: var(--accent);
 }
 
-.group-chip.active {
-    color: var(--bg-dark);
-    background: var(--accent);
-    border-color: var(--accent);
+.group-manager-list button span {
+    overflow-wrap: anywhere;
 }
 
-.group-chip-count {
-    font-size: 0.7rem;
-    opacity: 0.75;
+.group-manager-list small {
+    flex: none;
+    color: var(--text-muted);
 }
 
-.group-strip-action {
-    border-style: dashed;
-}
-
-/* Group mode: strip across the top; the lead's conversation on the left and
-   a column of worker cards on the right. Without a lead the cards take the
-   whole width. */
 .session-views-container.group-mode {
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
 }
 
-.session-views-container.group-mode > .group-strip {
-    grid-row: 1;
-    grid-column: 1 / -1;
-}
-
 .session-view-wrapper.group-lead {
-    grid-row: 2;
+    grid-row: 1;
     grid-column: 1;
     min-height: 0;
 }
 
 .group-cards {
-    grid-row: 2;
+    grid-row: 1;
     grid-column: 2;
     display: flex;
     flex-direction: column;
@@ -110,6 +84,23 @@
     overflow: hidden;
 }
 
+.group-cards-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.group-cards-heading strong {
+    overflow-wrap: anywhere;
+    min-width: 0;
+}
+
+.group-cards-heading button {
+    flex: none;
+}
+
+.group-cards.leadless .group-cards-heading,
 .group-cards.leadless .group-goal,
 .group-cards.leadless .group-cards-empty {
     grid-column: 1 / -1;
