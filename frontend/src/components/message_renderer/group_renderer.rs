@@ -1,6 +1,7 @@
 use super::dispatch;
-use super::grouping::{visible_group_indices, GroupCategory, MessageGroup};
+use super::grouping::{visible_group_indices, FrameFacts, GroupCategory, MessageGroup};
 use super::local_timestamp;
+use super::types::RenderedMessage;
 use std::collections::HashMap;
 use std::rc::Rc;
 use uuid::Uuid;
@@ -176,9 +177,8 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
             };
             let visible = visible_group_indices(*category, messages);
             let mut thinking_chip_count = 0;
-            let mut thinking_burst: Option<(usize, i64)> = None;
-            // An omitted-thinking frame already shown on the chip line before it.
-            let mut folded_thinking: Option<usize> = None;
+            // Last index of the thinking run already drawn as one line.
+            let mut thinking_through: Option<usize> = None;
             // Render each member first, dropping the ones that produce nothing
             // (empty assistant/user bodies, empty tool results, etc.) so we
             // never emit an empty `grouped-message-part` — a zero-height flex
@@ -187,48 +187,24 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                 .iter()
                 .filter_map(|(i, item_id)| {
                     let i = *i;
-                    if folded_thinking == Some(i) {
+                    if thinking_through.is_some_and(|last| i <= last) {
                         return None;
                     }
                     let message = &messages[i];
-                    let assistant = *category == GroupCategory::Assistant;
                     let facts = message.facts(props.agent_type);
-                    let thinking_key = |index: usize| {
-                        messages[index]
+                    if *category == GroupCategory::Assistant && is_thinking(&facts) {
+                        let run = ThinkingRun::collect(messages, i, props.agent_type);
+                        thinking_through = Some(run.last);
+                        thinking_chip_count += 1;
+                        let animate = props.animate_thinking
+                            && run.ends_with_estimate
+                            && run.last + 1 == messages.len()
+                            && messages[run.last].is_live();
+                        let key = message
                             .raw_iso()
                             .map(|iso| format!("thinking-{iso}"))
-                            .unwrap_or_else(|| format!("thinking-{index}"))
-                    };
-                    if let Some(tokens) = facts.thinking_tokens.filter(|_| assistant) {
-                        let (first, peak) = thinking_burst.unwrap_or((i, 0));
-                        let peak = peak.max(tokens);
-                        if messages.get(i + 1).is_some_and(|next| {
-                            next.facts(props.agent_type).thinking_tokens.is_some()
-                        }) {
-                            thinking_burst = Some((first, peak));
-                            return None;
-                        }
-                        thinking_burst = None;
-                        thinking_chip_count += 1;
-                        // The omitted thinking block that ends this burst has
-                        // only a duration to show: it joins the chip's line.
-                        let completed = messages
-                            .get(i + 1)
-                            .and_then(|next| next.facts(props.agent_type).omitted_thinking);
-                        if completed.is_some() {
-                            folded_thinking = Some(i + 1);
-                        }
-                        let animate =
-                            props.animate_thinking && i + 1 == messages.len() && message.is_live();
-                        return Some(thinking_line(
-                            thinking_key(first),
-                            Some((peak, animate)),
-                            completed,
-                        ));
-                    }
-                    if let Some(duration) = facts.omitted_thinking.filter(|_| assistant) {
-                        thinking_chip_count += 1;
-                        return Some(thinking_line(thinking_key(i), None, Some(duration)));
+                            .unwrap_or_else(|| format!("thinking-{i}"));
+                        return Some(thinking_line(key, &run, animate));
                     }
                     let content = dispatch::render_identity_group_part(
                         message,
@@ -293,25 +269,100 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
     }
 }
 
-/// One thinking line: the `thinking` badge, the token count while estimates
-/// exist (rolling as they stream in when `animate`), and, once the omitted
-/// thinking block arrives, how long the thinking took. `completed` is the
-/// block's `thinking_duration_ms`: `Some(None)` when it arrived without one.
-fn thinking_line(key: String, tokens: Option<(i64, bool)>, completed: Option<Option<u64>>) -> Html {
-    html! {
-        <div {key} class="grouped-message-part thinking-pulse-group">
+fn is_thinking(facts: &FrameFacts) -> bool {
+    facts.thinking_tokens.is_some() || facts.bare_thinking.is_some()
+}
+
+/// Consecutive thinking frames in a reply — `thinking_tokens` estimates and
+/// thinking-only assistant frames, in any order — summed into one line.
+#[derive(Debug, PartialEq)]
+pub(super) struct ThinkingRun {
+    /// Sum over estimate bursts of each burst's peak (estimates within a burst
+    /// are cumulative; a thinking block ends the burst). `None` without any.
+    pub tokens: Option<i64>,
+    /// Whether any thinking block arrived, i.e. some thinking finished.
+    pub completed: bool,
+    /// Summed `thinking_duration_ms` of the blocks that carried one.
+    pub duration_ms: Option<u64>,
+    /// Visible thinking text, one entry per block that had any.
+    pub texts: Vec<String>,
+    /// Index of the run's last frame.
+    pub last: usize,
+    /// The run ends on an estimate, so it may still be counting.
+    pub ends_with_estimate: bool,
+}
+
+impl ThinkingRun {
+    pub(super) fn collect(
+        messages: &[RenderedMessage],
+        first: usize,
+        agent_type: shared::AgentType,
+    ) -> Self {
+        let mut run = ThinkingRun {
+            tokens: None,
+            completed: false,
+            duration_ms: None,
+            texts: Vec::new(),
+            last: first,
+            ends_with_estimate: false,
+        };
+        let mut burst_peak = 0;
+        for (index, message) in messages.iter().enumerate().skip(first) {
+            let facts = message.facts(agent_type);
+            if let Some(tokens) = facts.thinking_tokens {
+                burst_peak = burst_peak.max(tokens);
+                run.tokens = Some(run.tokens.unwrap_or(0));
+                run.ends_with_estimate = true;
+            } else if let Some(block) = &facts.bare_thinking {
+                run.tokens = run.tokens.map(|sum| sum + burst_peak);
+                burst_peak = 0;
+                run.completed = true;
+                if let Some(ms) = block.duration_ms {
+                    run.duration_ms = Some(run.duration_ms.unwrap_or(0) + ms);
+                }
+                run.texts.extend(block.text.clone());
+                run.ends_with_estimate = false;
+            } else {
+                break;
+            }
+            run.last = index;
+        }
+        run.tokens = run.tokens.map(|sum| sum + burst_peak);
+        run
+    }
+}
+
+/// One thinking line: the `thinking` badge, the summed token count (rolling
+/// as estimates stream in when `animate`), and, once thinking finished, how
+/// long it took. Visible thinking text folds under the line, collapsed.
+pub(super) fn thinking_line(key: String, run: &ThinkingRun, animate: bool) -> Html {
+    let line = html! {
+        <>
             <span class="message-type-badge thinking">{ "thinking" }</span>
-            if let Some((peak, animate)) = tokens.filter(|(peak, _)| *peak > 0) {
-                <span class="message-count" title={format!("~{peak} thinking tokens")}>
-                    <crate::components::CountUp target={peak} start={peak} {animate} suffix={" tokens"} compact={true} />
+            if let Some(total) = run.tokens.filter(|total| *total > 0) {
+                <span class="message-count" title={format!("~{total} thinking tokens")}>
+                    <crate::components::CountUp target={total} start={total} {animate} suffix={" tokens"} compact={true} />
                 </span>
             }
-            if let Some(duration) = completed {
+            if run.completed {
                 <span class="thinking-completed">
-                    { thinking_completed_text(duration) }
+                    { thinking_completed_text(super::renderers::shown_thinking_duration(run.duration_ms)) }
                 </span>
             }
-        </div>
+        </>
+    };
+    if run.texts.is_empty() {
+        return html! {
+            <div {key} class="grouped-message-part thinking-pulse-group">{ line }</div>
+        };
+    }
+    html! {
+        <details {key} class="grouped-message-part thinking-run">
+            <summary class="thinking-pulse-group">{ line }</summary>
+            <div class="thinking-content">
+                { crate::components::markdown::linkify_urls(&run.texts.join("\n\n")) }
+            </div>
+        </details>
     }
 }
 

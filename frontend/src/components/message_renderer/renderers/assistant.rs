@@ -263,23 +263,43 @@ pub fn render_live_assistant(
     }
 }
 
-/// `Some(thinking_duration_ms)` when this message would render nothing but an
-/// omitted thinking box: its only block is thinking with blank text, and it
-/// has none of the other things [`render_assistant_message_content`] shows
-/// (interrupted/resumed badges, an API error, a sign-in action). Only such a
-/// message can be folded onto the thinking chip's line without losing anything.
-pub(crate) fn bare_omitted_thinking(msg: &AssistantMessage) -> Option<Option<u64>> {
+/// Durations below this are frame gaps, not thinking time, and aren't shown.
+const MIN_SHOWN_THINKING_MS: u64 = 100;
+
+/// `duration_ms` if it is long enough to be worth showing.
+pub(crate) fn shown_thinking_duration(duration_ms: Option<u64>) -> Option<u64> {
+    duration_ms.filter(|ms| *ms >= MIN_SHOWN_THINKING_MS)
+}
+
+/// A message that holds a single thinking block and nothing else.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BareThinking {
+    /// The visible thinking text, trimmed; `None` when the model omitted it.
+    pub text: Option<String>,
+    pub duration_ms: Option<u64>,
+}
+
+/// `Some` when this message would render nothing but its thinking block: the
+/// only block is thinking, and it has none of the other things
+/// [`render_assistant_message_content`] shows (interrupted/resumed badges, an
+/// API error, a sign-in action). Only such a message can join the thinking
+/// line without losing anything.
+pub(crate) fn bare_thinking(msg: &AssistantMessage) -> Option<BareThinking> {
     let nothing_else = AssistantCompletionState::for_message(msg).is_empty()
         && msg.api_error.is_none()
         && msg.error.is_none();
     match msg.message.content.as_slice() {
-        [ContentBlock::Thinking(block)]
-            if nothing_else && !utils::is_non_blank(&block.thinking) =>
-        {
-            Some(msg.thinking_duration_ms)
-        }
+        [ContentBlock::Thinking(block)] if nothing_else => Some(BareThinking {
+            text: utils::is_non_blank(&block.thinking)
+                .then(|| trim_thinking(&block.thinking).to_string()),
+            duration_ms: msg.thinking_duration_ms,
+        }),
         _ => None,
     }
+}
+
+fn trim_thinking(text: &str) -> &str {
+    text.trim_matches(['\r', '\n']).trim_end()
 }
 
 pub fn render_assistant_message_content(
@@ -407,7 +427,7 @@ fn render_block(
                 <div class="thinking-block claude-thinking-block">
                     <div class="thinking-heading">
                         <span class="thinking-label" title={sig_title}>{ "thinking" }</span>
-                        if let Some(duration) = thinking_duration_ms {
+                        if let Some(duration) = shown_thinking_duration(thinking_duration_ms) {
                             <span class="thinking-duration">{ format!("thought for {}", shared::fmt::format_duration(duration)) }</span>
                         }
                     </div>
@@ -416,7 +436,7 @@ fn render_block(
                             { "thinking omitted" }
                         </div>
                     } else {
-                        <div class="thinking-content">{ crate::components::markdown::linkify_urls(th.thinking.trim_matches(['\r', '\n']).trim_end()) }</div>
+                        <div class="thinking-content">{ crate::components::markdown::linkify_urls(trim_thinking(&th.thinking)) }</div>
                     }
                 </div>
             }
