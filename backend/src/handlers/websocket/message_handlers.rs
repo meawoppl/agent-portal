@@ -469,6 +469,13 @@ fn handle_agent_output_inner(
     } else {
         None
     };
+    if let Some(session_id) = db_session_id.filter(|_| seq.is_some()) {
+        if session_manager.tracks_scheduled_run(session_id) {
+            if let Some((id, status)) = super::scheduled_report::from_output(agent_type, &content) {
+                crate::scheduled_runs::record_report(conn, session_id, id, status)?;
+            }
+        }
+    }
     // Insert the message FIRST so the live broadcast's `meta` carries the
     // server-assigned `created_at` the historical-read path would surface
     // (closes #784 — silent data-loss on reconnect when the frontend used

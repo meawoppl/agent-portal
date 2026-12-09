@@ -474,6 +474,7 @@ mod tests {
     #[test]
     fn scheduled_run_started_roundtrip() {
         let msg = LauncherToServer::ScheduledRunStarted {
+            report_required: false,
             task_id: Uuid::nil(),
             session_id: Uuid::nil(),
             run_id: Some(Uuid::new_v4()),

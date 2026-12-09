@@ -250,6 +250,8 @@ pub enum LauncherToServer {
     ScheduledRunStarted {
         task_id: Uuid,
         session_id: Uuid,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        report_required: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_id: Option<Uuid>,
     },

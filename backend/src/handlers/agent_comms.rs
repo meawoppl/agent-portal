@@ -759,6 +759,33 @@ pub async fn show_document(
     }))
 }
 
+/// Record the final outcome from the token bound to the running session.
+pub async fn post_scheduled_report(
+    State(app_state): State<Arc<AppState>>,
+    Path(session_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(req): Json<shared::api::ScheduledReportRequest>,
+) -> Result<StatusCode, AppError> {
+    let bearer = crate::auth::bearer_token(&headers).ok_or(AppError::Unauthorized)?;
+    let mut conn = app_state.conn()?;
+    let verified = crate::handlers::proxy_tokens::verify_and_get_user_with_token(
+        &app_state, &mut conn, bearer,
+    )?;
+    if verified.token.session_id != Some(session_id) {
+        return Err(AppError::Forbidden);
+    }
+    if !crate::scheduled_runs::record_report(&mut conn, session_id, req.run_id, req.status)? {
+        return Err(AppError::Conflict(
+            "No matching open run or outcome was already reported",
+        ));
+    }
+    drop(conn);
+    app_state
+        .session_manager
+        .try_end_scheduled_run(session_id, &app_state.db_pool);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `POST /api/agent/sessions/{id}/progress` — `agent-portal progress`. Creates,
 /// updates, or clears one of the session's live progress bars and pushes the
 /// resulting set to its web clients. Restricted to owners/editors: a viewer

@@ -222,7 +222,7 @@ fn run_cells(run: &ScheduledTaskRun) -> Html {
                 } else if run.active {
                     <span class="schedule-run-live">{ "Running" }</span>
                 } else if let Some(outcome) = run.outcome {
-                    { run_status(outcome) }
+                    { run_status(outcome, run.reported_success) }
                 } else {
                     { "Outcome unavailable" }
                 }
@@ -240,14 +240,17 @@ fn run_cells(run: &ScheduledTaskRun) -> Html {
     }
 }
 
-fn run_status(outcome: ScheduledRunOutcome) -> Html {
-    let (label, class) = match outcome {
-        ScheduledRunOutcome::Finished => ("Finished", ""),
-        ScheduledRunOutcome::TimedOut => ("Timed out", "schedule-run-awaiting"),
-        ScheduledRunOutcome::Errored => ("Errored", "settings-error"),
-        ScheduledRunOutcome::Crashed => ("Crashed", "settings-error"),
-        ScheduledRunOutcome::Cancelled => ("Cancelled", ""),
-        ScheduledRunOutcome::Unknown => ("Unknown outcome", ""),
+fn run_status(outcome: ScheduledRunOutcome, reported_success: Option<bool>) -> Html {
+    let (label, class) = match (outcome, reported_success) {
+        (ScheduledRunOutcome::Finished, Some(true)) => ("Succeeded", ""),
+        (ScheduledRunOutcome::Errored, Some(false)) => ("Reported failure", "settings-error"),
+        (ScheduledRunOutcome::MissingReport, _) => ("Missing report", "settings-error"),
+        (ScheduledRunOutcome::Finished, _) => ("Finished", ""),
+        (ScheduledRunOutcome::TimedOut, _) => ("Timed out", "schedule-run-awaiting"),
+        (ScheduledRunOutcome::Errored, _) => ("Errored", "settings-error"),
+        (ScheduledRunOutcome::Crashed, _) => ("Crashed", "settings-error"),
+        (ScheduledRunOutcome::Cancelled, _) => ("Cancelled", ""),
+        (ScheduledRunOutcome::Unknown, _) => ("Unknown outcome", ""),
     };
     html! { <span class={class}>{ label }</span> }
 }

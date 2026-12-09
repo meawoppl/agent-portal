@@ -245,6 +245,8 @@ diesel::table! {
         last_turn_at -> Nullable<Timestamp>,
         #[max_length = 64]
         stop_reason -> Nullable<Varchar>,
+        report_required -> Bool,
+        reported_success -> Nullable<Bool>,
     }
 }
 

@@ -584,6 +584,7 @@ fn run_info(r: &RunRecord, live: Option<&(Session, bool)>) -> ScheduledTaskRun {
         outcome: r.outcome.as_deref().and_then(|o| o.parse().ok()),
         turns: r.turns.and_then(|t| u32::try_from(t).ok()),
         exit_code: r.exit_code,
+        reported_success: r.reported_success,
     }
 }
 
@@ -603,6 +604,7 @@ fn session_run_info(s: &Session, awaiting_permission: bool) -> ScheduledTaskRun 
         outcome: None,
         turns: None,
         exit_code: None,
+        reported_success: None,
     }
 }
 
@@ -724,6 +726,7 @@ mod tests {
             exit_code: outcome.map(|_| 0),
             outcome: outcome.map(str::to_string),
             turns: outcome.map(|_| 1),
+            reported_success: None,
         }
     }
 

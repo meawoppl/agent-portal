@@ -1,5 +1,6 @@
 pub(crate) mod browser_redaction;
 mod claude_cost;
+mod scheduled_report;
 use tracing::Instrument;
 mod continuations;
 pub mod launcher_socket;

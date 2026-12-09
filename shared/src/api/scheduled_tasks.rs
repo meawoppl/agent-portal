@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub enum ScheduledRunOutcome {
     /// The task's turn completed and the run ended on its own.
     Finished,
+    MissingReport,
     /// The run was ended at its `max_runtime` cap.
     TimedOut,
     /// The agent reported an error (auth failure, rate limit, failed turn).
@@ -27,6 +28,7 @@ impl ScheduledRunOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Finished => "finished",
+            Self::MissingReport => "missing_report",
             Self::TimedOut => "timed_out",
             Self::Errored => "errored",
             Self::Crashed => "crashed",
@@ -41,6 +43,7 @@ impl std::str::FromStr for ScheduledRunOutcome {
     fn from_str(s: &str) -> Result<Self, ()> {
         Ok(match s {
             "finished" => Self::Finished,
+            "missing_report" => Self::MissingReport,
             "timed_out" => Self::TimedOut,
             "errored" => Self::Errored,
             "crashed" => Self::Crashed,
@@ -147,6 +150,8 @@ pub struct ScheduledTaskRun {
     pub turns: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_success: Option<bool>,
 }
 
 /// Response for `GET /api/scheduled-tasks/{id}/runs`, newest first.
@@ -174,4 +179,23 @@ pub struct UpcomingScheduledTasksResponse {
     pub occurrences: Vec<ScheduledTaskOccurrence>,
     /// True when the safety ceiling was reached. The UI must disclose this.
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduledReportStatus {
+    Success,
+    Failure,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct ScheduledReportRequest {
+    pub run_id: uuid::Uuid,
+    pub status: ScheduledReportStatus,
+}
+
+pub fn scheduled_report_instructions(run: uuid::Uuid) -> String {
+    format!(
+        "Report the outcome as your final action. Run `agent-portal schedule report --run {run} --status success` if the task succeeded, or use `--status failure` if it failed or was blocked. If you cannot use the shell or the command fails, end your visible reply with exactly one of these lines (choose the correct outcome):\nPORTAL_SCHEDULE_REPORT {run} success\nPORTAL_SCHEDULE_REPORT {run} failure"
+    )
 }
