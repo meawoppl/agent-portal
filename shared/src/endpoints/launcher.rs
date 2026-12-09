@@ -452,6 +452,9 @@ pub enum ServerToLauncher {
     /// Sync scheduled task definitions to the launcher
     ScheduleSync { tasks: Vec<ScheduledTaskConfig> },
 
+    /// Request one extra firing without changing the recurring schedule.
+    RunScheduledTask { task_id: Uuid },
+
     /// Sync one-shot hard-limit continuations to the launcher.
     ContinuationSync {
         continuations: Vec<ContinuationConfig>,

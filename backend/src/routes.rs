@@ -492,6 +492,10 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             get(handlers::scheduled_tasks::upcoming_tasks_handler),
         )
         .route(
+            "/api/scheduled-tasks/{id}/run-now",
+            post(handlers::scheduled_tasks::run_task_now),
+        )
+        .route(
             "/api/scheduled-tasks/{id}/runs",
             get(handlers::scheduled_tasks::list_runs_handler),
         )

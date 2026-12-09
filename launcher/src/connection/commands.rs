@@ -535,6 +535,7 @@ pub(super) async fn handle_message(
                 warn!("Failed to send install agent result");
             }
         }
+        ServerToLauncher::RunScheduledTask { task_id } => scheduler.request_run(task_id),
         ServerToLauncher::ScheduleSync { tasks } => {
             info!("Received ScheduleSync with {} task(s)", tasks.len());
             scheduler.update_tasks(tasks);
