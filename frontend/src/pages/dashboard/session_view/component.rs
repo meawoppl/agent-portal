@@ -892,9 +892,7 @@ impl Component for SessionView {
                 self.scroll_listener = Some(closure);
             }
 
-            if self.should_autoscroll {
-                element.set_scroll_top(element.scroll_height());
-            }
+            self.follow_transcript_tail(&element);
         }
     }
 
@@ -1052,10 +1050,8 @@ impl Component for SessionView {
             }
             SessionViewMsg::LiveStatusRendered => {
                 // The strip can change the tail height without rendering this view.
-                if self.should_autoscroll {
-                    if let Some(element) = self.messages_ref.cast::<Element>() {
-                        element.set_scroll_top(element.scroll_height());
-                    }
+                if let Some(element) = self.messages_ref.cast::<Element>() {
+                    self.follow_transcript_tail(&element);
                 }
                 false
             }
@@ -1687,7 +1683,7 @@ impl Component for SessionView {
                     <div class="session-view-chat">
                         <div class="session-view-scroll-area">
                             <ContextProvider<CredentialPromptHost> context={CredentialPromptHost(self.credential_prompt_host.clone())}>
-                            <div class="session-view-messages" ref={self.messages_ref.clone()}>
+                            <div class={classes!("session-view-messages", is_tailing.then_some("is-tailing"))} ref={self.messages_ref.clone()}>
                                 if let Some(source_id) = ctx.props().session.forked_from_session_id {
                                     <div class="fork-lineage-card">
                                         { "Forked from " }
@@ -1838,6 +1834,19 @@ impl Component for SessionView {
 
 // Helper methods extracted from the main impl
 impl SessionView {
+    fn follow_transcript_tail(&self, element: &Element) {
+        if !self.should_autoscroll {
+            return;
+        }
+
+        // Thinking ticks and stream updates can repaint without changing the
+        // transcript height. Leave the scroll offset alone on those renders.
+        let bottom = element.scroll_height() - element.client_height();
+        if bottom - element.scroll_top() > 1 {
+            element.set_scroll_top(bottom);
+        }
+    }
+
     /// This session's key on the portal hosting it; every callback the
     /// dashboard files per-session state under carries it.
     fn session_key(ctx: &Context<Self>) -> SessionKey {

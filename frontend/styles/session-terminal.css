@@ -545,6 +545,12 @@
     overscroll-behavior: contain; /* Prevent iOS rubber-banding from escaping this container */
 }
 
+/* While following the tail, only the session view positions the scrollport.
+   Reading older messages still uses the browser's normal scroll anchoring. */
+.session-view-messages.is-tailing {
+    overflow-anchor: none;
+}
+
 /* Floating "Jump to live" pill shown when the user has scrolled up.
    Clicking it re-arms auto-tailing and snaps the messages view to bottom. */
 .jump-to-live-pill {
