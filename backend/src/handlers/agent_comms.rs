@@ -150,7 +150,7 @@ pub async fn peek_agent_messages(
     let mut conn = app_state.conn()?;
     use crate::schema::{messages, pending_permission_requests, session_members, sessions};
 
-    // Authorize: the caller must be a member of the target session.
+    // Authorize: the caller must own or edit the target session.
     let session: Session = sessions::table
         .inner_join(session_members::table.on(session_members::session_id.eq(sessions::id)))
         .filter(sessions::id.eq(target_id))
@@ -436,16 +436,10 @@ pub async fn send_agent_message(
     }
 
     let mut conn = app_state.conn()?;
-    use crate::schema::{session_members, sessions};
+    use crate::schema::sessions;
 
-    // Authorize: the caller must be a member of the target session.
-    let session: Session = sessions::table
-        .inner_join(session_members::table.on(session_members::session_id.eq(sessions::id)))
-        .filter(sessions::id.eq(target_id))
-        .filter(session_members::user_id.eq(user_id))
-        .select(Session::as_select())
-        .first(&mut conn)
-        .map_err(|_| AppError::NotFound("session"))?;
+    let session =
+        crate::handlers::session_access::verify_session_mutator(&mut conn, target_id, user_id)?;
 
     // Attribute the message so the recipient knows where it came from. Agent
     // senders get an explicit portal event payload; the proxy converts it to
@@ -528,7 +522,7 @@ pub struct ShowMediaQuery {
 /// any live web clients.
 ///
 /// Auth mirrors `send_agent_message`: dual cookie/Bearer, same-user, and the
-/// caller must be a member of the target session.
+/// caller must own or edit the target session.
 pub async fn show_media(
     State(app_state): State<Arc<AppState>>,
     Path(target_id): Path<Uuid>,
@@ -568,7 +562,8 @@ pub async fn show_media(
     }
 
     let mut conn = app_state.conn()?;
-    let session = member_session(&mut conn, target_id, user_id)?;
+    let session =
+        crate::handlers::session_access::verify_session_mutator(&mut conn, target_id, user_id)?;
 
     let filename =
         shared::strings::trimmed_non_blank(query.filename.as_deref()).map(str::to_string);
@@ -659,22 +654,6 @@ pub async fn show_media(
     }))
 }
 
-/// The target session, if the caller is one of its members.
-fn member_session(
-    conn: &mut diesel::PgConnection,
-    target_id: Uuid,
-    user_id: Uuid,
-) -> Result<Session, AppError> {
-    use crate::schema::{session_members, sessions};
-    sessions::table
-        .inner_join(session_members::table.on(session_members::session_id.eq(sessions::id)))
-        .filter(sessions::id.eq(target_id))
-        .filter(session_members::user_id.eq(user_id))
-        .select(Session::as_select())
-        .first(conn)
-        .map_err(|_| AppError::NotFound("session"))
-}
-
 /// Persist a portal message to a session's transcript (durability and
 /// reconnect replay, with secret redaction) and broadcast it to the session's
 /// live web clients. Broadcast is best-effort; persistence is the guarantee.
@@ -744,7 +723,8 @@ pub async fn show_document(
     }
 
     let mut conn = app_state.conn()?;
-    let session = member_session(&mut conn, target_id, user_id)?;
+    let session =
+        crate::handlers::session_access::verify_session_mutator(&mut conn, target_id, user_id)?;
 
     let portal = PortalMessage::with_content(vec![PortalContent::Document {
         markdown: request.markdown,

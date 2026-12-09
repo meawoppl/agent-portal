@@ -313,7 +313,7 @@ mod tests {
     }
     #[tokio::test]
     async fn home_websocket_account_binding_rejects_switched_cookie() {
-        use tower_cookies::{Cookie, Cookies};
+        use tower_cookies::Cookies;
         let Some(pool) = crate::test_support::shared_pool() else {
             return;
         };
@@ -323,10 +323,9 @@ mod tests {
         let second = crate::test_support::insert_user(&mut conn, "ws-account-second");
         let cookie = |user: uuid::Uuid| {
             let cookies = Cookies::default();
-            cookies.signed(&state.cookie_key).add(Cookie::new(
-                shared::protocol::SESSION_COOKIE_NAME,
-                user.to_string(),
-            ));
+            cookies
+                .signed(&state.cookie_key)
+                .add(crate::auth::web_session::cookie(user, true));
             format!(
                 "{}={}",
                 shared::protocol::SESSION_COOKIE_NAME,
@@ -392,7 +391,7 @@ mod tests {
             DeviceCodeResponse, DeviceFlowPollRequest, FederationPolicy,
             LinkedClientEnrollmentRequest, LinkedClientPollResponse, LinkedClientRefreshResponse,
         };
-        use tower_cookies::{Cookie, Cookies};
+        use tower_cookies::Cookies;
         let _guard = super::super::TEST_POLICY_LOCK.lock().await;
         let Some(pool) = crate::test_support::shared_pool() else {
             return;
@@ -416,10 +415,9 @@ mod tests {
             .execute(&mut conn)
             .unwrap();
         let cookies = Cookies::default();
-        cookies.signed(&state.cookie_key).add(Cookie::new(
-            shared::protocol::SESSION_COOKIE_NAME,
-            user.id.to_string(),
-        ));
+        cookies
+            .signed(&state.cookie_key)
+            .add(crate::auth::web_session::cookie(user.id, true));
         let login_cookie = format!(
             "{}={}",
             shared::protocol::SESSION_COOKIE_NAME,

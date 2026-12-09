@@ -280,6 +280,11 @@ pub async fn run_launcher_loop(
                     .iter()
                     .any(|cap| cap == shared::SERVER_CAPABILITY_DURABLE_LAUNCH);
                 scheduler.set_durable_launch_epoch(durable_launch.then_some(daemon_epoch));
+                scheduler.reconnect_continuations(
+                    server_capabilities
+                        .iter()
+                        .any(|cap| cap == shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS),
+                );
                 supervisor.reconnect();
                 if durable_launch {
                     supervisor.replay_durable_launches();
@@ -368,8 +373,10 @@ pub async fn run_launcher_loop(
                                     supervisor.observe(&msg);
                                     if matches!(&msg, ServerToLauncher::LaunchOperationReceipt {
                                         result: shared::DurableLaunchResult::Retry, ..
+                                    } | ServerToLauncher::ContinuationReceipt {
+                                        receipt: shared::ContinuationReceipt::Retry, ..
                                     }) {
-                                        warn!("Durable launch receipt unavailable; reconnecting");
+                                        warn!("Launcher operation receipt unavailable; reconciling after reconnect");
                                         break;
                                     }
                                     // A heartbeat echo proves the control socket

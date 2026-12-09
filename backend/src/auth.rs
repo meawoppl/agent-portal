@@ -1,3 +1,5 @@
+pub(crate) mod web_session;
+
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap};
@@ -47,12 +49,7 @@ fn load_cookie_user(
 ) -> Result<User, AppError> {
     use crate::schema::users;
 
-    let cookie = cookies
-        .signed(&app_state.cookie_key)
-        .get(shared::protocol::SESSION_COOKIE_NAME)
-        .ok_or(AppError::Unauthorized)?;
-
-    let user_id: Uuid = cookie.value().parse().map_err(|_| AppError::Unauthorized)?;
+    let user_id = web_session::user_id(cookies, &app_state.cookie_key)?;
     users::table
         .find(user_id)
         .first::<User>(conn)
@@ -277,7 +274,6 @@ mod tests {
     use crate::models::NewUser;
     use crate::schema::{proxy_auth_tokens, users};
     use axum::http::{header::AUTHORIZATION, HeaderValue};
-    use tower_cookies::Cookie;
 
     #[tokio::test]
     async fn spawn_consent_requires_cookie_even_in_dev_and_rejects_bearer_and_stale_account() {
@@ -398,10 +394,9 @@ mod tests {
 
     fn signed_cookie(app_state: &AppState, user_id: Uuid) -> Cookies {
         let cookies = Cookies::default();
-        cookies.signed(&app_state.cookie_key).add(Cookie::new(
-            shared::protocol::SESSION_COOKIE_NAME,
-            user_id.to_string(),
-        ));
+        cookies
+            .signed(&app_state.cookie_key)
+            .add(crate::auth::web_session::cookie(user_id, true));
         cookies
     }
 

@@ -53,6 +53,7 @@ pub const LAUNCHER_CAPABILITY_SUMMARIZE: &str = "launcher.summarize_v1";
 /// the 30 s heartbeat. Launchers never send the frame without seeing it.
 pub const SERVER_CAPABILITY_SYSTEM_STATS: &str = "server.system_stats";
 pub const SERVER_CAPABILITY_DURABLE_LAUNCH: &str = "server.durable_launch";
+pub const SERVER_CAPABILITY_CONTINUATION_RECEIPTS: &str = "server.continuation_receipts";
 
 /// Default git-worktree branch shape for unnamed worktree launches:
 /// `session-<YYYYMMDD-HHMMSS>`. Single source of truth shared by the backend

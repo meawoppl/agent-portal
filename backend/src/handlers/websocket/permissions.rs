@@ -24,18 +24,15 @@ pub fn handle_permission_request(
             Ok(mut conn) => {
                 use crate::schema::pending_permission_requests;
 
-                let suggestions_json = if permission_suggestions.is_empty() {
-                    None
-                } else {
-                    Some(serde_json::to_value(&permission_suggestions).unwrap_or_default())
-                };
+                let suggestions = (!permission_suggestions.is_empty())
+                    .then(|| crate::db::jsonb::JsonVec(permission_suggestions.clone()));
 
                 let new_request = crate::models::NewPendingPermissionRequest {
                     session_id,
                     request_id: request_id.clone(),
                     tool_name: tool_name.clone(),
                     input: input.clone(),
-                    permission_suggestions: suggestions_json.clone(),
+                    permission_suggestions: suggestions.clone(),
                 };
 
                 if let Err(e) = diesel::insert_into(pending_permission_requests::table)
@@ -46,7 +43,7 @@ pub fn handle_permission_request(
                         pending_permission_requests::request_id.eq(&request_id),
                         pending_permission_requests::tool_name.eq(&tool_name),
                         pending_permission_requests::input.eq(&input),
-                        pending_permission_requests::permission_suggestions.eq(suggestions_json),
+                        pending_permission_requests::permission_suggestions.eq(suggestions),
                         pending_permission_requests::created_at.eq(diesel::dsl::now),
                     ))
                     .execute(&mut conn)
@@ -273,7 +270,7 @@ pub fn replay_pending_permission(db_pool: &DbPool, session_id: Uuid, tx: &WebCli
 
         let suggestions: Vec<shared::PermissionSuggestion> = pending
             .permission_suggestions
-            .and_then(|v| serde_json::from_value(v).ok())
+            .map(|suggestions| suggestions.0)
             .unwrap_or_default();
 
         let _ = tx.send(ServerToClient::PermissionRequest {

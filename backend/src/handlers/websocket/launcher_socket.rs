@@ -541,6 +541,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
             capabilities: vec![
                 shared::SERVER_CAPABILITY_SYSTEM_STATS.into(),
                 shared::SERVER_CAPABILITY_DURABLE_LAUNCH.into(),
+                shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS.into(),
             ],
             success: true,
             launcher_id,
@@ -1214,6 +1215,36 @@ fn handle_launcher_message(
                     client_msg_id: None,
                 },
                 scheduled_run,
+            );
+        }
+        LauncherToServer::ApplyContinuation {
+            continuation_id,
+            session_id,
+        } => {
+            use crate::errors::AppError;
+            use shared::ContinuationReceipt;
+
+            let receipt = match app_state.session_manager.enqueue_continuation(
+                &app_state.db_pool,
+                session_id,
+                super::continuations::ContinuationInput {
+                    id: continuation_id,
+                    launcher_id,
+                    user_id,
+                },
+            ) {
+                Ok(result) => ContinuationReceipt::Applied {
+                    input_seq: result.seq,
+                },
+                Err(AppError::Forbidden | AppError::NotFound(_)) => ContinuationReceipt::Rejected,
+                Err(_) => ContinuationReceipt::Retry,
+            };
+            app_state.session_manager.send_to_launcher(
+                &launcher_id,
+                ServerToLauncher::ContinuationReceipt {
+                    continuation_id,
+                    receipt,
+                },
             );
         }
         LauncherToServer::ContinuationFired {

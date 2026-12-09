@@ -162,7 +162,7 @@ pub struct Session {
     /// `last_activity`, agent output does not advance this timestamp.
     pub last_messaged_at: NaiveDateTime,
     #[serde(skip)]
-    pub history_restore: Option<serde_json::Value>,
+    pub history_restore: Option<crate::db::jsonb::HistoryRestoreJson>,
     pub spawned_by: Option<Uuid>,
     pub spawn_depth: i32,
     #[serde(skip)]
@@ -427,7 +427,7 @@ pub struct PendingPermissionRequest {
     pub request_id: String,
     pub tool_name: String,
     pub input: serde_json::Value,
-    pub permission_suggestions: Option<serde_json::Value>,
+    pub permission_suggestions: Option<JsonVec<shared::PermissionSuggestion>>,
     pub created_at: NaiveDateTime,
 }
 
@@ -438,7 +438,7 @@ pub struct NewPendingPermissionRequest {
     pub request_id: String,
     pub tool_name: String,
     pub input: serde_json::Value,
-    pub permission_suggestions: Option<serde_json::Value>,
+    pub permission_suggestions: Option<JsonVec<shared::PermissionSuggestion>>,
 }
 
 // ============================================================================
@@ -612,6 +612,8 @@ pub struct SessionContinuation {
     /// default) or `"overloaded"` (auto-retry after a transient 529). See
     /// `shared::CONTINUATION_REASON_*`.
     pub reason: String,
+    #[serde(skip)]
+    pub applied_input_seq: Option<i64>,
 }
 
 #[derive(Debug, Insertable)]
