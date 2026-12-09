@@ -1540,9 +1540,9 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
 name = "claude-codes"
-version = "2.1.340"
+version = "2.1.341"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb6395846e12a87d97762b56da6a5bc47686c5d8259b7a7a323c63f64ceb498f"
+checksum = "7885ef5550fce30e330ec13022ee9d6aa144838052e4f6e624cd226e1f9153f3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1643,9 +1643,9 @@ dependencies = [
 
 [[package]]
 name = "codex-codes"
-version = "0.169.25"
+version = "0.169.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c14ab81fcbeb8d2b82485e0c94fe8e6cfaf4b6ef404766f5a011e6586d45fc8b"
+checksum = "6a38f1c0f399be9b1d8b3bb20196c80ad8b1fda3b3c924dbecda56225d0adcc1"
 dependencies = [
  "log",
  "serde",
