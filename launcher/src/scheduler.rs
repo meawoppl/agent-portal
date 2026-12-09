@@ -103,6 +103,8 @@ pub struct Scheduler {
     /// injection. Keep its ID claimed until an authoritative sync omits it;
     /// an elapsed timeout is not evidence that retrying is safe.
     claimed_continuations: HashSet<Uuid>,
+    durable_continuations: bool,
+    awaiting_continuation_receipts: HashSet<Uuid>,
     /// Last session spawned per task, tracked locally so continue-mode firings
     /// resume the right conversation even within a single launcher connection.
     ///
@@ -123,6 +125,8 @@ impl Scheduler {
             pending_prompts: Vec::new(),
             continuations: Vec::new(),
             claimed_continuations: HashSet::new(),
+            durable_continuations: false,
+            awaiting_continuation_receipts: HashSet::new(),
             last_session_by_task: HashMap::new(),
         }
     }
@@ -194,6 +198,27 @@ impl Scheduler {
             .min()
     }
 
+    pub fn reconnect_continuations(&mut self, durable: bool) {
+        self.durable_continuations = durable;
+        if durable {
+            for id in self.awaiting_continuation_receipts.drain() {
+                self.claimed_continuations.remove(&id);
+            }
+        }
+    }
+
+    pub fn uses_continuation_receipt(&mut self, id: Uuid) -> bool {
+        if self.durable_continuations {
+            self.awaiting_continuation_receipts.insert(id);
+        }
+        self.durable_continuations
+    }
+
+    pub fn received_continuation_receipt(&mut self, id: Uuid) {
+        self.awaiting_continuation_receipts.remove(&id);
+        self.claimed_continuations.remove(&id);
+    }
+
     pub fn update_continuations(&mut self, continuations: Vec<ContinuationConfig>) {
         info!(
             "Continuation schedule updated: {} one-shot continuation(s)",
@@ -201,6 +226,8 @@ impl Scheduler {
         );
         let ids: HashSet<_> = continuations.iter().map(|c| c.id).collect();
         self.claimed_continuations.retain(|id| ids.contains(id));
+        self.awaiting_continuation_receipts
+            .retain(|id| ids.contains(id));
         self.continuations = continuations
             .into_iter()
             .filter(|c| !self.claimed_continuations.contains(&c.id))
@@ -948,6 +975,26 @@ mod tests {
         // Only the hub removing the pending ID retires the claim.
         scheduler.update_continuations(vec![]);
         assert!(scheduler.claimed_continuations.is_empty());
+    }
+
+    #[test]
+    fn reconnect_reclaims_an_unacknowledged_durable_continuation() {
+        let mut scheduler = Scheduler::new();
+        let due = continuation(Utc::now() - chrono::Duration::minutes(10));
+        scheduler.reconnect_continuations(true);
+        scheduler.update_continuations(vec![due.clone()]);
+        assert_eq!(scheduler.ready_continuations().len(), 1);
+        assert!(scheduler.uses_continuation_receipt(due.id));
+
+        scheduler.update_continuations(vec![due.clone()]);
+        assert!(scheduler.ready_continuations().is_empty());
+
+        scheduler.reconnect_continuations(true);
+        scheduler.update_continuations(vec![due.clone()]);
+        assert_eq!(scheduler.ready_continuations().len(), 1);
+        assert!(scheduler.uses_continuation_receipt(due.id));
+        scheduler.received_continuation_receipt(due.id);
+        assert!(!scheduler.awaiting_continuation_receipts.contains(&due.id));
     }
 
     fn continuation(reset_at: DateTime<Utc>) -> ContinuationConfig {

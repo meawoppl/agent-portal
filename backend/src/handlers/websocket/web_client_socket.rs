@@ -262,6 +262,7 @@ pub async fn handle_web_client_socket(
     app_state: Arc<AppState>,
     user_id: Uuid,
     linked: Option<crate::handlers::federation::LinkedAuth>,
+    browser_consent_until: Option<i64>,
 ) {
     use crate::operational_metrics::{SocketKind, SocketLifetime};
     let mut lifetime = SocketLifetime::new(SocketKind::Client);
@@ -302,6 +303,7 @@ pub async fn handle_web_client_socket(
         tx: &tx,
         user_id,
         initial_replay_limit,
+        browser_consent_until,
     };
 
     // Streaming output shares a two-second authorization window per socket;
@@ -464,6 +466,7 @@ struct WebClientCtx<'a> {
     tx: &'a WebClientSender,
     user_id: Uuid,
     initial_replay_limit: i64,
+    browser_consent_until: Option<i64>,
 }
 
 /// Refuse a viewer's mutation with a reply the browser shows. A silent drop
@@ -517,39 +520,52 @@ fn handle_web_client_message(
             reasoning_effort,
             client_msg_id,
         } => {
-            // Gate on editor/owner role — re-queried on each input so role
-            // revocations take effect immediately for already-connected viewers.
-            // See `session_access::is_session_mutator` for the layered rules.
-            if let Some(session_id) = *verified_session_id {
-                if !is_session_mutator(app_state, session_id, user_id) {
-                    if let Some(id) = client_msg_id {
-                        let _ = tx.send(ServerToClient::InputProgress {
-                            client_msg_id: id,
-                            stage: shared::InputDeliveryStage::Failed,
-                            message: Some("permission denied".to_string()),
-                            queued: false,
-                        });
-                    }
-                    let _ = tx.send(ServerToClient::Error {
-                        message: "You don't have permission to send input to this session"
-                            .to_string(),
-                    });
-                    return false;
-                }
+            let (Some(key), Some(session_id)) = (session_key.as_ref(), *verified_session_id) else {
+                reject_input(
+                    tx,
+                    client_msg_id,
+                    "Register this session before sending input.",
+                );
+                return false;
+            };
+            // Check every mutation so revocations take effect on open sockets.
+            if let Err(error) = app_state.conn().and_then(|mut conn| {
+                crate::handlers::session_access::verify_session_mutator(
+                    &mut conn, session_id, user_id,
+                )
+            }) {
+                let reason = match error {
+                    crate::errors::AppError::NotFound(_) | crate::errors::AppError::Forbidden =>
+                        "You don't have permission to send input to this session",
+                    _ => "Input was not sent: the session database is temporarily unavailable. Retry shortly.",
+                };
+                reject_input(tx, client_msg_id, reason);
+                return false;
             }
             // Idempotency gate (#1236): the outbox resends everything unacked
             // after a reconnect, so a resent id may already be tracked. Known
             // terminal → re-emit the terminal stage (idempotent ack) and stop;
             // known in-flight → drop the duplicate (the original's acks will
             // arrive); new → recorded in-flight, proceed.
-            if let (Some(id), Some(session_id)) = (client_msg_id, *verified_session_id) {
+            if let Some(id) = client_msg_id {
                 let verdict = match session_manager.check_and_record_input(session_id, id) {
                     // The in-memory tracker is empty after a backend restart;
                     // a pending_inputs row with this id proves the original
                     // was already accepted for delivery.
-                    DedupVerdict::New if pending_input_exists(db_pool, session_id, id) => {
-                        DedupVerdict::Duplicate(InputDeliveryState::InFlight)
-                    }
+                    DedupVerdict::New => match pending_input_exists(db_pool, session_id, id) {
+                        Ok(false) => DedupVerdict::New,
+                        Ok(true) => DedupVerdict::Duplicate(InputDeliveryState::InFlight),
+                        Err(_) => {
+                            // The original may already be durable. Refuse a second dispatch.
+                            session_manager.record_input_terminal(
+                                session_id,
+                                id,
+                                InputDeliveryState::Failed,
+                            );
+                            reject_input(tx, Some(id), "Could not verify prior delivery. Check the transcript before retrying.");
+                            return false;
+                        }
+                    },
                     v => v,
                 };
                 match verdict {
@@ -575,21 +591,10 @@ fn handle_web_client_message(
                     }
                 }
             }
-            // First delivery stage: the backend accepted the input frame. Later
-            // stages (ProxyReceived / AgentAccepted) come from the proxy ack
-            // path.
-            if let Some(id) = client_msg_id {
-                let _ = tx.send(ServerToClient::InputProgress {
-                    client_msg_id: id,
-                    stage: shared::InputDeliveryStage::ServerReceived,
-                    message: None,
-                    queued: false,
-                });
-            }
             handle_web_input(
                 ctx,
-                session_key,
-                *verified_session_id,
+                key,
+                session_id,
                 WebInput {
                     content,
                     send_mode,
@@ -659,33 +664,56 @@ fn handle_web_client_message(
             );
             false
         }
-        ClientToServer::PermissionResponse(shared::PermissionResponseFields {
-            request_id,
-            allow,
-            input,
-            permissions,
-            reason,
-        }) => {
-            if let (Some(ref key), Some(session_id)) = (session_key, *verified_session_id) {
-                // Approving/denying tool permissions decides whether the
-                // proxy executes the tool — that's a mutation, gate it.
-                if !is_session_mutator(app_state, session_id, user_id) {
-                    reject_viewer(tx, user_id, session_id, "answer permission requests");
+        msg @ (ClientToServer::PermissionResponse(_)
+        | ClientToServer::ManagedPermissionResponse { .. }) => {
+            use super::permissions::BrowserDecision;
+            let (Some(key), Some(session_id)) = (session_key.as_ref(), *verified_session_id) else {
+                return false;
+            };
+            if !is_session_mutator(app_state, session_id, user_id) {
+                reject_viewer(tx, user_id, session_id, "answer permission requests");
+                return false;
+            }
+            let answer = match msg {
+                ClientToServer::PermissionResponse(fields) => BrowserDecision::Ordinary(fields),
+                ClientToServer::ManagedPermissionResponse {
+                    request_id,
+                    decision,
+                } if ctx
+                    .browser_consent_until
+                    .is_some_and(|expires| chrono::Utc::now().timestamp() < expires)
+                    && app_state.managed_human_checkpoints =>
+                {
+                    BrowserDecision::Human {
+                        checkpoint: request_id,
+                        decision,
+                    }
+                }
+                _ => {
+                    let _ = tx.send(ServerToClient::Error { message: "Open the home portal in a signed-in browser to answer this managed checkpoint".into() });
                     return false;
                 }
-                handle_permission_response(
-                    session_manager,
-                    key,
-                    session_id,
-                    db_pool,
-                    request_id,
-                    allow,
-                    input,
-                    permissions,
-                    reason,
-                );
-            } else {
-                warn!("Web client tried to send PermissionResponse without verified session");
+            };
+            match handle_permission_response(
+                session_manager,
+                key,
+                session_id,
+                db_pool,
+                user_id,
+                answer,
+            ) {
+                Ok(true) => (),
+                Ok(false) => {
+                    let _ = tx.send(ServerToClient::Error {
+                        message: "This permission request is no longer active".into(),
+                    });
+                }
+                Err(e) => {
+                    warn!("Permission decision could not commit for {session_id}: {e:?}");
+                    let _ = tx.send(ServerToClient::Error {
+                        message: "The permission decision could not be recorded".into(),
+                    });
+                }
             }
             false
         }
@@ -755,6 +783,7 @@ fn handle_web_register(
         tx,
         user_id,
         initial_replay_limit,
+        ..
     } = ctx;
     let access = app_state.conn().and_then(|mut conn| {
         crate::handlers::session_access::verify_session_reader(&mut conn, session_id, user_id)
@@ -780,7 +809,7 @@ fn handle_web_register(
                 replay_after,
                 initial_replay_limit,
             ));
-            replay_pending_permission(db_pool, session_id, tx);
+            replay_pending_permission(session_manager, &key, db_pool, session_id, tx);
             false
         }
         Err(e) => {
@@ -804,18 +833,31 @@ fn pending_input_exists(
     db_pool: &crate::db::DbPool,
     session_id: Uuid,
     client_msg_id: Uuid,
-) -> bool {
+) -> Result<bool, crate::errors::AppError> {
     use crate::schema::pending_inputs;
-    let Ok(mut conn) = db_pool.get() else {
-        return false;
-    };
+    let mut conn = db_pool.get()?;
     diesel::select(diesel::dsl::exists(
         pending_inputs::table
             .filter(pending_inputs::session_id.eq(session_id))
             .filter(pending_inputs::client_msg_id.eq(client_msg_id)),
     ))
     .get_result::<bool>(&mut conn)
-    .unwrap_or(false)
+    .map_err(Into::into)
+}
+
+fn reject_input(tx: &WebClientSender, client_msg_id: Option<Uuid>, reason: &str) {
+    let frame = match client_msg_id {
+        Some(id) => ServerToClient::InputProgress {
+            client_msg_id: id,
+            stage: shared::InputDeliveryStage::Failed,
+            message: Some(reason.into()),
+            queued: false,
+        },
+        None => ServerToClient::Error {
+            message: reason.into(),
+        },
+    };
+    let _ = tx.send(frame);
 }
 
 struct WebInput {
@@ -827,8 +869,8 @@ struct WebInput {
 
 fn handle_web_input(
     ctx: WebClientCtx<'_>,
-    session_key: &Option<SessionId>,
-    verified_session_id: Option<Uuid>,
+    key: &SessionId,
+    session_id: Uuid,
     input: WebInput,
     user_id: Uuid,
 ) {
@@ -837,17 +879,6 @@ fn handle_web_input(
         db_pool,
         ..
     } = ctx;
-    let Some(ref key) = session_key else {
-        warn!("Web client tried to send ClaudeInput but no session_key set (not registered?)");
-        return;
-    };
-    let Some(session_id) = verified_session_id else {
-        warn!("Attempted ClaudeInput without verified session ownership");
-        return;
-    };
-
-    info!("Web client sending ClaudeInput to session: {}", key);
-
     // Track who sent this input so we can attribute the echoed user message
     if let Ok(mut conn) = db_pool.get() {
         let display_name: String = crate::handlers::helpers::user_display_name(&mut conn, user_id)
@@ -916,7 +947,7 @@ fn handle_web_input(
         }
     }
 
-    // Seq bump + best-effort persist + live delivery, shared with the
+    // Commit sequence and pending row before acknowledging acceptance, shared with the
     // agent-messaging send path (see SessionManager::enqueue_input).
     let client_msg_id = input.client_msg_id;
     let outcome = session_manager.enqueue_input(
@@ -932,29 +963,23 @@ fn handle_web_input(
     );
     if !outcome.durable {
         if let Some(id) = client_msg_id {
-            let _=ctx.tx.send(ServerToClient::InputProgress { client_msg_id:id, stage:shared::InputDeliveryStage::Failed,
-                message:Some("Input was not sent: secure persistence is temporarily unavailable. Retry shortly.".into()), queued:false });
-        } else {
-            let _ = ctx.tx.send(ServerToClient::Error {
-                message: "Input was not sent: secure persistence is temporarily unavailable."
-                    .into(),
-            });
+            session_manager.record_input_terminal(session_id, id, InputDeliveryState::Failed);
         }
+        reject_input(
+            ctx.tx,
+            client_msg_id,
+            "Input was not sent: secure persistence is temporarily unavailable. Retry shortly.",
+        );
         return;
     }
-    if !outcome.live {
-        info!("Agent for session '{key}' is offline; input held for its reconnect");
-        // Tell only the sender it is waiting for the agent, and only when it
-        // will really replay. Nothing is resent from here; the proxy's acks
-        // after it reconnects settle the row as usual.
-        if let (Some(id), true) = (client_msg_id, outcome.durable) {
-            let _ = ctx.tx.send(ServerToClient::InputProgress {
-                client_msg_id: id,
-                stage: shared::InputDeliveryStage::ServerReceived,
-                message: None,
-                queued: true,
-            });
-        }
+    if let Some(id) = client_msg_id {
+        tracing::debug!(%session_id, client_msg_id = %id, seq = outcome.seq, live = outcome.live, "browser input committed");
+        let _ = ctx.tx.send(ServerToClient::InputProgress {
+            client_msg_id: id,
+            stage: shared::InputDeliveryStage::ServerReceived,
+            message: None,
+            queued: !outcome.live,
+        });
     }
 }
 
@@ -1017,6 +1042,7 @@ mod viewer_rejection_tests {
             tx,
             user_id,
             initial_replay_limit: 0,
+            browser_consent_until: None,
         };
         handle_web_client_message(
             message,
@@ -1026,6 +1052,42 @@ mod viewer_rejection_tests {
             uploads,
             &mut None,
         );
+    }
+
+    #[test]
+    fn managed_decisions_require_home_browser_credentials_and_enabled_server() {
+        let Some(pool) = shared_pool() else { return };
+        let mut conn = pool.get().unwrap();
+        let owner = insert_user(&mut conn, "checkpoint-actor");
+        let session = insert_session(&mut conn, owner.id, "checkpoint-browser");
+        let mut state = test_app_state(pool);
+        for (expiry, enabled) in [(None, true), (Some(i64::MAX), false), (Some(0), true)] {
+            state.managed_human_checkpoints = enabled;
+            let (tx, mut rx) = super::super::session_manager::conn_channel(8);
+            let ctx = WebClientCtx {
+                app_state: &state,
+                session_manager: &state.session_manager,
+                db_pool: &state.db_pool,
+                tx: &tx,
+                user_id: owner.id,
+                initial_replay_limit: 0,
+                browser_consent_until: expiry,
+            };
+            handle_web_client_message(
+                ClientToServer::ManagedPermissionResponse {
+                    request_id: Uuid::new_v4().to_string(),
+                    decision: shared::HumanDecision::Allow,
+                },
+                ctx,
+                &mut Some(SessionId::from(session.id.to_string())),
+                &mut Some(session.id),
+                &mut HashMap::new(),
+                &mut None,
+            );
+            assert!(
+                matches!(rx.try_recv().unwrap(), ServerToClient::Error {message} if message.contains("signed-in browser"))
+            );
+        }
     }
 
     fn start(upload_id: &str) -> ClientToServer {
@@ -1233,6 +1295,7 @@ mod queued_input_tests {
             tx,
             user_id,
             initial_replay_limit: 0,
+            browser_consent_until: None,
         };
         handle_web_client_message(
             ClientToServer::AgentInput {
@@ -1279,10 +1342,7 @@ mod queued_input_tests {
             .add_web_client(SessionId::from(session.id.to_string()), other_tx);
 
         send_input(&state, &tx, owner.id, session.id, Uuid::new_v4());
-        assert_eq!(
-            stages(&mut rx),
-            [(ServerReceived, false), (ServerReceived, true)]
-        );
+        assert_eq!(stages(&mut rx), [(ServerReceived, true)]);
         // The queued notice is the sender's alone.
         assert!(!std::iter::from_fn(|| other_rx.try_recv().ok())
             .any(|frame| matches!(frame, ServerToClient::InputProgress { queued: true, .. })));
@@ -1307,7 +1367,11 @@ mod queued_input_tests {
             .unwrap();
         let rejected_id = Uuid::new_v4();
         send_input(&state, &tx, owner.id, session.id, rejected_id);
-        assert_eq!(stages(&mut rx), [(ServerReceived, false), (Failed, false)]);
+        assert_eq!(stages(&mut rx), [(Failed, false)]);
+        // A reconnect that missed the rejection must receive a terminal
+        // verdict rather than leave the browser outbox waiting forever.
+        send_input(&state, &tx, owner.id, session.id, rejected_id);
+        assert_eq!(stages(&mut rx), [(Failed, false)]);
         assert_eq!(
             sessions::table
                 .find(session.id)
@@ -1333,6 +1397,55 @@ mod queued_input_tests {
                 .unwrap(),
             0
         );
+    }
+    #[test]
+    fn sequence_overflow_rejects_the_matching_input_without_dispatch() {
+        let Some(pool) = shared_pool() else { return };
+        let state = test_app_state(pool);
+        let mut conn = state.conn().unwrap();
+        let owner = insert_user(&mut conn, "sequence-fault");
+        let session = insert_session(&mut conn, owner.id, "sequence-fault");
+        diesel::update(sessions::table.find(session.id))
+            .set(sessions::input_seq.eq(i64::MAX))
+            .execute(&mut conn)
+            .unwrap();
+        let (tx, mut rx) = super::super::conn_channel(8);
+        let id = Uuid::new_v4();
+        send_input(&state, &tx, owner.id, session.id, id);
+        assert!(
+            matches!(rx.try_recv().unwrap(), ServerToClient::InputProgress {client_msg_id, stage: shared::InputDeliveryStage::Failed, ..} if client_msg_id == id)
+        );
+        assert!(rx.try_recv().is_err());
+        assert_eq!(
+            pending_inputs::table
+                .filter(pending_inputs::session_id.eq(session.id))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn exhausted_pool_returns_correlated_failure() {
+        use diesel::r2d2::{ConnectionManager, Pool};
+        let Ok(url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        let pool = Pool::builder()
+            .max_size(1)
+            .connection_timeout(std::time::Duration::from_millis(250))
+            .build(ConnectionManager::<PgConnection>::new(url))
+            .unwrap();
+        let state = test_app_state(pool.into());
+        let _held = state.conn().unwrap();
+        let (tx, mut rx) = super::super::conn_channel(8);
+        let id = Uuid::new_v4();
+        send_input(&state, &tx, Uuid::new_v4(), Uuid::new_v4(), id);
+        assert!(
+            matches!(rx.try_recv().unwrap(), ServerToClient::InputProgress {client_msg_id, stage: shared::InputDeliveryStage::Failed, message:Some(reason), ..} if client_msg_id == id && reason.contains("temporarily unavailable"))
+        );
+        assert!(rx.try_recv().is_err());
     }
 }
 
@@ -1360,7 +1473,7 @@ mod owner_redaction_tests {
                 let state = socket_state.clone();
                 async move {
                     ws.on_upgrade(move |socket| {
-                        handle_web_client_socket(socket, state, viewer, None)
+                        handle_web_client_socket(socket, state, viewer, None, None)
                     })
                 }
             }),

@@ -24,7 +24,7 @@ DATABASE_URL=postgresql://user:password@host:5432/database?sslmode=require
 GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=your-client-secret
 GOOGLE_REDIRECT_URI=https://your-domain.com/api/auth/google/callback
-SESSION_SECRET=generate-a-random-32-char-secret-here
+SESSION_SECRET_FILE=/etc/agent-portal/session.key
 
 # Optional - Server configuration
 # PORTAL_DB_POOL_SIZE=32  # Maximum PostgreSQL connections per backend
@@ -88,7 +88,8 @@ export DATABASE_URL="postgresql://..."
 export GOOGLE_CLIENT_ID="..."
 export GOOGLE_CLIENT_SECRET="..."
 export GOOGLE_REDIRECT_URI="https://yourdomain.com/api/auth/google/callback"
-export SESSION_SECRET="$(openssl rand -base64 32)"
+export SESSION_SECRET_FILE=/etc/agent-portal/session.key
+# Provision the key once on this host. See docs/DOCKER.md#session-secret.
 ```
 
 ### 3. Build frontend

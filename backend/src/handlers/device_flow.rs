@@ -21,7 +21,7 @@ use crate::{
     routes, AppState,
 };
 
-use shared::protocol::{DEVICE_CODE_EXPIRES_SECS, SESSION_COOKIE_NAME};
+use shared::protocol::DEVICE_CODE_EXPIRES_SECS;
 use shared::{TOKEN_TYPE_MOBILE, TOKEN_TYPE_PROXY};
 
 mod api_error;
@@ -114,7 +114,7 @@ pub async fn device_poll(
     })?;
 
     // Check expiration
-    if std::time::SystemTime::now() > state.expires_at {
+    if std::time::SystemTime::now() >= state.expires_at {
         state.status = DeviceFlowStatus::Expired;
     }
 
@@ -204,7 +204,7 @@ pub async fn device_verify_page(
     let store_lock = store.read().await;
     let device_info = store_lock
         .values()
-        .find(|state| state.user_code == user_code && state.status == DeviceFlowStatus::Pending);
+        .find(|state| state.pending_code(&user_code, std::time::SystemTime::now()));
 
     let (hostname, working_directory) = match device_info {
         Some(state) => (state.hostname.clone(), state.working_directory.clone()),
@@ -222,19 +222,13 @@ pub async fn device_verify_page(
     drop(store_lock);
 
     // Check if user is already logged in via session cookie
-    if let Some(cookie) = cookies
-        .signed(&app_state.cookie_key)
-        .get(SESSION_COOKIE_NAME)
-    {
-        if cookie.value().parse::<Uuid>().is_ok() {
-            // User is logged in - show approval page
-            let html = render_approval_page(
-                &user_code,
-                hostname.as_deref(),
-                working_directory.as_deref(),
-            );
-            return axum::response::Html(html).into_response();
-        }
+    if auth::web_session::user_id(&cookies, &app_state.cookie_key).is_ok() {
+        let html = render_approval_page(
+            &user_code,
+            hostname.as_deref(),
+            working_directory.as_deref(),
+        );
+        return axum::response::Html(html).into_response();
     }
 
     // User not logged in - redirect to device-specific login endpoint
@@ -295,15 +289,9 @@ pub async fn device_approve(
     // Complete the device flow
     complete_device_flow(&app_state, store, &req.user_code, user_id)
         .await
-        .map_err(|_| {
-            warn!(
-                target: "auth_audit",
-                event = "device_approve_denied",
-                user_code = %req.user_code,
-                user_id = %user_id,
-                reason = "not_found_or_used",
-            );
-            DeviceFlowApiError::not_found("Device code not found or already used")
+        .inspect_err(|_| {
+            warn!(target: "auth_audit", event = "device_approve_denied",
+                user_code = %req.user_code, user_id = %user_id);
         })?;
 
     info!(
@@ -353,7 +341,7 @@ pub async fn device_deny(
     let mut store_lock = store.write().await;
     if let Some(state) = store_lock
         .values_mut()
-        .find(|s| s.user_code == req.user_code && s.status == DeviceFlowStatus::Pending)
+        .find(|s| s.pending_code(&req.user_code, std::time::SystemTime::now()))
     {
         crate::audit::record(
             &mut *app_state
@@ -389,96 +377,63 @@ pub async fn device_deny(
     }))
 }
 
-// Called after OAuth success to complete device flow
-// Creates a proper JWT token and stores it in the database
-pub async fn complete_device_flow(
+/// Only explicit browser approval issues a device credential. Claim the
+/// pending code under the same lock as denial and polling, and commit the
+/// token and approval audit together before exposing the result to the CLI.
+async fn complete_device_flow(
     app_state: &AppState,
     store: &DeviceFlowStore,
     user_code: &str,
     user_id: Uuid,
-) -> Result<(), ()> {
-    complete_device_flow_with_expiry(app_state, store, user_code, user_id).await
-}
-
-async fn complete_device_flow_with_expiry(
-    app_state: &AppState,
-    store: &DeviceFlowStore,
-    user_code: &str,
-    user_id: Uuid,
-) -> Result<(), ()> {
-    let mut conn = app_state.db_pool.get().map_err(|e| {
-        error!("Failed to get database connection: {}", e);
-    })?;
-
-    let client_type = {
-        let store_lock = store.read().await;
-        store_lock
-            .values()
-            .find(|s| s.user_code == user_code && s.status == DeviceFlowStatus::Pending)
-            .map(|state| state.client_type)
+) -> Result<(), DeviceFlowApiError> {
+    let mut store = store.write().await;
+    crate::handlers::websocket::run_blocking(|| {
+        let mut conn = app_state
+            .conn()
+            .map_err(|_| DeviceFlowApiError::service_unavailable())?;
+        let state = store
+            .values_mut()
+            .find(|s| s.pending_code(user_code, std::time::SystemTime::now()))
             .ok_or_else(|| {
-                error!("Device flow state not found for user_code: {}", user_code);
-            })?
-    };
-
-    let (expires_in_days, token_type) = device_client_token_policy(client_type);
-
-    // CLI/proxy device-flow credentials intentionally remain non-expiring
-    // (#932). Mobile shells opt into expiring refreshable tokens.
-    let name = format!(
-        "Device auth {}",
-        chrono::Utc::now().format("%Y-%m-%d %H:%M")
-    );
-    let issued = issue_proxy_token_with_type(
-        &mut conn,
-        app_state.jwt_secret.as_bytes(),
-        user_id,
-        TokenPersist::Create { name: &name },
-        expires_in_days,
-        token_type,
-    )
-    .map_err(|e| {
-        error!("Failed to issue device token: {:?}", e);
-    })?;
-
-    // Now update the in-memory store with the JWT token
-    let mut store_lock = store.write().await;
-
-    // Find the device flow by user_code
-    if let Some(state) = store_lock
-        .values_mut()
-        .find(|s| s.user_code == user_code && s.status == DeviceFlowStatus::Pending)
-    {
-        crate::audit::record(
-            &mut conn,
-            Some(user_id),
-            Some(issued.row_id),
-            crate::audit::Action::DeviceApproved,
-            "success",
-            Some(issued.row_id),
-        )
-        .map_err(|_| ())?;
+                DeviceFlowApiError::not_found("Device code not found, expired or already used")
+            })?;
+        let (expires_in_days, token_type) = device_client_token_policy(state.client_type);
+        let name = format!(
+            "Device auth {}",
+            chrono::Utc::now().format("%Y-%m-%d %H:%M")
+        );
+        let issued = conn
+            .transaction::<_, crate::errors::AppError, _>(|conn| {
+                let issued = issue_proxy_token_with_type(
+                    conn,
+                    app_state.jwt_secret.as_bytes(),
+                    user_id,
+                    TokenPersist::Create { name: &name },
+                    expires_in_days,
+                    token_type,
+                )?;
+                crate::audit::record(
+                    conn,
+                    Some(user_id),
+                    Some(issued.row_id),
+                    crate::audit::Action::DeviceApproved,
+                    "success",
+                    Some(issued.row_id),
+                )?;
+                Ok(issued)
+            })
+            .map_err(|e| {
+                error!(error = ?e, "Failed to commit device approval");
+                DeviceFlowApiError::internal_error("Could not commit device approval")
+            })?;
         state.user_id = Some(user_id);
         state.access_token = Some(issued.token);
         state.status = DeviceFlowStatus::Complete;
-        info!(
-            "Device flow completed for user_code: {}, user: {}",
-            user_code, issued.user_email
-        );
-        info!(
-            target: "auth_audit",
-            event = "device_token_issued",
-            user_code = %user_code,
-            user_id = %user_id,
-            user_email = %issued.user_email,
-            client_type = ?client_type,
-            token_type = %token_type,
-        );
+        info!(target: "auth_audit", event = "device_token_issued",
+            user_code = %user_code, user_id = %user_id, user_email = %issued.user_email,
+            client_type = ?state.client_type, token_type = %token_type);
         Ok(())
-    } else {
-        error!("Device flow state not found for user_code: {}", user_code);
-        Err(())
-    }
+    })
 }
 
 fn device_client_token_policy(client_type: DeviceClientType) -> (Option<u32>, &'static str) {
@@ -843,9 +798,50 @@ mod tests {
             let state = store_lock.get(&device_code).unwrap();
 
             // The actual expiration check happens in device_poll handler
-            let is_expired = std::time::SystemTime::now() > state.expires_at;
+            let is_expired = std::time::SystemTime::now() >= state.expires_at;
             assert!(is_expired, "State should be detected as expired");
         }
+    }
+
+    #[tokio::test]
+    async fn approval_checks_deadline_without_polling_and_commits_only_once() {
+        use crate::schema::proxy_auth_tokens;
+        use std::time::{Duration, SystemTime};
+        let Some(pool) = crate::test_support::shared_pool() else {
+            return;
+        };
+        let mut app = crate::test_support::test_app_state(pool.clone());
+        let store = DeviceFlowStore::default();
+        app.device_flow_store = Some(store.clone());
+        let app = Arc::new(app);
+        let mut conn = pool.get().unwrap();
+        let user = crate::test_support::insert_user(&mut conn, "device-expiry");
+        let Json(code) = device_code(State(app.clone()), None).await.ok().unwrap();
+        store
+            .write()
+            .await
+            .get_mut(&code.device_code)
+            .unwrap()
+            .expires_at = SystemTime::now();
+        let approve = || complete_device_flow(&app, &store, &code.user_code, user.id);
+        let tokens = |conn: &mut diesel::PgConnection| {
+            proxy_auth_tokens::table
+                .filter(proxy_auth_tokens::user_id.eq(user.id))
+                .count()
+                .get_result::<i64>(conn)
+                .unwrap()
+        };
+        assert!(approve().await.is_err());
+        assert_eq!(tokens(&mut conn), 0);
+        store
+            .write()
+            .await
+            .get_mut(&code.device_code)
+            .unwrap()
+            .expires_at = SystemTime::now() + Duration::from_secs(20);
+        let (first, second) = tokio::join!(approve(), approve());
+        assert_ne!(first.is_ok(), second.is_ok());
+        assert_eq!(tokens(&mut conn), 1);
     }
 
     #[test]

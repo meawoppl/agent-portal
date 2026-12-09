@@ -24,10 +24,11 @@ use crate::events::{
     to_raw_output, CodexUsageEvent, ThreadStartedEvent, TurnFailedEvent, UserEchoEvent,
 };
 use crate::handler::handle_codex_server_message;
-use crate::helpers::{format_request_id, parse_request_id};
+use crate::helpers::format_request_id;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CodexApprovalResponseKind {
+    HumanCommand,
     AcceptDecline,
     ExecApprovedDenied,
     ApplyPatchApprovedDenied,
@@ -71,6 +72,21 @@ fn codex_approval_result(
     kind: CodexApprovalResponseKind,
 ) -> serde_json::Value {
     let result = match kind {
+        CodexApprovalResponseKind::HumanCommand => {
+            serde_json::to_value(match decision.human_decision {
+                Some(shared::HumanDecision::Allow)
+                    if decision.allow
+                        && decision.remember.is_empty()
+                        && decision.modified_input.is_none() =>
+                {
+                    CommandExecutionRequestApprovalResponse::accept()
+                }
+                Some(shared::HumanDecision::Deny) => {
+                    CommandExecutionRequestApprovalResponse::decline()
+                }
+                _ => CommandExecutionRequestApprovalResponse::cancel(),
+            })
+        }
         CodexApprovalResponseKind::AcceptDecline if decision.allow => {
             serde_json::to_value(CommandExecutionRequestApprovalResponse::accept())
         }
@@ -158,7 +174,7 @@ struct CodexIoState {
     queued_prompts: VecDeque<QueuedPrompt>,
     /// Per-request approval-response shape, latched when the server→client
     /// approval request arrives and consumed when the user's decision returns.
-    pending_approval_kinds: HashMap<String, CodexApprovalResponseKind>,
+    pending_approval: Option<(String, codex_codes::RequestId, CodexApprovalResponseKind)>,
 }
 
 impl CodexIoState {
@@ -209,17 +225,84 @@ impl CodexIoState {
         self.queued_prompts.pop_front()
     }
 
-    /// Latch the approval-response shape for a server→client approval request.
-    fn record_approval_request(&mut self, request_id: String, kind: CodexApprovalResponseKind) {
-        self.pending_approval_kinds.insert(request_id, kind);
+    /// Keep the original typed JSON-RPC id inside this app-server generation.
+    /// A new checkpoint gets a fresh opaque id even if Codex reuses its id.
+    fn bind_approval(&mut self, msg: &mut ServerMessage) {
+        let Some((_, kind)) = approval_response_kind(msg) else {
+            return;
+        };
+        let ServerMessage::Request { id, .. } = msg else {
+            return;
+        };
+        let key = uuid::Uuid::new_v4().to_string();
+        self.pending_approval = Some((key.clone(), id.clone(), kind));
+        *id = codex_codes::RequestId::String(key);
     }
 
-    /// Consume the approval-response shape for a request id, defaulting to the
-    /// v2 accept/decline family when the request was never latched.
-    fn take_approval_kind(&mut self, request_id: &str) -> CodexApprovalResponseKind {
-        self.pending_approval_kinds
-            .remove(request_id)
-            .unwrap_or(CodexApprovalResponseKind::AcceptDecline)
+    fn take_approval(
+        &mut self,
+        key: &str,
+        decision: &PermissionDecision,
+    ) -> Option<(codex_codes::RequestId, serde_json::Value)> {
+        let (pending, _, kind) = self.pending_approval.as_ref()?;
+        if pending != key
+            || (*kind == CodexApprovalResponseKind::HumanCommand)
+                != decision.human_decision.is_some()
+        {
+            return None;
+        }
+        let (_, id, kind) = self.pending_approval.take()?;
+        Some((id, codex_approval_result(decision, kind)))
+    }
+
+    async fn observe_approval(
+        &mut self,
+        client: &mut CodexAsyncClient,
+        msg: &mut ServerMessage,
+        enabled: bool,
+        events: &mpsc::UnboundedSender<IoEvent>,
+    ) -> codex_codes::Result<bool> {
+        if let ServerMessage::Notification(codex_codes::Notification::ServerRequestResolved(n)) =
+            msg
+        {
+            use codex_codes::protocol_generated::types::RequestId as ResolvedId;
+            let resolved = match &n.request_id {
+                ResolvedId::Variant0(s) => codex_codes::RequestId::String(s.clone()),
+                ResolvedId::Variant1(n) => codex_codes::RequestId::Integer(*n),
+            };
+            if self
+                .pending_approval
+                .as_ref()
+                .is_some_and(|(_, id, _)| *id == resolved)
+            {
+                if let Some((request_id, _, _)) = self.pending_approval.take() {
+                    let _ = events.send(IoEvent::Classified(
+                        session_lib::AgentOutput::PermissionCancelled { request_id },
+                    ));
+                }
+            }
+        }
+        if let ServerMessage::Request {
+            id,
+            request: ServerRequest::CmdExecApproval(p),
+        } = msg
+        {
+            if matches!(
+                p.kind,
+                Some(codex_codes::CommandExecutionApprovalKind::HumanCommand)
+            ) && !enabled
+            {
+                client
+                    .respond(
+                        id.clone(),
+                        &CommandExecutionRequestApprovalResponse::cancel(),
+                    )
+                    .await?;
+                return Ok(false);
+            }
+        }
+        self.bind_approval(msg);
+        Ok(true)
     }
 }
 
@@ -317,7 +400,28 @@ pub(crate) async fn codex_io_task(
         trailing.len(),
     );
 
-    let mut client = match CodexAsyncClient::start_with(builder).await {
+    let connect = async {
+        if !config.managed_human_checkpoints {
+            return CodexAsyncClient::start_with(builder).await;
+        }
+        let mut client = CodexAsyncClient::spawn(builder).await?;
+        client
+            .initialize(&codex_codes::InitializeParams {
+                client_info: codex_codes::ClientInfo {
+                    name: "agent-portal".into(),
+                    title: None,
+                    version: shared::build_info::running().version.into(),
+                },
+                capabilities: Some(codex_codes::InitializeCapabilities {
+                    experimental_api: Some(true),
+                    required_human_approval: Some(true),
+                    ..Default::default()
+                }),
+            })
+            .await?;
+        Ok(client)
+    };
+    let mut client = match connect.await {
         Ok(c) => c,
         Err(e) => {
             let _ = event_tx.send(IoEvent::Error(SessionError::CommunicationError(format!(
@@ -487,8 +591,10 @@ pub(crate) async fn codex_io_task(
                                 ));
                                 break;
                             }
-                            if let Some((request_id, kind)) = approval_response_kind(&msg) {
-                                state.record_approval_request(request_id, kind);
+                            match state.observe_approval(&mut client, &mut msg, config.managed_human_checkpoints, &event_tx).await {
+                                Ok(true) => {},
+                                Ok(false) => continue,
+                                Err(e) => { let _ = event_tx.send(IoEvent::Error(SessionError::CommunicationError(e.to_string()))); break; }
                             }
 
                             // Peek for turn lifecycle so we can name the
@@ -820,9 +926,7 @@ pub(crate) async fn codex_io_task(
                             request_id,
                             decision,
                         } => {
-                            let rid = parse_request_id(&request_id);
-                            let kind = state.take_approval_kind(&request_id);
-                            let result = codex_approval_result(&decision, kind);
+                            let Some((rid, result)) = state.take_approval(&request_id, &decision) else { continue };
                             if let Err(e) = client.respond(rid, &result).await {
                                 tracing::error!("Failed to send Codex approval: {}", e);
                             }
@@ -972,9 +1076,10 @@ pub(crate) async fn codex_io_task(
                         request_id,
                         decision,
                     }) => {
-                        let rid = parse_request_id(&request_id);
-                        let kind = state.take_approval_kind(&request_id);
-                        let result = codex_approval_result(&decision, kind);
+                        let Some((rid, result)) = state.take_approval(&request_id, &decision)
+                        else {
+                            continue;
+                        };
                         if let Err(e) = client.respond(rid, &result).await {
                             tracing::error!("Failed to send pre-fork-input Codex approval: {}", e);
                         }
@@ -1009,8 +1114,10 @@ pub(crate) async fn codex_io_task(
                                 ));
                                 break;
                             }
-                            if let Some((request_id, kind)) = approval_response_kind(&msg) {
-                                state.record_approval_request(request_id, kind);
+                            match state.observe_approval(&mut client, &mut msg, config.managed_human_checkpoints, &event_tx).await {
+                                Ok(true) => {},
+                                Ok(false) => continue,
+                                Err(e) => { let _ = event_tx.send(IoEvent::Error(SessionError::CommunicationError(e.to_string()))); break; }
                             }
 
                             // An unsolicited turn start is not part of the
@@ -1095,9 +1202,7 @@ pub(crate) async fn codex_io_task(
                         request_id,
                         decision,
                     }) => {
-                        let rid = parse_request_id(&request_id);
-                        let kind = state.take_approval_kind(&request_id);
-                        let result = codex_approval_result(&decision, kind);
+                        let Some((rid, result)) = state.take_approval(&request_id, &decision) else { continue };
                         if let Err(e) = client.respond(rid, &result).await {
                             tracing::error!("Failed to send idle Codex approval: {}", e);
                         }
@@ -1309,9 +1414,19 @@ fn approval_response_kind(msg: &ServerMessage) -> Option<(String, CodexApprovalR
         return None;
     };
     let kind = match request {
-        ServerRequest::CmdExecApproval(_) | ServerRequest::FileChangeApproval(_) => {
-            CodexApprovalResponseKind::AcceptDecline
+        ServerRequest::CmdExecApproval(p)
+            if matches!(
+                p.kind,
+                Some(codex_codes::CommandExecutionApprovalKind::HumanCommand)
+            ) =>
+        {
+            CodexApprovalResponseKind::HumanCommand
         }
+        ServerRequest::CmdExecApproval(_)
+        | ServerRequest::FileChangeApproval(_)
+        | ServerRequest::PermissionsRequestApproval(_)
+        | ServerRequest::ToolRequestUserInput(_)
+        | ServerRequest::McpServerElicitationRequest(_) => CodexApprovalResponseKind::AcceptDecline,
         ServerRequest::ExecCommandApproval(_) => CodexApprovalResponseKind::ExecApprovedDenied,
         ServerRequest::ApplyPatchApproval(_) => CodexApprovalResponseKind::ApplyPatchApprovedDenied,
         _ => return None,
@@ -1830,26 +1945,31 @@ mod tests {
     }
 
     #[test]
-    fn state_take_approval_kind_consumes_latched_kind_then_defaults() {
+    fn checkpoint_reuse_and_duplicate_answers_cannot_authorize_another_request() {
         let mut state = CodexIoState::default();
-        state.record_approval_request(
-            "7".to_string(),
-            CodexApprovalResponseKind::ExecApprovedDenied,
-        );
-        // First take returns the latched kind and consumes it.
-        assert_eq!(
-            state.take_approval_kind("7"),
-            CodexApprovalResponseKind::ExecApprovedDenied
-        );
-        // Second take (or an unknown id) defaults to the v2 accept/decline family.
-        assert_eq!(
-            state.take_approval_kind("7"),
-            CodexApprovalResponseKind::AcceptDecline
-        );
-        assert_eq!(
-            state.take_approval_kind("never-seen"),
-            CodexApprovalResponseKind::AcceptDecline
-        );
+        let request = || {
+            ServerMessage::from_json_str(r#"{"id":"7","method":"item/commandExecution/requestApproval","params":{"threadId":"t","turnId":"u","itemId":"i","command":"test","cwd":"/tmp","kind":"humanCommand","startedAtMs":0}}"#).unwrap()
+        };
+        let mut first = request();
+        state.bind_approval(&mut first);
+        let old = state.pending_approval.as_ref().unwrap().0.clone();
+        let mut second = request();
+        state.bind_approval(&mut second);
+        let key = state.pending_approval.as_ref().unwrap().0.clone();
+        let legacy = PermissionDecision {
+            allow: true,
+            ..Default::default()
+        };
+        let human = PermissionDecision {
+            human_decision: Some(shared::HumanDecision::Allow),
+            ..legacy.clone()
+        };
+        assert!(state.take_approval(&old, &human).is_none());
+        assert!(state.take_approval(&key, &legacy).is_none());
+        let (native, response) = state.take_approval(&key, &human).unwrap();
+        assert_eq!(native, codex_codes::RequestId::String("7".into()));
+        assert_eq!(response["decision"], "accept");
+        assert!(state.take_approval(&key, &human).is_none());
     }
 
     #[test]
@@ -1930,6 +2050,9 @@ while IFS= read -r line; do
     thread/start)
       printf '{{"id":%s,"result":{{"approvalPolicy":"never","cwd":"/tmp","thread":{{"id":"thread-1"}}}}}}\n' "$id"
       printf '{{"id":"refresh-idle","method":"account/chatgptAuthTokens/refresh","params":{{"reason":"unauthorized","previousAccountId":"acct-secret"}}}}\n'
+      if [ '{mode}' = checkpoint ]; then
+        printf '{{"id":"managed-id","method":"item/commandExecution/requestApproval","params":{{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","command":"test","cwd":"/tmp","kind":"humanCommand","startedAtMs":0}}}}\n'
+      fi
       [ '{mode}' = close ] && exit 0 ;;
     turn/start)
       printf '{{"id":%s,"result":{{"turn":{{"id":"turn-1","status":"inProgress"}}}}}}\n' "$id"
@@ -1975,6 +2098,72 @@ done
         assert_eq!(reply["error"]["code"], -32000, "{reply}");
         assert_eq!(reply["error"]["message"], TOKEN_REFRESH_UNSUPPORTED);
         assert!(reply.get("result").is_none());
+    }
+
+    #[tokio::test]
+    async fn native_checkpoints_negotiate_and_accept_only_one_time_decisions() {
+        use shared::HumanDecision::{Allow, Cancel, Deny};
+        for (decision, expected) in [
+            (None, "cancel"),
+            (Some(Allow), "accept"),
+            (Some(Deny), "decline"),
+            (Some(Cancel), "cancel"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (binary, log) = fake_codex(dir.path(), "checkpoint");
+            let mut cfg = config(dir.path(), binary);
+            cfg.managed_human_checkpoints = decision.is_some();
+            let (tx, rx) = mpsc::unbounded_channel();
+            let (events, mut stream) = mpsc::unbounded_channel();
+            let task = tokio::spawn(codex_io_task(cfg, rx, events));
+            if let Some(choice) = decision {
+                let id = tokio::time::timeout(Duration::from_secs(20), async {
+                    loop {
+                        match stream.recv().await.expect("app-server exited") {
+                            IoEvent::Classified(session_lib::AgentOutput::PermissionRequest {
+                                request_id,
+                                ..
+                            }) => break request_id,
+                            IoEvent::Error(err) => panic!("app-server error: {err}"),
+                            _ => {}
+                        }
+                    }
+                })
+                .await
+                .expect("expected native checkpoint");
+                assert_ne!(id, "managed-id");
+                tx.send(IoCommand::Permission {
+                    request_id: id,
+                    decision: PermissionDecision {
+                        human_decision: Some(choice),
+                        allow: choice == Allow,
+                        ..Default::default()
+                    },
+                })
+                .unwrap();
+            }
+            let reply: serde_json::Value =
+                serde_json::from_str(&reply_to(&log, "managed-id").await).unwrap();
+            let result = reply["result"].as_object().expect("structured decision");
+            assert_eq!(result.len(), 1);
+            assert_eq!(result["decision"], expected);
+            let lines = std::fs::read_to_string(log).unwrap();
+            let init: serde_json::Value =
+                serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+            let capabilities = &init["params"]["capabilities"];
+            assert_eq!(
+                capabilities["experimentalApi"].as_bool().unwrap_or(false),
+                decision.is_some()
+            );
+            assert_eq!(
+                capabilities["requiredHumanApproval"]
+                    .as_bool()
+                    .unwrap_or(false),
+                decision.is_some()
+            );
+            drop(tx);
+            task.await.unwrap();
+        }
     }
 
     #[tokio::test]

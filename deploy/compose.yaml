@@ -34,7 +34,10 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    env_file: .env
+    env_file:
+      - .env
+      # Older installs keep their signing key in .env across upgrades.
+      - ${PORTAL_SIGNING_ENV_FILE:-.env}
     environment:
       DATABASE_URL: postgresql://agent_portal:${POSTGRES_PASSWORD}@db:5432/agent_portal
       BASE_URL: https://${PORTAL_DOMAIN:?set PORTAL_DOMAIN in .env}

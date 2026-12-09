@@ -232,20 +232,15 @@ pub(super) async fn handle_message(
                         prompt,
                     }) = launch_kind
                     {
-                        let inject = LauncherToServer::InjectInput {
+                        for frame in super::scheduler_events::continuation_delivery_frames(
+                            scheduler,
+                            continuation_id,
                             session_id,
-                            content: prompt,
-                            scheduled_run_id: None,
-                        };
-                        if ws_sender.send(inject).await.is_err() {
-                            warn!("Failed to send relaunched continuation InjectInput");
-                        } else {
-                            let fired = LauncherToServer::ContinuationFired {
-                                continuation_id,
-                                session_id,
-                            };
-                            if ws_sender.send(fired).await.is_err() {
-                                warn!("Failed to send relaunched ContinuationFired");
+                            prompt,
+                        ) {
+                            if ws_sender.send(frame).await.is_err() {
+                                warn!("Failed to send relaunched continuation");
+                                break;
                             }
                         }
                     }
@@ -294,6 +289,13 @@ pub(super) async fn handle_message(
         ServerToLauncher::PauseSession { session_id } => {
             info!("Pause request for session {}", session_id);
             process_manager.stop(&session_id).await;
+        }
+        ServerToLauncher::ContinuationReceipt {
+            continuation_id,
+            receipt,
+        } => {
+            scheduler.received_continuation_receipt(continuation_id);
+            info!(%continuation_id, ?receipt, "Received continuation input receipt");
         }
         ServerToLauncher::ContinuationSync { continuations } => {
             scheduler.update_continuations(continuations);

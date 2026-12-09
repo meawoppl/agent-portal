@@ -228,6 +228,7 @@ pub fn message_scope(message: &shared::ClientToServer) -> TokenScope {
         shared::ClientToServer::Dashboard { .. }
         | shared::ClientToServer::AgentInput { .. }
         | shared::ClientToServer::PermissionResponse(_)
+        | shared::ClientToServer::ManagedPermissionResponse { .. }
         | shared::ClientToServer::FileUploadStart(_)
         | shared::ClientToServer::FileUploadChunk(_)
         | shared::ClientToServer::Interrupt

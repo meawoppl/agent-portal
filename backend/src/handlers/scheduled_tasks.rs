@@ -535,9 +535,17 @@ pub async fn list_runs_handler(
         .load::<(Session, bool)>(&mut conn)?;
     let records = scheduled_runs::recent_runs(&mut conn, user_id, task_id, RUNS_LIMIT)?;
 
-    Ok(Json(ScheduledTaskRunsResponse {
-        runs: merge_runs(&records, &sessions),
-    }))
+    let mut runs = merge_runs(&records, &sessions);
+    if runs.iter().any(|run| run.report_summary.is_some()) {
+        let rules = crate::secrets::redaction::snapshot_for_user(&mut conn, user_id)?;
+        for summary in runs
+            .iter_mut()
+            .filter_map(|run| run.report_summary.as_mut())
+        {
+            *summary = rules.redact_str(summary);
+        }
+    }
+    Ok(Json(ScheduledTaskRunsResponse { runs }))
 }
 
 const RUNS_LIMIT: i64 = 50;
@@ -585,6 +593,7 @@ fn run_info(r: &RunRecord, live: Option<&(Session, bool)>) -> ScheduledTaskRun {
         turns: r.turns.and_then(|t| u32::try_from(t).ok()),
         exit_code: r.exit_code,
         reported_success: r.reported_success,
+        report_summary: r.report_summary.clone(),
     }
 }
 
@@ -605,6 +614,7 @@ fn session_run_info(s: &Session, awaiting_permission: bool) -> ScheduledTaskRun 
         turns: None,
         exit_code: None,
         reported_success: None,
+        report_summary: None,
     }
 }
 
@@ -727,6 +737,7 @@ mod tests {
             outcome: outcome.map(str::to_string),
             turns: outcome.map(|_| 1),
             reported_success: None,
+            report_summary: None,
         }
     }
 

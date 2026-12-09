@@ -272,6 +272,14 @@ pub async fn run_launcher_loop(
                 }
 
                 // RegisterAck alone does not authorize stale queued work.
+                process_manager.managed_human_checkpoints = server_capabilities
+                    .iter()
+                    .any(|cap| cap == shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS);
+                scheduler.reconnect_continuations(
+                    server_capabilities
+                        .iter()
+                        .any(|cap| cap == shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS),
+                );
                 supervisor.reconnect();
 
                 // Background native reads return through this connection-owned
@@ -334,6 +342,12 @@ pub async fn run_launcher_loop(
                             match result {
                                 Some(Ok(msg)) => {
                                     supervisor.observe(&msg);
+                                    if matches!(&msg, ServerToLauncher::ContinuationReceipt {
+                                        receipt: shared::ContinuationReceipt::Retry, ..
+                                    }) {
+                                        warn!("Continuation input was not committed; reconnecting for a fresh snapshot");
+                                        break;
+                                    }
                                     // A heartbeat echo proves the control socket
                                     // is live end-to-end; record it and arm the
                                     // watchdog. Handled here (not in

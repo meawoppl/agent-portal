@@ -72,6 +72,7 @@ pub struct AppState {
     pub secrets: Arc<secrets::SecretsService>,
     pub(crate) browser_redaction: handlers::websocket::browser_redaction::BrowserRedaction,
     pub dev_mode: bool,
+    pub managed_human_checkpoints: bool,
     pub db_pool: DbPool,
     pub session_manager: SessionManager,
     /// HTTP/1.1 connection pool over session port-forward tunnels.
@@ -148,6 +149,10 @@ pub async fn run() -> anyhow::Result<()> {
         tracing::warn!("🚧 DEV MODE ENABLED - OAuth is bypassed, test user will be used");
     }
 
+    // Validate signing keys and other server configuration before mutating
+    // durable state or starting background workers.
+    let config = config::ServerConfig::from_env(args.dev_mode)?;
+
     // Create database pool and run pending migrations automatically
     let pool = db::create_pool()?;
     db::run_migrations_logged(&pool)?;
@@ -191,8 +196,6 @@ pub async fn run() -> anyhow::Result<()> {
         notifications.clone(),
     );
 
-    // Parse remaining configuration from environment variables
-    let config = config::ServerConfig::from_env(args.dev_mode)?;
     let vapid = push::vapid::resolve(
         &mut *pool.get()?,
         config.vapid_private_key.as_deref(),
@@ -211,6 +214,7 @@ pub async fn run() -> anyhow::Result<()> {
         secrets: secrets.clone(),
         browser_redaction: Default::default(),
         dev_mode: args.dev_mode,
+        managed_human_checkpoints: config.managed_human_checkpoints,
         db_pool: pool,
         session_manager,
         forward_http_client,

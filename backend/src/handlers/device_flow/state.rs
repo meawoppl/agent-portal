@@ -26,6 +26,12 @@ pub struct DeviceFlowState {
     pub client_type: DeviceClientType,
 }
 
+impl DeviceFlowState {
+    pub(super) fn pending_code(&self, code: &str, now: std::time::SystemTime) -> bool {
+        self.user_code == code && self.status == DeviceFlowStatus::Pending && now < self.expires_at
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeviceFlowStatus {
     Pending,

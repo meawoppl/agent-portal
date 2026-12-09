@@ -46,10 +46,7 @@ pub(crate) fn browser_session(state: &AppState, user: Uuid, _label: &str) -> Str
     let cookies = tower_cookies::Cookies::default();
     cookies
         .signed(&state.cookie_key)
-        .add(tower_cookies::Cookie::new(
-            shared::protocol::SESSION_COOKIE_NAME,
-            user.to_string(),
-        ));
+        .add(crate::auth::web_session::cookie(user, true));
     auth::record_verification(&cookies, state, user);
     format!(
         "browser:{}",
@@ -301,10 +298,7 @@ async fn vault_rotation_delete_restore_acl_and_browser_rights_are_enforced() {
     let cookies = tower_cookies::Cookies::default();
     cookies
         .signed(&state.cookie_key)
-        .add(tower_cookies::Cookie::new(
-            shared::protocol::SESSION_COOKIE_NAME,
-            owner.to_string(),
-        ));
+        .add(crate::auth::web_session::cookie(owner, true));
     let grant_body =
         serde_json::json!({"expected_generation":2,"user_id":other,"rights":["read","use"]});
     let browser_grant = |cookies: &tower_cookies::Cookies| {
@@ -785,10 +779,7 @@ async fn clipboard_read_requires_verified_browser_csrf_and_live_read_grant() {
     let cookies = tower_cookies::Cookies::default();
     cookies
         .signed(&state.cookie_key)
-        .add(tower_cookies::Cookie::new(
-            shared::protocol::SESSION_COOKIE_NAME,
-            owner.to_string(),
-        ));
+        .add(crate::auth::web_session::cookie(owner, true));
     let browser = |path: &str, cookies: &tower_cookies::Cookies, origin: &str, csrf: bool| {
         let cookie = cookies
             .list()
@@ -873,10 +864,7 @@ async fn clipboard_read_requires_verified_browser_csrf_and_live_read_grant() {
     let other_cookies = tower_cookies::Cookies::default();
     other_cookies
         .signed(&state.cookie_key)
-        .add(tower_cookies::Cookie::new(
-            shared::protocol::SESSION_COOKIE_NAME,
-            other.to_string(),
-        ));
+        .add(crate::auth::web_session::cookie(other, true));
     auth::record_verification(&other_cookies, &state, other);
     let denied = router
         .clone()
@@ -946,10 +934,7 @@ async fn inventory_requires_explicit_browser_verification() {
     let cookies = tower_cookies::Cookies::default();
     cookies
         .signed(&state.cookie_key)
-        .add(tower_cookies::Cookie::new(
-            shared::protocol::SESSION_COOKIE_NAME,
-            owner.to_string(),
-        ));
+        .add(crate::auth::web_session::cookie(owner, true));
     for verified in [false, true] {
         if verified {
             auth::record_verification(&cookies, &state, owner);

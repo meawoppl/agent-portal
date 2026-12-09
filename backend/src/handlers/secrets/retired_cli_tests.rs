@@ -38,10 +38,7 @@ async fn legacy_vault_tokens_and_owner_jwts_cannot_access_browser_vault_routes()
     let cookies = tower_cookies::Cookies::default();
     cookies
         .signed(&state.cookie_key)
-        .add(tower_cookies::Cookie::new(
-            shared::protocol::SESSION_COOKIE_NAME,
-            user.id.to_string(),
-        ));
+        .add(crate::auth::web_session::cookie(user.id, true));
     auth::record_verification(&cookies, &state, user.id);
     let cookie = cookies
         .list()

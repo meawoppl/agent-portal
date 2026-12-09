@@ -1,6 +1,6 @@
 //! Connection-owned delivery state. Only work never attempted on a socket may
-//! be retried without a backend delivery identity. Each batch is one logical
-//! operation (for example InjectInput followed by ContinuationFired).
+//! be retried without a backend delivery identity. A continuation with a
+//! durable receipt re-enters through the fresh schedule snapshot on reconnect.
 use shared::{ContinuationConfig, LauncherToServer, ScheduledTaskConfig, ScheduledTaskFields};
 use std::collections::{HashMap, VecDeque};
 use uuid::Uuid;
@@ -102,12 +102,20 @@ impl LauncherConnectionSupervisor {
                 continue;
             }
             for frame in delivery.frames {
+                let durable = matches!(&frame, LauncherToServer::ApplyContinuation { .. });
                 if let Err(error) = send(frame).await {
-                    tracing::error!(
-                        operation = %delivery.label, %error,
-                        untouched_operations = self.pending.len(),
-                        "LAUNCHER_DELIVERY_AMBIGUOUS: delivery may have reached the server; not replaying this operation; reconnecting with untouched work retained"
-                    );
+                    if durable {
+                        tracing::warn!(
+                            operation = %delivery.label, %error,
+                            "Continuation receipt unavailable; reconciling on reconnect"
+                        );
+                    } else {
+                        tracing::error!(
+                            operation = %delivery.label, %error,
+                            untouched_operations = self.pending.len(),
+                            "LAUNCHER_DELIVERY_AMBIGUOUS: delivery may have reached the server; not replaying this operation; reconnecting with untouched work retained"
+                        );
+                    }
                     return false;
                 }
             }

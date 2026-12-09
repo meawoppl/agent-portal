@@ -632,7 +632,32 @@
     color: #bb9af7;
 }
 
-/* "thinking completed in 1.3s", once the omitted thinking block arrives. */
+/* A thinking line whose blocks carried text: the text folds under it. */
+.thinking-run > summary {
+    cursor: pointer;
+    list-style: none;
+}
+
+.thinking-run > summary::-webkit-details-marker {
+    display: none;
+}
+
+.thinking-run > summary::after {
+    content: "\25B8";
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+}
+
+.thinking-run[open] > summary::after {
+    content: "\25BE";
+}
+
+.thinking-run > .thinking-content {
+    padding: 0.25rem 0 0.25rem 0.75rem;
+    border-left: 2px solid rgba(187, 154, 247, 0.3);
+}
+
+/* "thinking completed in 1.3s", once a thinking block arrives. */
 .thinking-completed {
     color: var(--text-secondary);
     font-size: 0.8rem;

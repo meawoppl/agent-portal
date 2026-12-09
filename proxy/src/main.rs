@@ -841,6 +841,7 @@ async fn create_claude_session(config: &ProxySessionConfig) -> Result<ClaudeSess
     });
 
     let claude_config = SessionConfig {
+        managed_human_checkpoints: false,
         runtime_command: None,
         memory_events_path: None,
         portal_credentials: config.auth_token.as_ref().map(|token| {

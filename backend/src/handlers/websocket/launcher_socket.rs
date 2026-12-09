@@ -17,6 +17,14 @@ use crate::{
     AppState,
 };
 
+fn discard_scheduled_session(
+    mode: Option<shared::SessionMode>,
+    outcome: shared::api::ScheduledRunOutcome,
+) -> bool {
+    mode == Some(shared::SessionMode::Fresh)
+        && outcome == shared::api::ScheduledRunOutcome::Finished
+}
+
 const LAUNCHER_TOKEN_TTL_DAYS: u32 = 30;
 const TOKEN_REFRESH_GRACE_MINUTES: i64 = 10;
 const TOKEN_REFRESH_MINT_COOLDOWN_HOURS: i64 = 1;
@@ -498,11 +506,18 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
         None,
     );
 
+    let mut capabilities = vec![
+        shared::SERVER_CAPABILITY_SYSTEM_STATS.to_string(),
+        shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS.into(),
+    ];
+    if app_state.managed_human_checkpoints {
+        capabilities.push(shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS.into());
+    }
     // Send RegisterAck
     let _ = ws_sender
         .send(ServerToLauncher::LauncherRegisterAck {
             protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
-            capabilities: vec![shared::SERVER_CAPABILITY_SYSTEM_STATS.to_string()],
+            capabilities,
             success: true,
             launcher_id,
             error: None,
@@ -1087,6 +1102,36 @@ fn handle_launcher_message(
                 scheduled_run,
             );
         }
+        LauncherToServer::ApplyContinuation {
+            continuation_id,
+            session_id,
+        } => {
+            use crate::errors::AppError;
+            use shared::ContinuationReceipt;
+
+            let receipt = match app_state.session_manager.enqueue_continuation(
+                &app_state.db_pool,
+                session_id,
+                super::continuations::ContinuationInput {
+                    id: continuation_id,
+                    launcher_id,
+                    user_id,
+                },
+            ) {
+                Ok(result) => ContinuationReceipt::Applied {
+                    input_seq: result.seq,
+                },
+                Err(AppError::Forbidden | AppError::NotFound(_)) => ContinuationReceipt::Rejected,
+                Err(_) => ContinuationReceipt::Retry,
+            };
+            app_state.session_manager.send_to_launcher(
+                &launcher_id,
+                ServerToLauncher::ContinuationReceipt {
+                    continuation_id,
+                    receipt,
+                },
+            );
+        }
         LauncherToServer::ContinuationFired {
             continuation_id,
             session_id,
@@ -1231,7 +1276,7 @@ fn handle_launcher_message(
             // Only a completion that closed this run may delete its session:
             // a replayed or stale report, or a failed write, leaves the
             // transcript in place.
-            match crate::scheduled_runs::record_completed(&mut db_conn, &completed) {
+            let outcome = match crate::scheduled_runs::record_completed(&mut db_conn, &completed) {
                 Ok(Some(outcome)) => {
                     info!(
                         "Scheduled run outcome: task={}, session={}, outcome={}",
@@ -1239,10 +1284,7 @@ fn handle_launcher_message(
                         session_id,
                         outcome.as_str()
                     );
-                    if outcome == shared::api::ScheduledRunOutcome::MissingReport {
-                        // Keep the conversation for diagnosing an unanswered reminder.
-                        return;
-                    }
+                    outcome
                 }
                 Ok(None) => {
                     info!(
@@ -1258,19 +1300,13 @@ fn handle_launcher_message(
                     );
                     return;
                 }
-            }
+            };
 
-            // Continue-mode tasks resume the same conversation on the next
-            // firing, so the session (and, for claude, its on-disk transcript)
-            // must survive completion. Only fresh-mode runs are auto-deleted.
-            let is_continue = task_settings
-                .and_then(|(mode, _)| mode.parse::<shared::SessionMode>().ok())
-                == Some(shared::SessionMode::Continue);
-            if is_continue {
-                info!(
-                    "Preserving continue-mode scheduled session {} (task {}) for resume",
-                    session_id, task_id
-                );
+            // Continue-mode sessions are needed for resume. Preserve fresh
+            // runs with unsuccessful or unknown outcomes for investigation
+            // through Recent Runs. Only confirmed fresh success is disposable.
+            let mode = task_settings.and_then(|(mode, _)| mode.parse().ok());
+            if !discard_scheduled_session(mode, outcome) {
                 return;
             }
 
@@ -1682,6 +1718,27 @@ fn launch_backoff(failure_count: i32) -> chrono::Duration {
 fn get_dev_user_id(app_state: &AppState) -> Option<Uuid> {
     let mut conn = app_state.db_pool.get().ok()?;
     crate::auth::dev_user(&mut conn).ok().map(|user| user.id)
+}
+
+#[cfg(test)]
+#[test]
+fn only_successful_fresh_runs_discard_the_transcript() {
+    use shared::api::ScheduledRunOutcome::*;
+    use shared::SessionMode::{Continue, Fresh};
+
+    assert!(discard_scheduled_session(Some(Fresh), Finished));
+    for outcome in [
+        Errored,
+        TimedOut,
+        Crashed,
+        Cancelled,
+        Unknown,
+        MissingReport,
+    ] {
+        assert!(!discard_scheduled_session(Some(Fresh), outcome));
+    }
+    assert!(!discard_scheduled_session(Some(Continue), Finished));
+    assert!(!discard_scheduled_session(None, Finished));
 }
 
 #[cfg(test)]

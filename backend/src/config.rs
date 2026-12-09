@@ -49,6 +49,7 @@ enum SessionSecretSource {
     Env,
     File,
     Ephemeral,
+    SessionSecret,
 }
 
 impl SessionSecretSource {
@@ -57,45 +58,61 @@ impl SessionSecretSource {
             Self::Env => "env",
             Self::File => "file",
             Self::Ephemeral => "ephemeral",
+            Self::SessionSecret => "session_secret",
         }
     }
 }
 
-/// Resolve the session secret, which backs both the signed-cookie key and the
-/// proxy/launcher JWT secret. Rotating it logs out every browser and forces
-/// every launcher to re-authenticate.
-///
-/// - `SESSION_SECRET_FILE` set: the file's contents, minus one trailing
-///   `\n` or `\r\n`, are used exactly as `SESSION_SECRET` would be. A missing,
-///   unreadable, unsafe, empty or non-UTF-8 file is an error, never a fallback.
-/// - Both set: an error, so it is never ambiguous which one is live.
-/// - Only `SESSION_SECRET` set: its value, unchanged.
-/// - Neither set: a random ephemeral secret, so a dev server still boots at the
-///   cost of invalidating every cookie and token on restart. It must never be a
-///   hard-coded constant: a known secret lets anyone forge tokens for any user.
-///
-/// Error messages never contain the secret or its length.
+/// Resolve either inline UTF-8 or the contents of one checked file. A
+/// configured but invalid secret always fails startup, even in development.
+fn configured_secret(
+    name: &str,
+    value: Option<OsString>,
+    file: Option<OsString>,
+) -> Result<Option<(String, SessionSecretSource)>, String> {
+    let file_var = format!("{name}_FILE");
+    match (value, file) {
+        (Some(_), Some(_)) => Err(format!(
+            "{name} and {file_var} are both set; set exactly one"
+        )),
+        (None, Some(path)) if path.is_empty() => Err(format!("{file_var} is set but empty")),
+        (None, Some(path)) => read_session_secret_file(&file_var, Path::new(&path))
+            .map(|secret| Some((secret, SessionSecretSource::File))),
+        (Some(value), None) => {
+            let value = value
+                .into_string()
+                .map_err(|_| format!("{name} is not valid UTF-8"))?;
+            if value.is_empty() {
+                return Err(format!("{name} is set but empty"));
+            }
+            Ok(Some((value, SessionSecretSource::Env)))
+        }
+        (None, None) => Ok(None),
+    }
+}
+
 fn resolve_session_secret(
     env_value: Option<OsString>,
     file_path: Option<OsString>,
+    dev_mode: bool,
 ) -> Result<(String, SessionSecretSource), String> {
-    match (env_value, file_path) {
-        (Some(_), Some(_)) => Err(format!(
-            "SESSION_SECRET and {SESSION_SECRET_FILE_VAR} are both set; set exactly one"
+    match configured_secret("SESSION_SECRET", env_value, file_path)? {
+        Some(secret) => Ok(secret),
+        None if dev_mode => Ok(ephemeral_session_secret()),
+        None => Err(format!(
+            "set SESSION_SECRET or {SESSION_SECRET_FILE_VAR} outside --dev-mode"
         )),
-        (None, Some(path)) if path.is_empty() => {
-            Err(format!("{SESSION_SECRET_FILE_VAR} is set but empty"))
-        }
-        (None, Some(path)) => {
-            read_session_secret_file(Path::new(&path)).map(|s| (s, SessionSecretSource::File))
-        }
-        // A non-UTF-8 SESSION_SECRET is treated as unset.
-        (Some(value), None) => match value.into_string() {
-            Ok(secret) => Ok((secret, SessionSecretSource::Env)),
-            Err(_) => Ok(ephemeral_session_secret()),
-        },
-        (None, None) => Ok(ephemeral_session_secret()),
     }
+}
+
+/// Existing deployments keep verifying every issued token until the operator
+/// explicitly selects a separate JWT secret. Never fall back for a broken
+/// explicit override: doing so would silently revive retired credentials.
+fn resolve_jwt_secret(
+    configured: Option<(String, SessionSecretSource)>,
+    session_secret: String,
+) -> (String, SessionSecretSource) {
+    configured.unwrap_or((session_secret, SessionSecretSource::SessionSecret))
 }
 
 fn ephemeral_session_secret() -> (String, SessionSecretSource) {
@@ -110,8 +127,7 @@ fn ephemeral_session_secret() -> (String, SessionSecretSource) {
 /// apply to exactly what is read. The file must be a regular file owned by root
 /// or the backend user and not group- or world-writable: root-owned 0444 and
 /// backend-user-owned 0400/0600 are accepted.
-fn read_session_secret_file(path: &Path) -> Result<String, String> {
-    let name = SESSION_SECRET_FILE_VAR;
+fn read_session_secret_file(name: &str, path: &Path) -> Result<String, String> {
     #[cfg(not(unix))]
     {
         let _ = path;
@@ -398,6 +414,7 @@ fn resolve_provider_vars(
 
 /// Server configuration parsed from environment variables.
 pub struct ServerConfig {
+    pub managed_human_checkpoints: bool,
     pub host: String,
     pub port: String,
     pub public_url: String,
@@ -488,11 +505,12 @@ impl ServerConfig {
             }
         };
 
-        // The session secret backs both the signed-cookie key and the
-        // proxy/launcher JWT secret; see `resolve_session_secret`.
+        // The session secret always backs cookies; legacy deployments also
+        // use it to verify their previously issued proxy and launcher tokens.
         let session_secret = match resolve_session_secret(
             env::var_os("SESSION_SECRET"),
             env::var_os(SESSION_SECRET_FILE_VAR),
+            dev_mode,
         ) {
             Ok((secret, source)) => {
                 tracing::info!(
@@ -503,13 +521,25 @@ impl ServerConfig {
                 if source == SessionSecretSource::Ephemeral {
                     tracing::warn!(
                         "Neither SESSION_SECRET nor SESSION_SECRET_FILE is set — generating a \
-                         random ephemeral secret. All signed cookies and proxy/launcher JWTs \
+                         random ephemeral development secret. Credentials using it \
                          will be invalidated on restart; provide a stable 64+ byte secret in \
                          production."
                     );
                 }
                 Some(secret)
             }
+            Err(message) => {
+                errors.push(message);
+                None
+            }
+        };
+
+        let jwt_override = match configured_secret(
+            "LAUNCHER_JWT_SECRET",
+            env::var_os("LAUNCHER_JWT_SECRET"),
+            env::var_os("LAUNCHER_JWT_SECRET_FILE"),
+        ) {
+            Ok(configured) => configured,
             Err(message) => {
                 errors.push(message);
                 None
@@ -707,6 +737,9 @@ impl ServerConfig {
             }
         };
 
+        let managed_human_checkpoints =
+            parse_or(&mut errors, "PORTAL_CODEX_MANAGED_CHECKPOINTS", false);
+
         // Fail fast: report every malformed variable at once rather than
         // silently using a default for each.
         if !errors.is_empty() {
@@ -721,10 +754,11 @@ impl ServerConfig {
             anyhow::bail!("session secret unresolved");
         };
         let cookie_key = cookie_key_from_secret(&session_secret);
-        // JWT secret for proxy tokens — same source as the cookie key above.
-        let jwt_secret = session_secret;
+        let (jwt_secret, jwt_source) = resolve_jwt_secret(jwt_override, session_secret);
+        tracing::info!(target: "config", var = "LAUNCHER_JWT_SECRET", source = jwt_source.as_str());
 
         Ok(ServerConfig {
+            managed_human_checkpoints,
             host,
             port,
             public_url,
@@ -1039,7 +1073,39 @@ mod tests {
         }
 
         fn from_file(path: OsString) -> Result<(String, SessionSecretSource), String> {
-            resolve_session_secret(None, Some(path))
+            resolve_session_secret(None, Some(path), false)
+        }
+
+        #[test]
+        fn invalid_inline_secrets_never_fall_back() {
+            use std::os::unix::ffi::OsStringExt;
+            for value in [OsString::new(), OsString::from_vec(vec![0xff])] {
+                for dev_mode in [true, false] {
+                    assert!(resolve_session_secret(Some(value.clone()), None, dev_mode).is_err());
+                }
+                assert!(configured_secret("LAUNCHER_JWT_SECRET", Some(value), None).is_err());
+            }
+        }
+
+        #[test]
+        fn jwt_override_rotates_independently_and_legacy_tokens_keep_their_key() {
+            let (jwt, source) = resolve_jwt_secret(None, SECRET.into());
+            assert_eq!(jwt, SECRET);
+            assert_eq!(source, SessionSecretSource::SessionSecret);
+            let (_dir, file) = secret_file(b"independent-jwt-key\n", 0o400);
+            let configured =
+                || configured_secret("LAUNCHER_JWT_SECRET", None, Some(file.clone())).unwrap();
+            assert_eq!(
+                resolve_jwt_secret(configured(), SECRET.into()).0,
+                "independent-jwt-key"
+            );
+            assert_eq!(
+                resolve_jwt_secret(configured(), "new-browser-key".into()).0,
+                "independent-jwt-key"
+            );
+            assert!(
+                configured_secret("LAUNCHER_JWT_SECRET", Some(SECRET.into()), Some(file)).is_err()
+            );
         }
 
         #[test]
@@ -1068,7 +1134,7 @@ mod tests {
             let (_dir, path) = secret_file(format!("{SECRET}\n").as_bytes(), 0o444);
             let (from_file, _) = from_file(path).unwrap();
             let (from_env, source) =
-                resolve_session_secret(Some(OsString::from(SECRET)), None).unwrap();
+                resolve_session_secret(Some(OsString::from(SECRET)), None, false).unwrap();
             assert_eq!(source, SessionSecretSource::Env);
             assert_eq!(from_file.as_bytes(), from_env.as_bytes());
             assert_eq!(
@@ -1080,7 +1146,7 @@ mod tests {
         #[test]
         fn both_set_is_an_error() {
             let (_dir, path) = secret_file(SECRET.as_bytes(), 0o400);
-            let err = resolve_session_secret(Some(OsString::from(SECRET)), Some(path))
+            let err = resolve_session_secret(Some(OsString::from(SECRET)), Some(path), true)
                 .expect_err("ambiguous configuration must not boot");
             assert!(err.contains("SESSION_SECRET_FILE"), "{err}");
             assert!(!err.contains(SECRET), "error must not leak the secret");
@@ -1140,16 +1206,17 @@ mod tests {
         }
 
         #[test]
-        fn env_only_and_neither_are_unchanged() {
+        fn legacy_env_is_unchanged_and_only_dev_can_boot_without_a_secret() {
             let (secret, source) =
-                resolve_session_secret(Some(OsString::from(SECRET)), None).unwrap();
+                resolve_session_secret(Some(OsString::from(SECRET)), None, false).unwrap();
             assert_eq!(
                 (secret.as_str(), source),
                 (SECRET, SessionSecretSource::Env)
             );
 
-            let (a, source) = resolve_session_secret(None, None).unwrap();
-            let (b, _) = resolve_session_secret(None, None).unwrap();
+            assert!(resolve_session_secret(None, None, false).is_err());
+            let (a, source) = resolve_session_secret(None, None, true).unwrap();
+            let (b, _) = resolve_session_secret(None, None, true).unwrap();
             assert_eq!(source, SessionSecretSource::Ephemeral);
             assert_eq!(a.len(), 128, "hex of a 64-byte key");
             assert_ne!(a, b, "ephemeral secrets are random");

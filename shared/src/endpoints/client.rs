@@ -182,6 +182,13 @@ pub enum ClientToServer {
     /// User's permission decision
     PermissionResponse(PermissionResponseFields),
 
+    /// A separate frame keeps older peers from interpreting an unverified
+    /// managed answer as an ordinary approval.
+    ManagedPermissionResponse {
+        request_id: String,
+        decision: super::HumanDecision,
+    },
+
     /// Start a chunked file upload
     FileUploadStart(FileUploadStartFields),
 

@@ -52,6 +52,8 @@ pub enum PermissionUpdate {
 /// Inputs to the handler.
 #[derive(Properties, PartialEq)]
 pub struct PermissionHandlerProps {
+    pub on_managed_decision: Callback<shared::ClientToServer>,
+    pub home_browser: bool,
     /// Whether the parent session is currently focused. When `true`, the
     /// handler grabs focus on the dialog so keyboard shortcuts work without
     /// a stray click.
@@ -309,6 +311,8 @@ impl Component for PermissionHandler {
                 // rather than inherit the previous prompt's fold.
                 key={perm.request_id.clone()}
                 permission={perm.clone()}
+                on_managed_decision={ctx.props().on_managed_decision.clone()}
+                home_browser={ctx.props().home_browser}
                 selected={self.selected}
                 multi_select_options={self.multi_select_options.clone()}
                 question_answers={self.question_answers.clone()}
@@ -343,6 +347,9 @@ impl PermissionHandler {
         let Some(ref perm) = self.request else {
             return;
         };
+        if perm.requires_fresh_human_decision() {
+            return;
+        }
         if perm.tool_name == "AskUserQuestion" {
             // Route through the same gated submit path the button/Enter use so
             // the empty-multi-select confirm applies uniformly.
@@ -671,12 +678,17 @@ pub fn build_permission_response(
     kind: PermissionResponseKind,
     perm: &PendingPermission,
 ) -> shared::PermissionResponseFields {
+    let kind = if perm.requires_fresh_human_decision() {
+        PermissionResponseKind::Deny
+    } else {
+        kind
+    };
     match kind {
         PermissionResponseKind::Approve { remember } => shared::PermissionResponseFields {
             request_id,
             allow: true,
             input: Some(perm.input.clone()),
-            permissions: if remember && !perm.requires_fresh_human_decision() {
+            permissions: if remember {
                 perm.permission_suggestions.clone()
             } else {
                 vec![]
@@ -1248,7 +1260,7 @@ mod tests {
             PermissionResponseKind::Approve { remember: true },
             &permission,
         );
-        assert!(response.allow);
+        assert!(!response.allow);
         assert!(response.permissions.is_empty());
     }
 }

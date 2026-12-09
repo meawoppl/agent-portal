@@ -8,7 +8,7 @@ use uuid::Uuid;
 pub(super) fn from_output(
     agent: AgentType,
     event: &Value,
-) -> Option<(Uuid, ScheduledReportStatus)> {
+) -> Option<(Uuid, ScheduledReportStatus, &str)> {
     let kind = event.get("type").and_then(Value::as_str);
     let text = match agent {
         AgentType::Claude if kind == Some("assistant") => event
@@ -39,7 +39,9 @@ pub(super) fn from_output(
         }
         _ => return None,
     };
-    let line = text.as_str()?.trim_end().lines().next_back()?;
+    let text = text.as_str()?.trim_end();
+    let line = text.lines().next_back()?;
+    let summary = text.strip_suffix(line)?.trim();
     let rest = line.strip_prefix("PORTAL_SCHEDULE_REPORT ")?;
     let (id, status) = rest.split_once(' ')?;
     let status = match status {
@@ -47,7 +49,7 @@ pub(super) fn from_output(
         "failure" => ScheduledReportStatus::Failure,
         _ => return None,
     };
-    Some((id.parse().ok()?, status))
+    Some((id.parse().ok()?, status, summary))
 }
 
 #[cfg(test)]
@@ -80,7 +82,7 @@ mod tests {
             ),
         ] {
             assert!(
-                matches!(from_output(agent, &event), Some((seen, ScheduledReportStatus::Failure)) if seen == id)
+                matches!(from_output(agent, &event), Some((seen, ScheduledReportStatus::Failure, "")) if seen == id)
             );
         }
         assert!(from_output(
@@ -103,7 +105,7 @@ mod tests {
         };
         assert!(
             matches!(from_output(AgentType::Codex, &output("item.completed", format!("Done.\n{line}"))),
-            Some((seen, ScheduledReportStatus::Success)) if seen == id)
+            Some((seen, ScheduledReportStatus::Success, "Done.")) if seen == id)
         );
         assert!(from_output(AgentType::Codex, &output("item.updated", line.clone())).is_none());
         assert!(from_output(

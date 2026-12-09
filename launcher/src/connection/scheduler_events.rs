@@ -84,6 +84,32 @@ pub(super) fn due_prompts(scheduler: &mut Scheduler) -> Vec<Delivery> {
     deliveries
 }
 
+pub(super) fn continuation_delivery_frames(
+    scheduler: &mut Scheduler,
+    continuation_id: Uuid,
+    session_id: Uuid,
+    prompt: String,
+) -> Vec<LauncherToServer> {
+    if scheduler.uses_continuation_receipt(continuation_id) {
+        vec![LauncherToServer::ApplyContinuation {
+            continuation_id,
+            session_id,
+        }]
+    } else {
+        vec![
+            LauncherToServer::InjectInput {
+                session_id,
+                content: prompt,
+                scheduled_run_id: None,
+            },
+            LauncherToServer::ContinuationFired {
+                continuation_id,
+                session_id,
+            },
+        ]
+    }
+}
+
 pub(super) fn due_continuations(scheduler: &mut Scheduler, running: &[Uuid]) -> Vec<Delivery> {
     let mut deliveries = Vec::new();
 
@@ -94,17 +120,12 @@ pub(super) fn due_continuations(scheduler: &mut Scheduler, running: &[Uuid]) -> 
                 "Injecting continuation {} into still-running session {}",
                 continuation.id, continuation.session_id
             );
-            let inject = LauncherToServer::InjectInput {
-                session_id: continuation.session_id,
-                content: continuation.prompt.clone(),
-                scheduled_run_id: None,
-            };
-            frames.push(inject);
-            let fired = LauncherToServer::ContinuationFired {
-                continuation_id: continuation.id,
-                session_id: continuation.session_id,
-            };
-            frames.push(fired);
+            frames = continuation_delivery_frames(
+                scheduler,
+                continuation.id,
+                continuation.session_id,
+                continuation.prompt,
+            );
         } else if let Some(working_directory) = continuation.working_directory.clone() {
             info!(
                 "Relaunching session {} for continuation {}",

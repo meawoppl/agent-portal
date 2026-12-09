@@ -124,8 +124,6 @@ pub async fn create_message(
             .map_err(Into::into)
     })?;
 
-    app_state.session_manager.queue_truncation(session_id);
-
     Ok(Json(MessageResponse { message }))
 }
 

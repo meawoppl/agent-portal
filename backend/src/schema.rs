@@ -120,6 +120,19 @@ diesel::table! {
 }
 
 diesel::table! {
+    managed_permission_decisions (checkpoint_id) {
+        checkpoint_id -> Uuid,
+        session_id -> Uuid,
+        #[max_length = 255]
+        request_id -> Varchar,
+        proxy_generation -> Uuid,
+        actor_id -> Uuid,
+        decision -> Text,
+        decided_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     messages (id) {
         id -> Uuid,
         session_id -> Uuid,
@@ -165,6 +178,8 @@ diesel::table! {
         input -> Jsonb,
         permission_suggestions -> Nullable<Jsonb>,
         created_at -> Timestamp,
+        proxy_generation -> Nullable<Uuid>,
+        fresh_human_required -> Bool,
     }
 }
 
@@ -247,6 +262,7 @@ diesel::table! {
         stop_reason -> Nullable<Varchar>,
         report_required -> Bool,
         reported_success -> Nullable<Bool>,
+        report_summary -> Nullable<Text>,
     }
 }
 
@@ -574,6 +590,7 @@ diesel::table! {
         cancelled_at -> Nullable<Timestamp>,
         #[max_length = 32]
         reason -> Varchar,
+        applied_input_seq -> Nullable<Int8>,
     }
 }
 
@@ -636,6 +653,16 @@ diesel::table! {
         #[max_length = 20]
         role -> Varchar,
         created_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    session_retention_queue (session_id) {
+        session_id -> Uuid,
+        generation -> Int8,
+        inserts -> Int8,
+        dirty_since -> Timestamptz,
+        last_attempted_at -> Nullable<Timestamptz>,
     }
 }
 
@@ -840,6 +867,8 @@ diesel::joinable!(linked_client_grants -> users (user_id));
 diesel::joinable!(linked_ws_tickets -> linked_client_grants (grant_id));
 diesel::joinable!(linked_ws_tickets -> proxy_auth_tokens (token_id));
 diesel::joinable!(linked_ws_tickets -> users (user_id));
+diesel::joinable!(managed_permission_decisions -> sessions (session_id));
+diesel::joinable!(managed_permission_decisions -> users (actor_id));
 diesel::joinable!(messages -> sessions (session_id));
 diesel::joinable!(messages -> users (user_id));
 diesel::joinable!(pending_inputs -> sessions (session_id));
@@ -895,6 +924,7 @@ diesel::joinable!(session_follow_messages -> sessions (session_id));
 diesel::joinable!(session_forwards -> sessions (session_id));
 diesel::joinable!(session_members -> sessions (session_id));
 diesel::joinable!(session_members -> users (user_id));
+diesel::joinable!(session_retention_queue -> sessions (session_id));
 diesel::joinable!(session_spawn_policies -> sessions (session_id));
 diesel::joinable!(sessions -> users (user_id));
 diesel::joinable!(turn_metrics -> messages (user_message_id));
@@ -915,6 +945,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     linked_client_enrollments,
     linked_client_grants,
     linked_ws_tickets,
+    managed_permission_decisions,
     messages,
     pending_inputs,
     pending_permission_requests,
@@ -952,6 +983,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     session_follow_messages,
     session_forwards,
     session_members,
+    session_retention_queue,
     session_spawn_policies,
     session_spawn_requests,
     sessions,

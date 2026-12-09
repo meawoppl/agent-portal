@@ -533,10 +533,9 @@ mod tests {
         .await
         .is_err());
         let cookies = Cookies::default();
-        cookies.signed(&state.cookie_key).add(Cookie::new(
-            shared::protocol::SESSION_COOKIE_NAME,
-            user.id.to_string(),
-        ));
+        cookies
+            .signed(&state.cookie_key)
+            .add(crate::auth::web_session::cookie(user.id, true));
         let page = approval(
             State(state.clone()),
             cookies.clone(),

@@ -1141,6 +1141,7 @@ fn native_tag(value: &serde_json::Value) -> Option<&str> {
                 | "redacted_thinking"
                 | "image"
                 | "video"
+                | "audio"
                 | "document"
                 | "file"
                 | "figure"

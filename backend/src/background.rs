@@ -641,6 +641,7 @@ fn collect_session_media(
             let (kind, data) = match content {
                 PortalContent::Image { data, .. } => ("image", data),
                 PortalContent::Video { data, .. } => ("video", data),
+                PortalContent::Audio { data, .. } => ("audio", data),
                 PortalContent::Figure { data, .. } => ("figure", data),
                 _ => continue,
             };
@@ -677,7 +678,7 @@ fn collect_session_media(
 fn parse_media_id(data: &str, kind: &str) -> Option<uuid::Uuid> {
     let prefix = match kind {
         "image" => "/api/images/",
-        "video" | "figure" => "/api/media/",
+        "video" | "audio" | "figure" => "/api/media/",
         _ => return None,
     };
     data.strip_prefix(prefix)?.parse().ok()
@@ -1119,11 +1120,8 @@ pub async fn run_retention_cleanup(app_state: Arc<AppState>) {
     crate::operational_metrics::retention_ran();
     use handlers::retention::RetentionConfig;
 
-    let manager = app_state.session_manager.clone();
-    let age_cursor = manager.retention_age_cursor();
-    let cleanup_manager = manager.clone();
-    let session_ids = manager.drain_pending_truncations();
-    let attempted_ids = session_ids.clone();
+    let cleanup_manager = app_state.session_manager.clone();
+    let age_cursor = cleanup_manager.retention_age_cursor();
     let db_pool = app_state.db_pool.clone();
     let archive = app_state.archive.clone();
     let config = RetentionConfig::new(
@@ -1138,7 +1136,16 @@ pub async fn run_retention_cleanup(app_state: Arc<AppState>) {
     // from an async runtime worker, which silently killed this loop before
     // #1487 (the sweep at run_archive_sweep already uses spawn_blocking).
     let result = tokio::task::spawn_blocking(move || {
+        use handlers::retention::{
+            count_candidates, finish_count_candidates, with_cleanup_timeout,
+        };
+
         let mut conn = db_pool.get()?;
+        let dirty = with_cleanup_timeout(&mut conn, |conn| count_candidates(conn, config))?;
+        let session_ids = dirty
+            .iter()
+            .map(|candidate| candidate.session_id)
+            .collect::<Vec<_>>();
 
         // #1258 phase 2: capture messages into the archive BEFORE the trim
         // deletes them from the hot DB. Archive-first is the invariant — a
@@ -1174,21 +1181,22 @@ pub async fn run_retention_cleanup(app_state: Arc<AppState>) {
             );
         }
 
-        Ok::<_, anyhow::Error>(handlers::retention::run_retention_cleanup(
+        let (age_deleted, count_deleted, retry) = handlers::retention::run_retention_cleanup(
             &mut conn,
             count_candidates,
             config,
             &held_ids,
             age_candidates.as_deref(),
-        ))
+        );
+        with_cleanup_timeout(&mut conn, |conn| {
+            finish_count_candidates(conn, dirty, &retry)
+        })?;
+        Ok::<_, anyhow::Error>((age_deleted, count_deleted))
     })
     .await;
 
     match result {
-        Ok(Ok((age_deleted, count_deleted, retry))) => {
-            for id in retry {
-                manager.queue_truncation(id);
-            }
+        Ok(Ok((age_deleted, count_deleted))) => {
             if age_deleted > 0 || count_deleted > 0 {
                 tracing::info!(
                     "Retention cleanup complete: {} old, {} over-limit",
@@ -1197,16 +1205,8 @@ pub async fn run_retention_cleanup(app_state: Arc<AppState>) {
                 );
             }
         }
-        failure => {
-            for id in attempted_ids {
-                manager.queue_truncation(id);
-            }
-            match failure {
-                Ok(Err(e)) => tracing::error!("Retention cleanup failed: {e}"),
-                Err(e) => tracing::error!("Retention cleanup task panicked: {e}"),
-                Ok(Ok(_)) => unreachable!(),
-            }
-        }
+        Ok(Err(e)) => tracing::error!("Retention cleanup failed: {e}"),
+        Err(e) => tracing::error!("Retention cleanup task panicked: {e}"),
     }
 }
 

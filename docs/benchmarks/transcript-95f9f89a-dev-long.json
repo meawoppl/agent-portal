@@ -1,0 +1,73 @@
+{
+  "label": "95f9f89a dev long text",
+  "width": 1440,
+  "height": 1000,
+  "browser_version": "159.0.8154.6",
+  "fixture_version": 4,
+  "text_repeat": 512,
+  "environment": {
+    "system": "Linux",
+    "machine": "x86_64",
+    "logical_cpus": 64,
+    "host_isolation": "not enforced"
+  },
+  "cache_policy": "fresh browser context per sample; replay reuses hydrated page",
+  "build_profile": "dev",
+  "dist": "/home/meawoppl/repos/agent-portal/.worktrees/ap-backlog-evidence/frontend/dist",
+  "samples": [
+    {
+      "markers": 0,
+      "iteration": 0,
+      "hydration_wall_ms": 2760.4,
+      "replay_wall_ms": 3205.3,
+      "dom_nodes": 968
+    },
+    {
+      "markers": 0,
+      "iteration": 1,
+      "hydration_wall_ms": 1600,
+      "replay_wall_ms": 2470,
+      "dom_nodes": 968
+    },
+    {
+      "markers": 0,
+      "iteration": 2,
+      "hydration_wall_ms": 1426,
+      "replay_wall_ms": 1511.9,
+      "dom_nodes": 968
+    },
+    {
+      "markers": 5000,
+      "iteration": 0,
+      "hydration_wall_ms": 2116.8,
+      "replay_wall_ms": 2306.4,
+      "dom_nodes": 972
+    },
+    {
+      "markers": 5000,
+      "iteration": 1,
+      "hydration_wall_ms": 2013.3,
+      "replay_wall_ms": 2064,
+      "dom_nodes": 972
+    },
+    {
+      "markers": 5000,
+      "iteration": 2,
+      "hydration_wall_ms": 2069.2,
+      "replay_wall_ms": 1923.8,
+      "dom_nodes": 972
+    }
+  ],
+  "medians": [
+    {
+      "markers": 0,
+      "hydration_wall_ms": 1600,
+      "replay_wall_ms": 2470
+    },
+    {
+      "markers": 5000,
+      "hydration_wall_ms": 2069.2,
+      "replay_wall_ms": 2064
+    }
+  ]
+}
