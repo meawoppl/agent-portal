@@ -813,3 +813,156 @@ async fn browser_register_skew_uses_legacy_error_frame() {
     .await;
     assert!(matches!(frame, ServerToClient::Error { message } if message.contains("Update")));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduled_terminal_ends_the_matching_run_after_input_ack() {
+    if std::env::var("DATABASE_URL").is_err() {
+        return;
+    }
+    use backend::schema::scheduled_tasks;
+    use diesel::prelude::*;
+    use shared::{LauncherEndpoint, LauncherToServer, ServerToLauncher};
+    use uuid::Uuid;
+
+    let pool = test_pool();
+    let launcher_id = Uuid::new_v4();
+    let hostname = format!("scheduled-test-{launcher_id}");
+    let task_id = {
+        let mut conn = pool.get().unwrap();
+        let user = backend::auth::dev_user(&mut conn).unwrap();
+        diesel::insert_into(scheduled_tasks::table)
+            .values(backend::models::NewScheduledTask {
+                user_id: user.id,
+                name: "Scheduled drain".into(),
+                cron_expression: "0 0 * * *".into(),
+                timezone: "UTC".into(),
+                hostname: hostname.clone(),
+                working_directory: "/tmp".into(),
+                prompt: "Reply OK".into(),
+                claude_args: backend::models::JsonVec(vec![]),
+                agent_type: "codex".into(),
+                max_runtime_minutes: 20,
+                session_mode: "continue".into(),
+                worktree_mode: "none".into(),
+                worktree_branch: None,
+                session_name: None,
+            })
+            .returning(scheduled_tasks::id)
+            .get_result::<Uuid>(&mut conn)
+            .unwrap()
+    };
+
+    let url = format!("ws://{}", spawn_test_app().await);
+    let mut launcher = connect::<LauncherEndpoint>(&url).await.unwrap();
+    launcher
+        .send(LauncherToServer::LauncherRegister {
+            protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
+            launcher_id,
+            launcher_name: "scheduled test".into(),
+            auth_token: None,
+            hostname,
+            working_directory: Some("/tmp".into()),
+            version: Some("test".into()),
+            capabilities: vec![],
+        })
+        .await
+        .unwrap();
+    receive(&mut launcher, |frame| {
+        matches!(
+            frame,
+            ServerToLauncher::LauncherRegisterAck { success: true, .. }
+        )
+    })
+    .await;
+
+    let mut fields = test_register_fields();
+    fields.launcher_id = Some(launcher_id);
+    fields.scheduled_task_id = Some(task_id);
+    fields.agent_type = AgentType::Codex;
+    let session_id = fields.session_id;
+    let run_id = Uuid::new_v4();
+    let mut proxy = connect::<SessionEndpoint>(&url).await.unwrap();
+    proxy.send(ProxyToServer::Register(fields)).await.unwrap();
+    receive(&mut proxy, |frame| {
+        matches!(frame, ServerToProxy::RegisterAck { success: true, .. })
+    })
+    .await;
+
+    launcher
+        .send(LauncherToServer::ScheduledRunStarted {
+            task_id,
+            session_id,
+            run_id: Some(run_id),
+        })
+        .await
+        .unwrap();
+    launcher
+        .send(LauncherToServer::InjectInput {
+            session_id,
+            content: "Reply OK".into(),
+            scheduled_run_id: Some(run_id),
+        })
+        .await
+        .unwrap();
+    let ServerToProxy::SequencedInput { seq, .. } = receive(&mut proxy, |frame| {
+        matches!(frame, ServerToProxy::SequencedInput { .. })
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    let mut echo = shared::PortalMessage::automated_prompt("Reply OK".into()).to_json();
+    echo[shared::SCHEDULED_INPUT_SEQUENCE] = seq.into();
+    for (seq, content) in [
+        (
+            1,
+            serde_json::json!({"type": "turn.completed", "status": "completed", "turn_id": "old"}),
+        ),
+        (2, echo),
+        (
+            3,
+            serde_json::json!({"type": "turn.completed", "status": "completed", "turn_id": "current"}),
+        ),
+    ] {
+        proxy
+            .send(ProxyToServer::SequencedOutput {
+                seq,
+                content,
+                agent_type: AgentType::Codex,
+            })
+            .await
+            .unwrap();
+        receive(
+            &mut proxy,
+            |frame| matches!(frame, ServerToProxy::OutputAck { ack_seq, .. } if *ack_seq == seq),
+        )
+        .await;
+    }
+    proxy
+        .send(ProxyToServer::InputAck {
+            session_id,
+            ack_seq: seq,
+            rejected_seq: None,
+        })
+        .await
+        .unwrap();
+
+    let stop = receive(&mut launcher, |frame| {
+        matches!(frame, ServerToLauncher::EndScheduledRun { .. })
+    })
+    .await;
+    assert!(matches!(stop, ServerToLauncher::EndScheduledRun {
+        session_id: id,
+        run_id: run,
+        is_error: false,
+        turns: 1,
+    } if id == session_id && run == run_id));
+
+    let mut conn = pool.get().unwrap();
+    diesel::delete(backend::schema::sessions::table.find(session_id))
+        .execute(&mut conn)
+        .unwrap();
+    diesel::delete(scheduled_tasks::table.find(task_id))
+        .execute(&mut conn)
+        .unwrap();
+}
