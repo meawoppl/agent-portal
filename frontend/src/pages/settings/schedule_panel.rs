@@ -1,6 +1,9 @@
 //! Settings ▸ Schedule: a local-time calendar of enabled firings in the next 72 hours.
 
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    rc::Rc,
+};
 
 use futures_util::future::join_all;
 use shared::api::{
@@ -64,6 +67,10 @@ fn time_label(iso: &str) -> String {
 
 fn calendar_days(data: &UpcomingScheduledTasksResponse) -> Vec<(String, String)> {
     let cursor = local_date(&data.starts_at);
+    cursor.set_hours(0);
+    cursor.set_minutes(0);
+    cursor.set_seconds(0);
+    cursor.set_milliseconds(0);
     let end = local_date(&data.ends_at).get_time();
     let mut days = Vec::new();
     while cursor.get_time() <= end {
@@ -71,6 +78,120 @@ fn calendar_days(data: &UpcomingScheduledTasksResponse) -> Vec<(String, String)>
         cursor.set_date(cursor.get_date() + 1);
     }
     days
+}
+
+const VISIBLE_HOUR_EVENTS: usize = 2;
+
+fn hour_label(hour: u32) -> String {
+    let display = (hour + 11) % 12 + 1;
+    let period = if hour < 12 { "AM" } else { "PM" };
+    format!("{display} {period}")
+}
+
+fn calendar_event(occurrence: &ScheduledTaskOccurrence) -> Html {
+    let time = time_label(&occurrence.scheduled_for);
+    let details = format!(
+        "{time} · {} · {} · {}",
+        occurrence.task_name,
+        occurrence.agent_type.as_str(),
+        occurrence.hostname
+    );
+    html! {
+        <details class={classes!("schedule-event", format!("agent-{}", occurrence.agent_type.as_str()))}>
+            <summary title={details}>
+                <time datetime={occurrence.scheduled_for.clone()}>{ time }</time>
+                <span>{ &occurrence.task_name }</span>
+            </summary>
+            <div class="schedule-event-metadata">{ format!("{} · {}", occurrence.agent_type.as_str(), occurrence.hostname) }</div>
+        </details>
+    }
+}
+
+#[derive(Properties, PartialEq)]
+struct CalendarProps {
+    data: Rc<UpcomingScheduledTasksResponse>,
+}
+
+#[function_component(Calendar)]
+fn calendar(props: &CalendarProps) -> Html {
+    let data = &props.data;
+    let start = local_date(&data.starts_at);
+    let today = day_key(&start);
+    let first_hour = start.get_hours();
+    let days = calendar_days(data);
+    let viewport = use_node_ref();
+    let current_row = use_node_ref();
+    let heading = use_node_ref();
+    {
+        let (viewport, current_row, heading) =
+            (viewport.clone(), current_row.clone(), heading.clone());
+        use_effect_with(data.starts_at.clone(), move |_| {
+            if let (Some(viewport), Some(row), Some(heading)) = (
+                viewport.cast::<web_sys::HtmlElement>(),
+                current_row.cast::<web_sys::HtmlElement>(),
+                heading.cast::<web_sys::HtmlElement>(),
+            ) {
+                let offset = row.get_bounding_client_rect().top()
+                    - viewport.get_bounding_client_rect().top()
+                    - f64::from(heading.offset_height());
+                viewport.set_scroll_top(viewport.scroll_top() + offset.round() as i32);
+            }
+        });
+    }
+
+    let mut slots: BTreeMap<_, Vec<&ScheduledTaskOccurrence>> = BTreeMap::new();
+    for occurrence in &data.occurrences {
+        let date = local_date(&occurrence.scheduled_for);
+        slots
+            .entry((day_key(&date), date.get_hours()))
+            .or_default()
+            .push(occurrence);
+    }
+
+    html! {
+        <div class="schedule-calendar" ref={viewport} tabindex="0" role="region" aria-label="Upcoming schedule">
+            <table class="schedule-time-grid" aria-label="Scheduled task firings for the next 72 hours">
+                <thead ref={heading}>
+                    <tr>
+                        <th scope="col" class="schedule-hour-label">{ "Local time" }</th>
+                        { for days.iter().map(|(key, label)| html! {
+                            <th scope="col" key={key.clone()} class={classes!((key == &today).then_some("is-today"))}>
+                                if key == &today {
+                                    <span class="schedule-today-label">{ "Today" }</span>
+                                }
+                                { label }
+                            </th>
+                        }) }
+                    </tr>
+                </thead>
+                <tbody>
+                    { for (0..24).map(|hour| html! {
+                        <tr key={hour.to_string()} ref={if hour == first_hour { current_row.clone() } else { NodeRef::default() }}>
+                            <th scope="row" class="schedule-hour-label">{ hour_label(hour) }</th>
+                            { for days.iter().map(|(key, label)| {
+                                let events = slots.get(&(key.clone(), hour)).map_or(&[][..], Vec::as_slice);
+                                html! {
+                                    <td key={key.clone()} class={classes!((key == &today && hour == first_hour).then_some("schedule-current-hour"))}>
+                                        <div class="schedule-hour-events">
+                                            { for events.iter().take(VISIBLE_HOUR_EVENTS).map(|event| calendar_event(event)) }
+                                            if events.len() > VISIBLE_HOUR_EVENTS {
+                                                <details class="schedule-hour-overflow">
+                                                    <summary aria-label={format!("{} more runs on {label} at {}", events.len() - VISIBLE_HOUR_EVENTS, hour_label(hour))}>
+                                                        { format!("+{} more", events.len() - VISIBLE_HOUR_EVENTS) }
+                                                    </summary>
+                                                    { for events.iter().skip(VISIBLE_HOUR_EVENTS).map(|event| calendar_event(event)) }
+                                                </details>
+                                            }
+                                        </div>
+                                    </td>
+                                }
+                            }) }
+                        </tr>
+                    }) }
+                </tbody>
+            </table>
+        </div>
+    }
 }
 
 fn run_cells(run: &ScheduledTaskRun) -> Html {
@@ -290,7 +411,7 @@ fn recent_runs_table(tasks: &[TaskRuns]) -> Html {
 
 #[function_component(SchedulePanel)]
 pub fn schedule_panel() -> Html {
-    let schedule = use_state(|| None::<UpcomingScheduledTasksResponse>);
+    let schedule = use_state(|| None::<Rc<UpcomingScheduledTasksResponse>>);
     let error = use_state(|| None::<String>);
     let manage_open = use_state(|| false);
     let refresh = use_state(|| 0_u32);
@@ -306,7 +427,10 @@ pub fn schedule_panel() -> Html {
                 )
                 .await
                 {
-                    Ok(data) => schedule.set(Some(data)),
+                    Ok(data) => {
+                        error.set(None);
+                        schedule.set(Some(Rc::new(data)));
+                    }
                     Err(err) => error.set(Some(err.to_string())),
                 }
             });
@@ -317,14 +441,6 @@ pub fn schedule_panel() -> Html {
     let content = if let Some(error) = &*error {
         html! { <p class="settings-error">{ format!("Could not load the schedule: {error}") }</p> }
     } else if let Some(data) = &*schedule {
-        let mut by_day: BTreeMap<String, Vec<&ScheduledTaskOccurrence>> = BTreeMap::new();
-        let today = day_key(&js_sys::Date::new_0());
-        for occurrence in &data.occurrences {
-            by_day
-                .entry(day_key(&local_date(&occurrence.scheduled_for)))
-                .or_default()
-                .push(occurrence);
-        }
         html! {
             <>
                 if data.truncated {
@@ -332,37 +448,7 @@ pub fn schedule_panel() -> Html {
                         { "This schedule is unusually dense; showing the first 10,000 firings." }
                     </p>
                 }
-                <div class="schedule-calendar" aria-label="Scheduled task firings for the next 72 hours">
-                    { for calendar_days(data).into_iter().map(|(key, label)| {
-                        let occurrences = by_day.get(&key).cloned().unwrap_or_default();
-                        let is_today = key == today;
-                        html! {
-                            <section class={classes!("schedule-day", is_today.then_some("is-today"))} key={key}>
-                                <header class="schedule-day-header">
-                                    <h3>{ if is_today { format!("Today · {label}") } else { label } }</h3>
-                                    <span>{ format!("{} run{}", occurrences.len(), if occurrences.len() == 1 { "" } else { "s" }) }</span>
-                                </header>
-                                <div class="schedule-day-events">
-                                    if occurrences.is_empty() {
-                                        <p class="schedule-day-empty">{ "No runs" }</p>
-                                    } else {
-                                        { for occurrences.into_iter().map(|occurrence| html! {
-                                            <article class={classes!("schedule-event", format!("agent-{}", occurrence.agent_type.as_str()))}>
-                                                <time datetime={occurrence.scheduled_for.clone()}>
-                                                    { time_label(&occurrence.scheduled_for) }
-                                                </time>
-                                                <div class="schedule-event-details">
-                                                    <strong title={occurrence.task_name.clone()}>{ &occurrence.task_name }</strong>
-                                                    <span>{ format!("{} · {}", occurrence.agent_type.as_str(), occurrence.hostname) }</span>
-                                                </div>
-                                            </article>
-                                        }) }
-                                    }
-                                </div>
-                            </section>
-                        }
-                    }) }
-                </div>
+                <Calendar data={data.clone()} />
             </>
         }
     } else {
@@ -379,7 +465,7 @@ pub fn schedule_panel() -> Html {
             <div class="section-header">
                 <h2>{ "Upcoming Schedule" }</h2>
                 <p class="section-description">
-                    { "Enabled scheduled-task runs during the next 72 hours, shown in your local time." }
+                    { "Enabled task runs over the next 72 hours." }
                 </p>
                 <button class="sched-btn sched-btn-primary" onclick={{
                     let manage_open = manage_open.clone();
