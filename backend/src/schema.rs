@@ -574,6 +574,7 @@ diesel::table! {
         cancelled_at -> Nullable<Timestamp>,
         #[max_length = 32]
         reason -> Varchar,
+        applied_input_seq -> Nullable<Int8>,
     }
 }
 

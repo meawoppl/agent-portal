@@ -612,6 +612,8 @@ pub struct SessionContinuation {
     /// default) or `"overloaded"` (auto-retry after a transient 529). See
     /// `shared::CONTINUATION_REASON_*`.
     pub reason: String,
+    #[serde(skip)]
+    pub applied_input_seq: Option<i64>,
 }
 
 #[derive(Debug, Insertable)]
