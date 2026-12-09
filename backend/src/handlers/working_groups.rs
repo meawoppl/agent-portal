@@ -1,10 +1,9 @@
 //! Working groups: a lead session that tasks a set of worker sessions.
 //!
-//! Adding a session to a group writes a lane row and nothing else: the
-//! session is not restarted, messaged or re-prompted. The one exception is
-//! opt-in: creating a group with `brief_lead` sends the lead a first message
-//! with the goal and its workers. A group and its lanes belong to one user,
-//! and only sessions that user owns can be placed in it.
+//! Group edits queue a collapsed context update for affected agents. Only the
+//! opt-in lead brief asks an agent to start work.
+
+mod reminders;
 
 use axum::{
     extract::{Path, State},
@@ -55,46 +54,27 @@ pub async fn create_group(
         .map_err(AppError::BadRequest)?
         .flatten();
     validate_lanes(&req.lanes).map_err(AppError::BadRequest)?;
-    let mut conn = app_state.conn()?;
-    let group_id = conn.transaction::<_, AppError, _>(|conn| {
-        let id: Uuid = diesel::insert_into(groups::table)
-            .values((
-                groups::owner_id.eq(user_id),
-                groups::name.eq(name),
-                groups::goal.eq(goal),
-                groups::summarizer_model.eq(summarizer_model),
-            ))
-            .returning(groups::id)
-            .get_result(conn)?;
-        replace_lanes(conn, user_id, id, &req.lanes)?;
-        Ok(id)
-    })?;
-    let group = load_group(&mut conn, user_id, group_id)?;
-    if req.brief_lead {
-        if let Some(lead) = group.lead() {
-            let brief = lead_brief(&mut conn, &group)?;
-            app_state.session_manager.set_last_input_sender(
-                lead.session_id,
-                user_id,
-                "Working group".to_string(),
-            );
-            app_state.session_manager.enqueue_input(
-                &app_state.db_pool,
-                &lead.session_id.to_string(),
-                lead.session_id,
-                crate::handlers::websocket::EnqueueInput {
-                    content: serde_json::Value::String(brief),
-                    send_mode: None,
-                    reasoning_effort: None,
-                    client_msg_id: None,
-                },
-            );
-        }
-    }
-    app_state
-        .session_manager
-        .broadcast_to_user(&user_id, shared::ServerToClient::WorkingGroupsChanged);
-    Ok(Json(group))
+    let group_id = Uuid::new_v4();
+    let group = reminders::change_group(
+        &app_state,
+        user_id,
+        group_id,
+        &req.lanes,
+        req.brief_lead,
+        |conn| {
+            diesel::insert_into(groups::table)
+                .values((
+                    groups::id.eq(group_id),
+                    groups::owner_id.eq(user_id),
+                    groups::name.eq(name),
+                    groups::goal.eq(goal),
+                    groups::summarizer_model.eq(summarizer_model),
+                ))
+                .execute(conn)?;
+            replace_lanes(conn, user_id, group_id, &req.lanes)
+        },
+    )?;
+    Ok(Json(group.ok_or(AppError::NotFound("working group"))?))
 }
 
 /// The lead's first message: the goal, its workers, and how to task them
@@ -166,68 +146,64 @@ pub async fn update_group(
         .map(validate_summarizer_model)
         .transpose()
         .map_err(AppError::BadRequest)?;
-    let mut conn = app_state.conn()?;
-    conn.transaction::<_, AppError, _>(|conn| {
-        let owned = groups::table
-            .filter(groups::id.eq(group_id))
-            .filter(groups::owner_id.eq(user_id))
-            .select(groups::id)
-            .for_update()
-            .first::<Uuid>(conn)
-            .optional()?;
-        if owned.is_none() {
-            return Err(AppError::NotFound("working group"));
-        }
-        let target = groups::table.find(group_id);
-        if let Some(name) = name {
+    let group = reminders::change_group(
+        &app_state,
+        user_id,
+        group_id,
+        req.lanes.as_deref().unwrap_or_default(),
+        false,
+        |conn| {
+            let target = groups::table
+                .find(group_id)
+                .filter(groups::owner_id.eq(user_id));
+            if !diesel::select(diesel::dsl::exists(target)).get_result::<bool>(conn)? {
+                return Err(AppError::NotFound("working group"));
+            }
+            if let Some(name) = name {
+                diesel::update(target)
+                    .set(groups::name.eq(name))
+                    .execute(conn)?;
+            }
+            if let Some(goal) = goal {
+                diesel::update(target)
+                    .set(groups::goal.eq(goal))
+                    .execute(conn)?;
+            }
+            if let Some(model) = summarizer_model {
+                diesel::update(target)
+                    .set(groups::summarizer_model.eq(model))
+                    .execute(conn)?;
+            }
+            if let Some(lanes) = &req.lanes {
+                replace_lanes(conn, user_id, group_id, lanes)?;
+            }
             diesel::update(target)
-                .set(groups::name.eq(name))
+                .set(groups::updated_at.eq(diesel::dsl::now))
                 .execute(conn)?;
-        }
-        if let Some(goal) = goal {
-            diesel::update(target)
-                .set(groups::goal.eq(goal))
-                .execute(conn)?;
-        }
-        if let Some(model) = summarizer_model {
-            diesel::update(target)
-                .set(groups::summarizer_model.eq(model))
-                .execute(conn)?;
-        }
-        if let Some(lanes) = &req.lanes {
-            replace_lanes(conn, user_id, group_id, lanes)?;
-        }
-        diesel::update(target)
-            .set(groups::updated_at.eq(diesel::dsl::now))
-            .execute(conn)?;
-        Ok(())
-    })?;
-    let group = load_group(&mut conn, user_id, group_id)?;
-    app_state
-        .session_manager
-        .broadcast_to_user(&user_id, shared::ServerToClient::WorkingGroupsChanged);
-    Ok(Json(group))
+            Ok(())
+        },
+    )?;
+    Ok(Json(group.ok_or(AppError::NotFound("working group"))?))
 }
 
-/// `DELETE /api/groups/{id}`. The sessions are untouched.
+/// `DELETE /api/groups/{id}`.
 pub async fn delete_group(
     State(app_state): State<Arc<AppState>>,
     CurrentUserId(user_id): CurrentUserId,
     Path(group_id): Path<Uuid>,
 ) -> Result<EmptyResponse, AppError> {
-    let mut conn = app_state.conn()?;
-    let deleted = diesel::delete(
-        groups::table
-            .filter(groups::id.eq(group_id))
-            .filter(groups::owner_id.eq(user_id)),
-    )
-    .execute(&mut conn)?;
-    if deleted == 0 {
-        return Err(AppError::NotFound("working group"));
-    }
-    app_state
-        .session_manager
-        .broadcast_to_user(&user_id, shared::ServerToClient::WorkingGroupsChanged);
+    reminders::change_group(&app_state, user_id, group_id, &[], false, |conn| {
+        let deleted = diesel::delete(
+            groups::table
+                .find(group_id)
+                .filter(groups::owner_id.eq(user_id)),
+        )
+        .execute(conn)?;
+        if deleted == 0 {
+            return Err(AppError::NotFound("working group"));
+        }
+        Ok(())
+    })?;
     Ok(EmptyResponse::NO_CONTENT)
 }
 
@@ -358,7 +334,7 @@ fn iso(at: Option<NaiveDateTime>) -> Option<String> {
 fn load_groups(
     conn: &mut PgConnection,
     user_id: Uuid,
-    only: Option<Uuid>,
+    only: Option<&[Uuid]>,
 ) -> Result<Vec<WorkingGroupInfo>, AppError> {
     let mut query = groups::table
         .filter(groups::owner_id.eq(user_id))
@@ -371,7 +347,7 @@ fn load_groups(
         ))
         .into_boxed();
     if let Some(id) = only {
-        query = query.filter(groups::id.eq(id));
+        query = query.filter(groups::id.eq_any(id));
     }
     let rows: Vec<(Uuid, String, Option<String>, Option<String>)> = query.load(conn)?;
     let ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
@@ -411,12 +387,13 @@ fn load_groups(
         .collect())
 }
 
+#[cfg(test)]
 fn load_group(
     conn: &mut PgConnection,
     user_id: Uuid,
     group_id: Uuid,
 ) -> Result<WorkingGroupInfo, AppError> {
-    load_groups(conn, user_id, Some(group_id))?
+    load_groups(conn, user_id, Some(&[group_id]))?
         .pop()
         .ok_or(AppError::NotFound("working group"))
 }

@@ -114,6 +114,36 @@ pub(super) struct SessionPillProps {
     pub on_toggle_menu: Callback<(SessionKey, MouseEvent)>,
 }
 
+/// A group carries one mark for each distinct agent, ordered by its first
+/// appearance in the roster. Repeated members share the same mark.
+pub(super) fn group_watermark(agents: &[shared::AgentType]) -> Html {
+    let mut distinct = Vec::new();
+    for agent in agents {
+        if !distinct.contains(agent) {
+            distinct.push(*agent);
+        }
+    }
+    html! {
+        <span class="group-watermark" aria-hidden="true">
+            { for distinct.iter().map(|agent| html! {
+                <span class={classes!("pill-watermark", agent.as_str())} />
+            }) }
+        </span>
+    }
+}
+
+pub(super) fn broadcast_effect() -> Html {
+    html! {
+        <span class="pill-broadcast-effect" aria-hidden="true">
+            <span class="pill-broadcast-strand strand-left-top" />
+            <span class="pill-broadcast-strand strand-left-bottom" />
+            <span class="pill-broadcast-strand strand-right-top" />
+            <span class="pill-broadcast-strand strand-right-bottom" />
+            <span class="pill-broadcast-core" />
+        </span>
+    }
+}
+
 #[function_component(SessionPill)]
 pub(super) fn session_pill(props: &SessionPillProps) -> Html {
     let session = &props.session.info;
@@ -154,13 +184,7 @@ pub(super) fn session_pill(props: &SessionPillProps) -> Html {
         >
             { render_progress_fill(props.progress_fraction) }
             <span class={view.watermark_class} aria-hidden="true" />
-            <span class="pill-broadcast-effect" aria-hidden="true">
-                <span class="pill-broadcast-strand strand-left-top" />
-                <span class="pill-broadcast-strand strand-left-bottom" />
-                <span class="pill-broadcast-strand strand-right-top" />
-                <span class="pill-broadcast-strand strand-right-bottom" />
-                <span class="pill-broadcast-core" />
-            </span>
+            { broadcast_effect() }
             {
                 if let Some(model) = &view.model_watermark {
                     html! { <span class="pill-model-watermark" aria-hidden="true">{ model }</span> }

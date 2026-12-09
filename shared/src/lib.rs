@@ -983,6 +983,15 @@ impl PortalMessage {
         Self::with_content(vec![PortalContent::Reminder { title, body }])
     }
 
+    /// Store the original notice so secret redaction runs before its body is
+    /// wrapped for agent delivery, including when replaying an offline input.
+    pub fn automated_reminder(title: String, body: String) -> Self {
+        Self {
+            automated: true,
+            ..Self::reminder(title, body)
+        }
+    }
+
     pub fn continuation_prompt(
         continuation_id: Uuid,
         reset_at: String,
@@ -1015,6 +1024,12 @@ impl PortalMessage {
     pub fn agent_facing_text(&self) -> Option<String> {
         match self.content.as_slice() {
             [PortalContent::Text { text }] if self.automated => Some(text.clone()),
+            [PortalContent::Reminder { body, .. }] if self.automated => {
+                // A user-supplied group goal may quote the closing tag. Keep
+                // the entire notice collapsed without changing CLI examples.
+                let body = body.replace("</system-reminder>", "&lt;/system-reminder&gt;");
+                Some(format!("<system-reminder>\n{body}\n</system-reminder>"))
+            }
             [PortalContent::AgentMessage {
                 from_agent_type,
                 from_session_id,

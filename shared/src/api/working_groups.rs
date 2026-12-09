@@ -122,7 +122,7 @@ pub struct CreateWorkingGroupRequest {
     pub lanes: Vec<LaneAssignment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summarizer_model: Option<String>,
-    /// Send the lead a first message with the goal and its workers.
+    /// Ask the lead to begin work when delivering its group membership reminder.
     #[serde(default)]
     pub brief_lead: bool,
 }

@@ -15,7 +15,9 @@ use super::types::{
     load_side_rail_width, load_working_groups_enabled, reading_width_css, save_header_collapsed,
     save_hidden_sessions, save_inactive_hidden, PortalSession,
 };
-use super::working_groups::{use_working_groups, GroupEditor, GroupStrip, WorkerCards};
+use super::working_groups::{
+    use_working_groups, GroupDialog, GroupEditor, GroupManager, WorkerCards,
+};
 use crate::components::{
     ConfirmModal, ConfirmModalStyle, HelpOverlay, LaunchDialog, OnboardingTutorial, ServiceMonitor,
 };
@@ -236,6 +238,117 @@ pub fn dashboard_page() -> Html {
         session_state.clone(),
     );
 
+    // Working groups (opt-in, desktop only). An open group shows its lead's
+    // already-mounted session view beside a card per worker. Opening a card,
+    // or focusing any session other than the lead, leaves the group view.
+    let groups_on = *working_groups_enabled && !is_mobile_dashboard;
+    let working_groups = use_working_groups(groups_on);
+    let open_group_id = use_state(|| None::<Uuid>);
+    let group_dialog = use_state(|| None::<GroupDialog>);
+    let open_group = groups_on
+        .then(|| {
+            working_groups
+                .groups
+                .iter()
+                .find(|g| Some(g.id) == *open_group_id)
+                .cloned()
+        })
+        .flatten();
+    let group_view = open_group.is_some();
+    let group_lead: Option<SessionKey> = open_group
+        .as_ref()
+        .and_then(|group| group.lead())
+        .map(|lane| SessionKey::home(lane.session_id))
+        .filter(|key| active_sessions.iter().any(|s| s.key == *key));
+    // Opening a group focuses its lead once the lead is listed; a lead just
+    // launched from the group dialog is only listed after the next poll.
+    let focus_lead_pending = use_mut_ref(|| false);
+    let group_open_count = use_state(|| 0u32);
+    {
+        let session_state = session_state.clone();
+        let pending = focus_lead_pending.clone();
+        let on_select = focus.on_select_session.clone();
+        let active_sessions = active_sessions.clone();
+        let leadless = open_group.as_ref().is_some_and(|g| g.lead().is_none());
+        use_effect_with(
+            (group_lead, leadless, *group_open_count),
+            move |(lead, leadless, _)| {
+                if *leadless {
+                    pending.replace(false);
+                }
+                if let Some(lead) = lead {
+                    session_state.dispatch(DashboardSessionAction::Activate(*lead));
+                    if pending.replace(false) && session_state.focused_id != Some(*lead) {
+                        if let Some(index) = active_sessions.iter().position(|s| s.key == *lead) {
+                            on_select.emit(index);
+                        }
+                    }
+                }
+            },
+        );
+    }
+    // Focusing anything but the lead (the rail, keyboard nav, a card) shows
+    // that session in the normal view.
+    {
+        let open_group_id = open_group_id.clone();
+        let pending = focus_lead_pending.clone();
+        use_effect_with(session_state.focused_id, move |focused| {
+            if open_group_id.is_some() && !*pending.borrow() && *focused != group_lead {
+                open_group_id.set(None);
+            }
+        });
+    }
+    let on_open_group = {
+        let open_group_id = open_group_id.clone();
+        let pending = focus_lead_pending.clone();
+        let group_open_count = group_open_count.clone();
+        Callback::from(move |id: Option<Uuid>| {
+            *pending.borrow_mut() = id.is_some();
+            open_group_id.set(id);
+            group_open_count.set(group_open_count.wrapping_add(1));
+        })
+    };
+    let on_select_rail_session = {
+        let open_group_id = open_group_id.clone();
+        let pending = focus_lead_pending.clone();
+        let on_select = focus.on_select_session.clone();
+        Callback::from(move |index: usize| {
+            pending.replace(false);
+            open_group_id.set(None);
+            on_select.emit(index);
+        })
+    };
+    let on_open_worker = {
+        let active_sessions = active_sessions.clone();
+        let on_select = on_select_rail_session.clone();
+        Callback::from(move |key: SessionKey| {
+            if let Some(index) = active_sessions.iter().position(|s| s.key == key) {
+                on_select.emit(index);
+            }
+        })
+    };
+    // A group deleted in another tab returns its editor to the manager.
+    let editing_group = match *group_dialog {
+        Some(GroupDialog::Create) => Some(None),
+        Some(GroupDialog::Edit(id)) => working_groups.groups.iter().find(|g| g.id == id).map(Some),
+        _ => None,
+    };
+    let on_group_saved = {
+        let group_dialog = group_dialog.clone();
+        let refresh = working_groups.refresh.clone();
+        let on_open_group = on_open_group.clone();
+        let open_group_id = open_group_id.clone();
+        Callback::from(move |saved: Option<Uuid>| {
+            let deleted_open_group =
+                matches!(*group_dialog, Some(GroupDialog::Edit(id)) if Some(id) == *open_group_id);
+            group_dialog.set(None);
+            refresh.emit(());
+            if saved.is_some() || deleted_open_group {
+                on_open_group.emit(saved);
+            }
+        })
+    };
+
     // Follow query changes as well as initial mount: notification taps now
     // route within the running app. Keep the target until sessions finish
     // loading, and only select a session the home portal made accessible.
@@ -247,7 +360,7 @@ pub fn dashboard_page() -> Html {
         .and_then(|s| Uuid::parse_str(&s).ok())
         .map(SessionKey::home);
     {
-        let on_select = focus.on_select_session.clone();
+        let on_select = on_select_rail_session.clone();
         let ui_state = ui_state.clone();
         use_effect_with(
             (active_session_ids(&active_sessions), deep_link_target),
@@ -326,23 +439,41 @@ pub fn dashboard_page() -> Html {
         })
     };
 
+    // A leadless group shows cards only; a previously focused conversation
+    // stays mounted behind it and must not receive session shortcuts.
+    let conversation_index = if group_view {
+        group_lead.and_then(|lead| active_sessions.iter().position(|s| s.key == lead))
+    } else {
+        active_sessions
+            .get(focus.focused_index)
+            .map(|_| focus.focused_index)
+    };
+    let interrupt = if conversation_index.is_some() {
+        focus.on_interrupt.clone()
+    } else {
+        Callback::noop()
+    };
     let keyboard_nav = use_keyboard_nav(KeyboardNavConfig {
-        sessions: active_sessions.clone(),
-        focused_index: focus.focused_index,
+        sessions: if conversation_index.is_some() {
+            active_sessions.clone()
+        } else {
+            Vec::new()
+        },
+        focused_index: conversation_index.unwrap_or_default(),
         hidden_sessions: effective_hidden_sessions.clone(),
-        on_select: focus.on_select_session.clone(),
+        on_select: on_select_rail_session.clone(),
         on_activate: focus.on_activate.clone(),
         on_show_help,
         on_new_session: on_new_session.clone(),
         on_delete: on_delete.clone(),
         on_jump_to_latest: focus.on_jump_to_latest.clone(),
-        on_interrupt: focus.on_interrupt.clone(),
+        on_interrupt: interrupt.clone(),
         on_toggle_hidden: on_toggle_hidden.clone(),
     });
 
     // Ctrl+Z interrupt: a window capture-phase listener so it fires in every
     // mode (edit, nav, vim NORMAL/INSERT) and can't be swallowed by vim's `c`.
-    use_interrupt_hotkey(focus.on_interrupt.clone());
+    use_interrupt_hotkey(interrupt);
 
     let close_help = {
         let ui_state = ui_state.clone();
@@ -660,7 +791,11 @@ pub fn dashboard_page() -> Html {
     let attention = super::attention::use_attention(
         distinct_portals(home_portal.clone(), &sessions),
         active_sessions.clone(),
-        session_state.focused_id,
+        if group_view {
+            group_lead
+        } else {
+            session_state.focused_id
+        },
     );
     // Desktop tabs and the title use the same durable receipts as the mobile
     // queue. A historical turn ending is not evidence of an unread response;
@@ -679,99 +814,6 @@ pub fn dashboard_page() -> Html {
         .iter()
         .filter(|id| !effective_hidden_sessions.contains(id))
         .count();
-    // Working groups (opt-in, desktop only). An open group shows its lead's
-    // already-mounted session view beside a card per worker. Opening a card,
-    // or focusing any session other than the lead, leaves the group view.
-    let groups_on = *working_groups_enabled && !is_mobile_dashboard;
-    let working_groups = use_working_groups(groups_on);
-    let open_group_id = use_state(|| None::<Uuid>);
-    // `Some(None)` creates a group, `Some(Some(id))` edits one.
-    let group_editor = use_state(|| None::<Option<Uuid>>);
-    let open_group = groups_on
-        .then(|| {
-            working_groups
-                .groups
-                .iter()
-                .find(|g| Some(g.id) == *open_group_id)
-                .cloned()
-        })
-        .flatten();
-    let group_view = open_group.is_some();
-    let group_lead: Option<SessionKey> = open_group
-        .as_ref()
-        .and_then(|group| group.lead())
-        .map(|lane| SessionKey::home(lane.session_id))
-        .filter(|key| active_sessions.iter().any(|s| s.key == *key));
-    // Opening a group focuses its lead once the lead is listed; a lead just
-    // launched from the group dialog is only listed after the next poll.
-    let focus_lead_pending = use_mut_ref(|| false);
-    let group_open_count = use_state(|| 0u32);
-    {
-        let session_state = session_state.clone();
-        let pending = focus_lead_pending.clone();
-        let on_select = focus.on_select_session.clone();
-        let active_sessions = active_sessions.clone();
-        let leadless = open_group.as_ref().is_some_and(|g| g.lead().is_none());
-        use_effect_with(
-            (group_lead, leadless, *group_open_count),
-            move |(lead, leadless, _)| {
-                if *leadless {
-                    pending.replace(false);
-                }
-                if let Some(lead) = lead {
-                    session_state.dispatch(DashboardSessionAction::Activate(*lead));
-                    if pending.replace(false) && session_state.focused_id != Some(*lead) {
-                        if let Some(index) = active_sessions.iter().position(|s| s.key == *lead) {
-                            on_select.emit(index);
-                        }
-                    }
-                }
-            },
-        );
-    }
-    // Focusing anything but the lead (the rail, keyboard nav, a card) shows
-    // that session in the normal view.
-    {
-        let open_group_id = open_group_id.clone();
-        let pending = focus_lead_pending.clone();
-        use_effect_with(session_state.focused_id, move |focused| {
-            if open_group_id.is_some() && !*pending.borrow() && *focused != group_lead {
-                open_group_id.set(None);
-            }
-        });
-    }
-    let on_open_group = {
-        let open_group_id = open_group_id.clone();
-        let pending = focus_lead_pending.clone();
-        let group_open_count = group_open_count.clone();
-        Callback::from(move |id: Option<Uuid>| {
-            *pending.borrow_mut() = id.is_some();
-            open_group_id.set(id);
-            group_open_count.set(group_open_count.wrapping_add(1));
-        })
-    };
-    let on_open_worker = {
-        let open_group_id = open_group_id.clone();
-        let active_sessions = active_sessions.clone();
-        let on_select = focus.on_select_session.clone();
-        Callback::from(move |key: SessionKey| {
-            open_group_id.set(None);
-            if let Some(index) = active_sessions.iter().position(|s| s.key == key) {
-                on_select.emit(index);
-            }
-        })
-    };
-    let on_group_saved = {
-        let group_editor = group_editor.clone();
-        let refresh = working_groups.refresh.clone();
-        let on_open_group = on_open_group.clone();
-        Callback::from(move |saved: Option<Uuid>| {
-            group_editor.set(None);
-            refresh.emit(());
-            on_open_group.emit(saved);
-        })
-    };
-
     // SessionView creation starts its REST history query and then its websocket
     // subscription. This order is deliberately independent of the pill order:
     // new views are created focused session first, then the sessions the user
@@ -948,6 +990,12 @@ pub fn dashboard_page() -> Html {
                             }
                         }
                     </button>
+                    if groups_on {
+                        <button type="button" class="header-button" aria-haspopup="dialog"
+                            onclick={{ let group_dialog = group_dialog.clone(); Callback::from(move |_| group_dialog.set(Some(GroupDialog::Manage))) }}>
+                            { "Edit groups" }
+                        </button>
+                    }
                     {
                         if is_admin {
                             html! {
@@ -1000,14 +1048,22 @@ pub fn dashboard_page() -> Html {
                 />
             }
 
-            if let Some(editing) = *group_editor {
-                <GroupEditor
-                    group={editing.and_then(|id| working_groups.groups.iter().find(|g| g.id == id).cloned())}
-                    sessions={active_sessions.clone()}
-                    launcher_refresh={ws_hook.launcher_event_counter}
-                    on_close={{ let group_editor = group_editor.clone(); Callback::from(move |()| group_editor.set(None)) }}
-                    on_saved={on_group_saved.clone()}
-                />
+            if groups_on && group_dialog.is_some() {
+                if let Some(group) = editing_group {
+                    <GroupEditor
+                        group={group.cloned()}
+                        sessions={active_sessions.clone()}
+                        launcher_refresh={ws_hook.launcher_event_counter}
+                        on_close={{ let dialog = group_dialog.clone(); Callback::from(move |()| dialog.set(Some(GroupDialog::Manage))) }}
+                        on_saved={on_group_saved.clone()}
+                    />
+                } else {
+                    <GroupManager
+                        groups={working_groups.groups.clone()}
+                        on_close={{ let dialog = group_dialog.clone(); Callback::from(move |()| dialog.set(None)) }}
+                        on_choose={{ let dialog = group_dialog.clone(); Callback::from(move |choice| dialog.set(Some(choice))) }}
+                    />
+                }
             }
 
             if loading {
@@ -1015,7 +1071,7 @@ pub fn dashboard_page() -> Html {
                     <div class="spinner"></div>
                     <p>{ "Loading sessions..." }</p>
                 </div>
-            } else if active_sessions.is_empty() {
+            } else if active_sessions.is_empty() && (!groups_on || working_groups.groups.is_empty()) {
                 <div class="onboarding-container">
                     <OnboardingTutorial on_open_launch={on_new_session.clone()} />
                 </div>
@@ -1049,7 +1105,10 @@ pub fn dashboard_page() -> Html {
                         broadcasts={(*agent_message_broadcasts).clone()}
                         rail_position={ui_state.rail_position}
                         server_version={server_version.clone()}
-                        on_select={focus.on_select_session.clone()}
+                        on_select={on_select_rail_session.clone()}
+                        groups={working_groups.groups.clone()}
+                        open_group={open_group.as_ref().map(|g| g.id)}
+                        on_open_group={on_open_group.clone()}
                         on_leave={on_leave.clone()}
                         on_delete={on_delete.clone()}
                         archive_enabled={archive_enabled}
@@ -1069,26 +1128,13 @@ pub fn dashboard_page() -> Html {
                         } else {
                             None
                         },
-                        groups_on.then_some("has-group-strip"),
                         group_view.then_some("group-mode"),
                         (group_view && group_lead.is_none()).then_some("group-leadless"),
                     )}>
-                        // The strip and cards slots are always present, so
-                        // toggling them never shifts the keyed session views.
-                        {
-                            if groups_on {
-                                html! {
-                                    <GroupStrip
-                                        groups={working_groups.groups.clone()}
-                                        showing={open_group.as_ref().map(|g| g.id)}
-                                        on_open={on_open_group.clone()}
-                                        on_new={{ let group_editor = group_editor.clone(); Callback::from(move |()| group_editor.set(Some(None))) }}
-                                        on_edit={{ let group_editor = group_editor.clone(); Callback::from(move |id| group_editor.set(Some(Some(id)))) }}
-                                    />
-                                }
-                            } else {
-                                html! {}
-                            }
+                        if active_sessions.is_empty() && !group_view {
+                            <div class="onboarding-container">
+                                <OnboardingTutorial on_open_launch={on_new_session.clone()} />
+                            </div>
                         }
                         {
                             match &open_group {
@@ -1098,6 +1144,7 @@ pub fn dashboard_page() -> Html {
                                         sessions={active_sessions.clone()}
                                         attention={attention.rows.clone()}
                                         on_open={on_open_worker.clone()}
+                                        on_close={on_open_group.reform(|()| None)}
                                     />
                                 },
                                 None => html! {},
@@ -1106,11 +1153,11 @@ pub fn dashboard_page() -> Html {
                         {
                             session_view_order.iter().filter_map(|&index| {
                                 let session = active_sessions.get(index)?;
-                                let is_focused = index == focus.focused_index;
+                                let is_focused = Some(index) == conversation_index;
                                 let is_activated = session_state.activated_sessions.contains(&session.key);
                                 Some(if is_activated {
                                     let visibility = if group_view {
-                                        if group_lead == Some(session.key) { "group-lead" } else { "hidden" }
+                                        if is_focused { "group-lead focused" } else { "hidden" }
                                     } else if is_focused {
                                         "focused"
                                     } else {

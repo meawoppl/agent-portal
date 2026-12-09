@@ -12,12 +12,14 @@ use web_sys::{Element, HtmlElement, WheelEvent};
 use yew::prelude::*;
 
 mod broadcast;
+mod group_pill;
 mod menu;
 mod menu_host;
 mod pill;
 mod sparkline;
 use broadcast::{render_broadcasts, RailAxis};
 pub use broadcast::{AgentMessageBroadcast, BroadcastRef};
+use group_pill::{rail_entries, GroupPill, RailEntry};
 pub(crate) use menu_host::{use_session_menu, SessionMenuInputs};
 use pill::SessionPill;
 pub use sparkline::ActivityRef;
@@ -132,24 +134,10 @@ fn repo_pr_menu_hint(repo_url: Option<&str>, pr_count: usize) -> &'static str {
     }
 }
 
-/// Render one contiguous run of pills (visible or hidden section) into the rail,
-/// optionally prefixed with per-host header rows.
-///
-/// `entries` is the slice of `(index_in_sorted_sessions, session)` pairs to
-/// render; `number_offset` is the nav-mode display-number base for the first
-/// pill in this run. When `props.group_by_host` is on, a non-focusable header
-/// row is emitted before the first pill of each new host group. Headers carry
-/// **no** `data-index` or `display_number`, so keyboard numbering / `j`/`k`
-/// traversal skip them entirely and stay aligned with the sorted session vec.
-///
-/// Headers and pills are pushed as *flat siblings* into one keyed list (never
-/// nested in fragments) so Yew's keyed reconciliation still preserves each pill
-/// instance across reorders — the same guarantee the ungrouped rail relies on.
-/// With `group_by_host` off, the emitted list is exactly the keyed pills, i.e.
-/// identical to the pre-grouping render path.
+/// Render the visible or hidden section in its projected keyboard order.
 fn render_pill_section(
     props: &SessionRailProps,
-    entries: &[(usize, &PortalSession)],
+    entries: &[RailEntry],
     number_offset: usize,
     broadcast_active_ids: (&[SessionKey], &[SessionKey]),
     render_time: f64,
@@ -158,9 +146,42 @@ fn render_pill_section(
 ) -> Html {
     let (broadcast_senders, broadcast_receivers) = broadcast_active_ids;
 
-    // One keyed pill. `display_idx` is the pill's position within this section
-    // (across all host groups), so nav numbering stays sequential.
-    let render_pill = |display_idx: usize, index: usize, session: &PortalSession| -> Html {
+    let render_pill = |display_idx: usize, entry: &RailEntry| -> Html {
+        let index = match entry {
+            RailEntry::Session(index) => *index,
+            RailEntry::Group {
+                group_index,
+                members,
+                ..
+            } => {
+                let group = &props.groups[*group_index];
+                let member_keys: Vec<_> = members
+                    .iter()
+                    .map(|&i| {
+                        let s = &props.sessions[i];
+                        (s.key, s.info.agent_type)
+                    })
+                    .collect();
+                let contains_any =
+                    |ids: &[SessionKey]| member_keys.iter().any(|(key, _)| ids.contains(key));
+                let sender = contains_any(broadcast_senders);
+                let receiver = contains_any(broadcast_receivers);
+                let awaiting = member_keys
+                    .iter()
+                    .any(|(key, _)| props.awaiting_sessions.contains(key));
+                return html! {
+                    <GroupPill key={group.id.to_string()} id={group.id} name={group.name.clone()}
+                        members={member_keys}
+                        focused={props.open_group == Some(group.id) || (props.open_group.is_none() && members.contains(&props.focused_index))}
+                        hidden={section_key == "hidden"} {awaiting}
+                        broadcast_sender={sender} broadcast_receiver={receiver}
+                        nav_mode={props.nav_mode} display_number={number_offset + display_idx}
+                        activity={props.activity_timestamps.clone()} {render_time}
+                        on_open={props.on_open_group.clone()} />
+                };
+            }
+        };
+        let session = &props.sessions[index];
         let key = session.key;
         html! {
             <SessionPill
@@ -171,7 +192,7 @@ fn render_pill_section(
                     .find(|parent| parent.key.conn == session.key.conn && parent.info.id == id)
                     .map(|parent| parent.info.session_name.clone()).unwrap_or_else(|| id.to_string()))}
                 session={session.clone()}
-                is_focused={index == props.focused_index}
+                is_focused={props.open_group.is_none() && index == props.focused_index}
                 is_awaiting={props.awaiting_sessions.contains(&key)}
                 is_hidden={props.hidden_sessions.contains(&key)}
                 is_connected={props.connected_sessions.contains(&key)}
@@ -194,7 +215,7 @@ fn render_pill_section(
         return entries
             .iter()
             .enumerate()
-            .map(|(display_idx, (index, session))| render_pill(display_idx, *index, session))
+            .map(|(display_idx, entry)| render_pill(display_idx, entry))
             .collect::<Html>();
     }
 
@@ -207,21 +228,28 @@ fn render_pill_section(
     let mut groups: Vec<Html> = Vec::new();
     let mut start = 0;
     while start < entries.len() {
-        let identity = super::session_order::host_group_key(entries[start].1);
+        let host = |entry: &RailEntry| {
+            entry
+                .anchor()
+                .map(|i| super::session_order::host_group_key(&props.sessions[i]))
+        };
+        let identity = host(&entries[start]);
         let mut end = start;
         let mut pills: Vec<Html> = Vec::with_capacity(4);
-        while end < entries.len()
-            && super::session_order::host_group_key(entries[end].1) == identity
-        {
-            let (index, session) = entries[end];
-            pills.push(render_pill(end, index, session));
+        while end < entries.len() && host(&entries[end]) == identity {
+            pills.push(render_pill(end, &entries[end]));
             end += 1;
         }
-        let label = super::session_order::host_section_label(
-            props
-                .sessions
-                .iter()
-                .filter(|session| super::session_order::host_group_key(session) == identity),
+        let label = identity.as_ref().map_or_else(
+            || "Working groups".to_string(),
+            |id| {
+                super::session_order::host_section_label(
+                    props
+                        .sessions
+                        .iter()
+                        .filter(|session| super::session_order::host_group_key(session) == *id),
+                )
+            },
         );
         let count = end - start;
         groups.push(html! {
@@ -232,7 +260,7 @@ fn render_pill_section(
             >
                 <div
                     class="session-rail-host-header"
-                    title={format!("{label} — {count} session(s)")}
+                    title={label.clone()}
                 >
                     <span class="host-header-name">{ label }</span>
                     <span class="host-header-count">{ format!("({count})") }</span>
@@ -250,6 +278,12 @@ fn render_pill_section(
 /// Props for the SessionRail component
 #[derive(Properties, PartialEq)]
 pub struct SessionRailProps {
+    #[prop_or_default]
+    pub groups: std::rc::Rc<Vec<shared::api::WorkingGroupInfo>>,
+    #[prop_or_default]
+    pub open_group: Option<uuid::Uuid>,
+    #[prop_or_default]
+    pub on_open_group: Callback<Option<uuid::Uuid>>,
     pub sessions: Vec<PortalSession>,
     pub focused_index: usize,
     pub awaiting_sessions: HashSet<SessionKey>,
@@ -346,10 +380,26 @@ pub fn session_rail(props: &SessionRailProps) -> Html {
     // Scroll focused session into view
     {
         let rail_ref = rail_ref.clone();
-        let focused_index = props.focused_index;
-        use_effect_with(focused_index, move |_| {
+        let focused_key = props.sessions.get(props.focused_index).map(|s| s.key);
+        let group = props.open_group.or_else(|| {
+            focused_key.and_then(|key| {
+                props
+                    .groups
+                    .iter()
+                    .find(|g| {
+                        g.lanes
+                            .iter()
+                            .any(|l| SessionKey::home(l.session_id) == key)
+                    })
+                    .map(|g| g.id)
+            })
+        });
+        use_effect_with((props.focused_index, group), move |(index, group)| {
             if let Some(rail) = rail_ref.cast::<Element>() {
-                let selector = format!("[data-index=\"{}\"]", focused_index);
+                let selector = group.map_or_else(
+                    || format!("[data-index=\"{index}\"]"),
+                    |id| format!("[data-rail-group=\"{id}\"]"),
+                );
                 if let Ok(Some(child)) = rail.query_selector(&selector) {
                     let opts = web_sys::ScrollIntoViewOptions::new();
                     opts.set_behavior(web_sys::ScrollBehavior::Smooth);
@@ -405,30 +455,40 @@ pub fn session_rail(props: &SessionRailProps) -> Html {
         })
     };
 
-    // Split sessions into visible vs hidden. Scheduled-task runs get no pill at
-    // all; Settings ▸ Schedule lists and links to them.
-    let (visible_indices, hidden_indices): (Vec<_>, Vec<_>) = props
-        .sessions
-        .iter()
-        .enumerate()
-        .filter(|(_, session)| session.info.scheduled_task_id.is_none())
-        .partition(|(_, session)| !props.hidden_sessions.contains(&session.key));
-
-    let hidden_count = hidden_indices.len();
-    let visible_count = visible_indices.len();
-    let mut rendered_sessions: Vec<(SessionKey, shared::AgentType)> = visible_indices
-        .iter()
-        .map(|(_, session)| (session.key, session.info.agent_type))
-        .collect();
-    if !props.inactive_hidden {
-        rendered_sessions.extend(
-            hidden_indices
+    // Each frame advances the crawl; membership and pill order change only
+    // when the ordered session keys, hide settings or group records change.
+    let layout = use_memo(
+        (
+            props
+                .sessions
                 .iter()
-                .map(|(_, session)| (session.key, session.info.agent_type)),
-        );
-    }
-    let (broadcast_senders, broadcast_receivers) =
-        props.broadcasts.active_session_ids(*render_time);
+                .map(|s| s.info.scheduled_task_id.is_none().then_some(s.key))
+                .collect::<Vec<_>>(),
+            props.hidden_sessions.clone(),
+            props.groups.clone(),
+        ),
+        |(sessions, hidden, groups)| rail_entries(sessions, hidden, groups),
+    );
+    let (visible, hidden) = &*layout;
+    let hidden_count = hidden.len();
+    let visible_count = visible.len();
+    let rendered_sessions: Vec<Vec<_>> = visible
+        .iter()
+        .chain(hidden.iter().filter(|_| !props.inactive_hidden))
+        .map(|entry| {
+            entry
+                .members()
+                .iter()
+                .map(|&i| {
+                    let session = &props.sessions[i];
+                    (session.key, session.info.agent_type)
+                })
+                .collect()
+        })
+        .collect();
+    let (broadcast_senders, broadcast_receivers) = props
+        .broadcasts
+        .active_session_ids(*render_time, &rendered_sessions);
     let rail_axis = match props.rail_position {
         crate::pages::dashboard::RailPosition::Top
         | crate::pages::dashboard::RailPosition::Bottom => RailAxis::Horizontal,
@@ -440,11 +500,11 @@ pub fn session_rail(props: &SessionRailProps) -> Html {
     // position:fixed to escape the rail's overflow clipping.
     html! {
         <div class="session-rail-container">
-            <div class="session-rail" ref={rail_ref.clone()} onwheel={on_wheel}>
+            <div class="session-rail" data-grouped={(!props.groups.is_empty()).to_string()} ref={rail_ref.clone()} onwheel={on_wheel}>
                 {
                     render_pill_section(
                         props,
-                        &visible_indices,
+                        visible,
                         0,
                         (&broadcast_senders, &broadcast_receivers),
                         *render_time,
@@ -480,7 +540,7 @@ pub fn session_rail(props: &SessionRailProps) -> Html {
                     if !props.inactive_hidden {
                         render_pill_section(
                             props,
-                            &hidden_indices,
+                            hidden,
                             visible_count,
                             (&broadcast_senders, &broadcast_receivers),
                             *render_time,
@@ -492,7 +552,9 @@ pub fn session_rail(props: &SessionRailProps) -> Html {
                     }
                 }
             </div>
-            { render_broadcasts(&props.broadcasts, &rail_ref, &rendered_sessions, rail_axis, *render_time) }
+            if !broadcast_senders.is_empty() {
+                { render_broadcasts(&props.broadcasts, &rail_ref, &rendered_sessions, rail_axis, *render_time) }
+            }
             { menu.view }
         </div>
     }

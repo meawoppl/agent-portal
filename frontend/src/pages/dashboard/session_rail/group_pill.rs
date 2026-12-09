@@ -1,0 +1,199 @@
+use super::sparkline::{render_group_sparkline, ActivityRef};
+use super::{pill, SessionKey};
+use shared::api::WorkingGroupInfo;
+use std::collections::HashSet;
+use uuid::Uuid;
+use yew::prelude::*;
+
+/// One slot in the rail. Members of a working group have a single shared
+/// slot even if their hosts and individual hide settings differ.
+pub(super) enum RailEntry {
+    Session(usize),
+    Group {
+        group_index: usize,
+        /// The lead first, followed by workers in lane order.
+        members: Vec<usize>,
+        /// A visible member's host wins over a hidden member's host.
+        anchor: Option<usize>,
+    },
+}
+
+impl RailEntry {
+    pub fn anchor(&self) -> Option<usize> {
+        match self {
+            Self::Session(i) => Some(*i),
+            Self::Group { anchor, .. } => *anchor,
+        }
+    }
+
+    pub fn members(&self) -> &[usize] {
+        match self {
+            Self::Session(i) => std::slice::from_ref(i),
+            Self::Group { members, .. } => members,
+        }
+    }
+}
+
+pub(super) fn rail_entries(
+    sessions: &[Option<SessionKey>],
+    hidden: &HashSet<SessionKey>,
+    groups: &[WorkingGroupInfo],
+) -> (Vec<RailEntry>, Vec<RailEntry>) {
+    use std::collections::HashMap;
+
+    let eligible: HashMap<_, _> = sessions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, key)| key.map(|k| (k, i)))
+        .collect();
+    let visible = |i: usize| sessions[i].is_some_and(|key| !hidden.contains(&key));
+    let mut claimed = HashSet::new();
+    let mut entries = Vec::new();
+    for (group_index, group) in groups.iter().enumerate() {
+        let mut lanes: Vec<_> = group.lanes.iter().collect();
+        lanes.sort_by_key(|lane| lane.role != shared::api::LaneRole::Lead);
+        let members: Vec<_> = lanes
+            .iter()
+            .filter_map(|l| eligible.get(&SessionKey::home(l.session_id)).copied())
+            .collect();
+        let anchor = members
+            .iter()
+            .copied()
+            .find(|i| visible(*i))
+            .or_else(|| members.first().copied());
+        claimed.extend(members.iter().copied());
+        entries.push(RailEntry::Group {
+            group_index,
+            members,
+            anchor,
+        });
+    }
+    entries.extend(
+        eligible
+            .into_values()
+            .filter(|i| !claimed.contains(i))
+            .map(RailEntry::Session),
+    );
+    // Anchor indices already encode the dashboard's host and parent/child
+    // ordering. Empty groups follow in the API's stable creation order.
+    entries.sort_by_key(|entry| entry.anchor().unwrap_or(usize::MAX));
+    entries
+        .into_iter()
+        .partition(|entry| entry.anchor().is_none_or(visible))
+}
+
+#[derive(Properties, PartialEq)]
+pub(super) struct GroupPillProps {
+    pub id: Uuid,
+    pub name: String,
+    pub members: Vec<(SessionKey, shared::AgentType)>,
+    pub focused: bool,
+    pub hidden: bool,
+    pub awaiting: bool,
+    pub broadcast_sender: bool,
+    pub broadcast_receiver: bool,
+    pub nav_mode: bool,
+    pub display_number: usize,
+    pub activity: ActivityRef,
+    pub render_time: f64,
+    pub on_open: Callback<Option<Uuid>>,
+}
+
+#[function_component(GroupPill)]
+pub(super) fn group_pill(props: &GroupPillProps) -> Html {
+    let onclick = {
+        let id = props.id;
+        let open = props.on_open.clone();
+        Callback::from(move |_: MouseEvent| open.emit(Some(id)))
+    };
+    let agents = props
+        .members
+        .iter()
+        .map(|(_, agent)| *agent)
+        .collect::<Vec<_>>();
+    let count = props.members.len();
+    let count_label = if count == 1 {
+        "1 session".to_string()
+    } else {
+        format!("{count} sessions")
+    };
+    html! {
+        <button type="button"
+            class={classes!("session-pill", "working-group-pill", props.focused.then_some("focused"),
+                props.hidden.then_some("hidden"), props.awaiting.then_some("awaiting"),
+                props.nav_mode.then_some("nav-mode"), props.broadcast_sender.then_some("broadcast-sender"),
+                props.broadcast_receiver.then_some("broadcast-receiver"))}
+            title={format!("{} · {count_label}", props.name)}
+            aria-label={format!("Open working group {}, {count_label}", props.name)}
+            data-rail-group={props.id.to_string()}
+            data-session-key={props.members.first().map(|(key, _)| key.to_string())}
+            {onclick}
+        >
+            { pill::group_watermark(&agents) }
+            { pill::broadcast_effect() }
+            if props.nav_mode && props.display_number < 9 {
+                <span class="pill-number">{ props.display_number + 1 }</span>
+            }
+            <span class="pill-name">
+                <span class="pill-session-name">{ &props.name }</span>
+                <span class="pill-repo">{ count_label }</span>
+            </span>
+            { render_group_sparkline(&props.activity, props.members.iter().map(|(key,_)| *key), props.render_time) }
+        </button>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::portal_client::ConnId;
+    use shared::api::{GroupLane, LaneRole};
+
+    fn group(lanes: &[(SessionKey, LaneRole)]) -> WorkingGroupInfo {
+        WorkingGroupInfo {
+            id: Uuid::new_v4(),
+            name: "Group".into(),
+            goal: None,
+            summarizer_model: None,
+            lanes: lanes
+                .iter()
+                .map(|(key, role)| GroupLane {
+                    session_id: key.id,
+                    role: *role,
+                    status_line: None,
+                    status_updated_at: None,
+                    summary: None,
+                    summary_updated_at: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn group_claims_only_home_members_and_stays_visible_with_a_hidden_lead() {
+        let lead = SessionKey::home(Uuid::new_v4());
+        let worker = SessionKey::home(Uuid::new_v4());
+        let linked = SessionKey {
+            conn: ConnId::linked(1),
+            id: lead.id,
+        };
+        let sessions = [Some(lead), None, Some(worker), Some(linked)];
+        let groups = [
+            group(&[(worker, LaneRole::Worker), (lead, LaneRole::Lead)]),
+            group(&[]),
+        ];
+        let (visible, hidden) = rail_entries(&sessions, &HashSet::from([lead]), &groups);
+        assert!(hidden.is_empty());
+        assert_eq!(visible.len(), 3);
+        assert_eq!(visible[0].members(), &[0, 2]);
+        assert_eq!(visible[0].anchor(), Some(2));
+        assert_eq!(visible[1].members(), &[3]);
+        assert!(visible[2].members().is_empty());
+
+        let (visible, hidden) = rail_entries(&sessions, &HashSet::from([lead, worker]), &groups);
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0].members(), &[0, 2]);
+        assert_eq!(hidden[0].anchor(), Some(0));
+        assert_eq!(visible.len(), 2);
+    }
+}

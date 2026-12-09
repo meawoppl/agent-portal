@@ -236,11 +236,9 @@ pub fn appearance_panel() -> Html {
             <div class="appearance-setting">
                 <h3>{ "Working groups (experimental)" }</h3>
                 <p class="setting-description">
-                    { "Show a groups strip on the desktop dashboard. A working \
-                       group lays several sessions out side by side as columns, \
-                       each headed by a short status line its agent maintains. \
-                       Off by default; the normal dashboard is unchanged while \
-                       no group is open." }
+                    { "Combine group members into one pill in the desktop session rail. \
+                       Open the pill to see the lead conversation and worker cards. \
+                       Use Edit groups beside Launch Session to manage membership." }
                 </p>
                 <label class="toggle-label">
                     <input
