@@ -352,7 +352,9 @@ pub(crate) fn record_report(
             Some(text) => {
                 lock_generation(conn)?;
                 let rules = snapshot_for_user(conn, owner)?;
-                let mut text = rules.redact_str(text);
+                // Postgres text cannot represent NUL, including a JSON-escaped
+                // NUL in a valid assistant reply or CLI report.
+                let mut text = rules.redact_str(text).replace('\0', "\u{fffd}");
                 text.truncate(text.floor_char_boundary(LIMIT));
                 Some(text)
             }
