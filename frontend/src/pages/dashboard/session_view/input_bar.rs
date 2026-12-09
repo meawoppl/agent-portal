@@ -38,13 +38,34 @@ use yew::prelude::*;
 const NOT_CONNECTED_NOTICE: &str =
     "Not connected to the server. Your draft is kept; send once it reconnects.";
 
-/// Shown when Wiggum or the work queue is used with files attached: only a
-/// normal Send uploads them.
 const UPLOAD_IN_FLIGHT_NOTICE: &str =
     "Another upload is still on its way. Send these files once it finishes.";
 
+/// Shown when Wiggum is used with files attached: Send and the work queue
+/// upload them, Wiggum does not.
 const ATTACHMENTS_NEED_SEND_NOTICE: &str =
-    "Attachments go out with Send. Remove them to use this option.";
+    "Attachments go out with Send or the work queue. Remove them to use this option.";
+
+/// Where a composed upload prompt goes once every file is on the agent host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadDestination {
+    /// Sent to the agent as the next prompt.
+    Send,
+    /// Added to the session's work queue; the files wait in the working
+    /// directory until the item is dispatched.
+    WorkQueue,
+}
+
+/// A composed upload prompt, handed to the parent to hold until every file
+/// commits on the agent host.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UploadPrompt {
+    pub content: String,
+    pub upload_ids: Vec<String>,
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub total_bytes: u64,
+    pub destination: UploadDestination,
+}
 
 /// Inputs to the bar.
 #[derive(Properties, PartialEq)]
@@ -84,8 +105,7 @@ pub struct InputBarProps {
     /// the prompt until every upload commits on the proxy host (#939
     /// phase 4) — the agent must never be told about a file that isn't
     /// fully on disk.
-    /// Composed prompt, upload ids, reasoning effort and total bytes.
-    pub on_upload_prompt: Callback<(String, Vec<String>, Option<ReasoningEffort>, u64)>,
+    pub on_upload_prompt: Callback<UploadPrompt>,
     /// Composer contents streamed as an opaque secret drop. The callback only
     /// carries the upload id and byte count; secret bytes stay on upload frames.
     pub on_secret_drop: Callback<(String, u64, Option<ReasoningEffort>)>,
@@ -204,6 +224,17 @@ pub enum InputBarInbound {
     /// The upload in flight failed or was never confirmed; its message was
     /// not sent. Put the text and files back so the user can resend.
     UploadFailed,
+    /// Every file of a work-queue upload is on the agent host; add this
+    /// composed message to the queue.
+    QueueUpload(String),
+}
+
+/// What a work-queue POST came from, so its result settles the right state.
+pub enum QueuedDraft {
+    /// Composer text, cleared on success if the user hasn't edited it since.
+    Text(String),
+    /// The upload in flight, restored on failure like a failed send.
+    Upload,
 }
 
 pub enum InputBarMsg {
@@ -218,7 +249,7 @@ pub enum InputBarMsg {
     /// User picked "Wiggum" from the send-mode dropdown.
     SendWiggum,
     QueueInput,
-    QueueFinished(SessionKey, String, Result<EditStackResponse, String>),
+    QueueFinished(SessionKey, QueuedDraft, Result<EditStackResponse, String>),
     SendSecretDrop,
     SetReasoningEffort(Option<ReasoningEffort>),
     HistoryUp,
@@ -506,31 +537,18 @@ impl Component for InputBar {
                     true
                 }
                 InputBarInbound::UploadConfirmed => {
-                    self.awaiting_confirm = false;
-                    self.in_flight = None;
-                    self.upload_progress = Some(1.0);
-                    self.upload_departing = false;
-                    let link = ctx.link().clone();
-                    self.upload_dismiss_timer = Some(Timeout::new(2_000, move || {
-                        link.send_message(InputBarMsg::UploadDismiss);
-                    }));
+                    self.confirm_upload(ctx);
                     true
                 }
                 InputBarInbound::UploadFailed => {
-                    self.awaiting_confirm = false;
-                    self.upload_progress = None;
-                    self.upload_files.clear();
-                    self.upload_departing = false;
-                    self.upload_dismiss_timer = None;
-                    if let Some((text, mut files)) = self.in_flight.take() {
-                        if !text.is_empty() && self.get_input_text().trim().is_empty() {
-                            self.input_text = text.clone();
-                            self.set_input_text(&text);
-                        }
-                        files.append(&mut self.staged_files);
-                        self.staged_files = files;
+                    self.fail_upload();
+                    true
+                }
+                InputBarInbound::QueueUpload(content) => {
+                    match queued_text_request(&content) {
+                        Some(body) => self.post_queue_item(ctx, body, QueuedDraft::Upload),
+                        None => self.fail_upload(),
                     }
-                    self.focus_textarea();
                     true
                 }
             },
@@ -563,12 +581,27 @@ impl Component for InputBar {
                 if self.queue_pending.is_some() {
                     return true;
                 }
+                let input = self.get_input_text();
                 if !self.staged_files.is_empty() {
-                    self.queue_notice = Some((true, ATTACHMENTS_NEED_SEND_NOTICE.into()));
+                    // The files travel the Send upload path now; the item is
+                    // queued once every one of them is on the agent host.
+                    let notice = queued_upload_size_notice(
+                        input.trim(),
+                        self.staged_files
+                            .iter()
+                            .map(|file| (file.name(), file.size() as u64)),
+                    );
+                    if let Some(notice) = notice {
+                        self.queue_notice = Some((true, notice));
+                    } else if self.refuse_upload(ctx) {
+                        return true;
+                    } else {
+                        let files = std::mem::take(&mut self.staged_files);
+                        self.start_upload(ctx, files, UploadDestination::WorkQueue);
+                    }
                     return true;
                 }
-                let input = self.get_input_text();
-                if input.trim().chars().count() > 16_000 {
+                if input.trim().chars().count() > MAX_QUEUED_TEXT_CHARS {
                     self.queue_notice = Some((
                         true,
                         "Work queue messages must be 16,000 characters or fewer".into(),
@@ -578,38 +611,20 @@ impl Component for InputBar {
                 let Some(body) = queued_text_request(&input) else {
                     return true;
                 };
-                let portal = portal_from_context(ctx);
-                let session_id = ctx.props().session_id;
-                let key = portal.session_key(session_id);
-                self.queue_pending = Some(key);
-                self.queue_notice = None;
-                let link = ctx.link().clone();
-                spawn_local(async move {
-                    let result = async {
-                        let response = crate::utils::send_json(
-                            portal.post(&format!("/api/sessions/{session_id}/edit-stack")),
-                            &body,
-                        )
-                        .await
-                        .map_err(|err| err.to_string())?;
-                        if !response.ok() {
-                            return Err(crate::utils::error_body(response).await);
-                        }
-                        response
-                            .json::<EditStackResponse>()
-                            .await
-                            .map_err(|err| err.to_string())
-                    }
-                    .await;
-                    link.send_message(InputBarMsg::QueueFinished(key, input, result));
-                });
+                self.post_queue_item(ctx, body, QueuedDraft::Text(input));
                 true
             }
-            InputBarMsg::QueueFinished(key, input, result) => {
+            InputBarMsg::QueueFinished(key, draft, result) => {
                 if key != portal_from_context(ctx).session_key(ctx.props().session_id) {
                     return false;
                 }
                 self.queue_pending = None;
+                let input = match draft {
+                    QueuedDraft::Text(input) => input,
+                    QueuedDraft::Upload => {
+                        return self.finish_queued_upload(ctx, result);
+                    }
+                };
                 match result {
                     Ok(data) => {
                         self.command_history.push(input.trim().to_string());
@@ -1078,14 +1093,11 @@ impl InputBar {
                 self.queue_notice = Some((true, ATTACHMENTS_NEED_SEND_NOTICE.into()));
                 return true;
             }
-            // One upload at a time: the session view holds a single
-            // pending prompt, and a second would replace the first.
-            if self.in_flight.is_some() {
-                self.queue_notice = Some((true, UPLOAD_IN_FLIGHT_NOTICE.into()));
+            if self.refuse_upload(ctx) {
                 return true;
             }
             let files = std::mem::take(&mut self.staged_files);
-            self.start_upload(ctx, files);
+            self.start_upload(ctx, files, UploadDestination::Send);
             return true;
         }
         let input = self.get_input_text().trim().to_string();
@@ -1093,6 +1105,112 @@ impl InputBar {
             return false;
         }
         self.complete_text_send(ctx, input.clone(), input, mode);
+        true
+    }
+
+    /// Add an item to the session's work queue; the result comes back as
+    /// `QueueFinished` tagged with the draft it came from.
+    fn post_queue_item(
+        &mut self,
+        ctx: &Context<Self>,
+        body: CreateEditStackRequest,
+        draft: QueuedDraft,
+    ) {
+        let portal = portal_from_context(ctx);
+        let session_id = ctx.props().session_id;
+        let key = portal.session_key(session_id);
+        self.queue_pending = Some(key);
+        self.queue_notice = None;
+        let link = ctx.link().clone();
+        spawn_local(async move {
+            let result = async {
+                let response = crate::utils::send_json(
+                    portal.post(&format!("/api/sessions/{session_id}/edit-stack")),
+                    &body,
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+                if !response.ok() {
+                    return Err(crate::utils::error_body(response).await);
+                }
+                response
+                    .json::<EditStackResponse>()
+                    .await
+                    .map_err(|err| err.to_string())
+            }
+            .await;
+            link.send_message(InputBarMsg::QueueFinished(key, draft, result));
+        });
+    }
+
+    /// Settle a work-queue upload: it is done once its item is queued. If the
+    /// queue refused it, the files are already on the host but nothing
+    /// references them, so the draft comes back exactly like a failed send.
+    fn finish_queued_upload(
+        &mut self,
+        ctx: &Context<Self>,
+        result: Result<EditStackResponse, String>,
+    ) -> bool {
+        match result {
+            Ok(data) => {
+                if let Some((text, _)) = &self.in_flight {
+                    if !text.is_empty() {
+                        self.command_history.push(text.clone());
+                    }
+                }
+                self.confirm_upload(ctx);
+                self.queue_notice = Some((false, "Added to work queue".into()));
+                ctx.props().on_queued.emit(data.items);
+            }
+            Err(err) => {
+                self.fail_upload();
+                self.queue_notice = Some((true, format!("Could not add to work queue: {err}")));
+            }
+        }
+        true
+    }
+
+    fn confirm_upload(&mut self, ctx: &Context<Self>) {
+        self.awaiting_confirm = false;
+        self.in_flight = None;
+        self.upload_progress = Some(1.0);
+        self.upload_departing = false;
+        let link = ctx.link().clone();
+        self.upload_dismiss_timer = Some(Timeout::new(2_000, move || {
+            link.send_message(InputBarMsg::UploadDismiss);
+        }));
+    }
+
+    /// Put the in-flight text and files back so the user can resend.
+    fn fail_upload(&mut self) {
+        self.awaiting_confirm = false;
+        self.upload_progress = None;
+        self.upload_files.clear();
+        self.upload_departing = false;
+        self.upload_dismiss_timer = None;
+        if let Some((text, mut files)) = self.in_flight.take() {
+            if !text.is_empty() && self.get_input_text().trim().is_empty() {
+                self.input_text = text.clone();
+                self.set_input_text(&text);
+            }
+            files.append(&mut self.staged_files);
+            self.staged_files = files;
+        }
+        self.focus_textarea();
+    }
+
+    /// Uploads need the session socket, and go one at a time: the session
+    /// view holds a single pending prompt, and a second would replace the
+    /// first. Sets the notice and returns true when this upload can't start.
+    fn refuse_upload(&mut self, ctx: &Context<Self>) -> bool {
+        let notice = if !ctx.props().ws_connected {
+            NOT_CONNECTED_NOTICE
+        } else if self.in_flight.is_some() {
+            UPLOAD_IN_FLIGHT_NOTICE
+        } else {
+            return false;
+        };
+        self.queue_notice = Some((true, notice.into()));
         true
     }
 
@@ -1185,7 +1303,12 @@ impl InputBar {
         ));
     }
 
-    fn start_upload(&mut self, ctx: &Context<Self>, files: Vec<web_sys::File>) {
+    fn start_upload(
+        &mut self,
+        ctx: &Context<Self>,
+        files: Vec<web_sys::File>,
+        destination: UploadDestination,
+    ) {
         self.send_mode_dropdown_open = false;
         self.drag_hover = false;
         self.in_flight = Some((self.get_input_text().trim().to_string(), files.clone()));
@@ -1309,7 +1432,13 @@ impl InputBar {
                     .collect::<Vec<_>>()
                     .join(", "),
             ));
-            on_upload_prompt.emit((combined, upload_ids, reasoning_effort, total_bytes));
+            on_upload_prompt.emit(UploadPrompt {
+                content: combined,
+                upload_ids,
+                reasoning_effort,
+                total_bytes,
+                destination,
+            });
         });
     }
 
@@ -1619,15 +1748,43 @@ impl InputBar {
     }
 }
 
+/// Longest work-queue item text the backend keeps whole.
+const MAX_QUEUED_TEXT_CHARS: usize = 16_000;
+
+/// Why a draft with these attachments can't be queued, checked before any
+/// upload starts: the queued item carries the upload notice, and the backend
+/// truncates text past its limit, which would cut the file list.
+fn queued_upload_size_notice(
+    input: &str,
+    files: impl Iterator<Item = (String, u64)>,
+) -> Option<String> {
+    let files: Vec<_> = files.collect();
+    (build_upload_message(input, &files).chars().count() > MAX_QUEUED_TEXT_CHARS)
+        .then(|| "Work queue messages must be 16,000 characters or fewer".to_string())
+}
+
+/// The work-queue item for composer text. An upload notice is titled by the
+/// user's own words, or by its file names when there are none.
 fn queued_text_request(input: &str) -> Option<CreateEditStackRequest> {
     let text = input.trim();
     if text.is_empty() {
         return None;
     }
+    let title_source = match crate::components::split_upload_notice(text) {
+        Some(notice) => notice.user_text.map(str::to_string).unwrap_or_else(|| {
+            notice
+                .files
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }),
+        None => text.to_string(),
+    };
     Some(CreateEditStackRequest {
         items: vec![EditStackItemInput {
             title: Some(shared::strings::truncate_with_ellipsis(
-                text.lines().next().unwrap_or(text),
+                title_source.lines().next().unwrap_or(&title_source),
                 100,
             )),
             body: Some(text.to_string()),
@@ -1662,6 +1819,33 @@ mod tests {
         assert!(request.items[0].image.is_none());
         assert!(request.items[0].context.is_none());
         assert!(queued_text_request(" \n\t ").is_none());
+    }
+
+    #[test]
+    fn queued_upload_keeps_the_file_list_and_takes_its_title_from_the_text() {
+        let files = [
+            ("plot.png".to_string(), 2048u64),
+            ("data.csv".to_string(), 10),
+        ];
+        let message = build_upload_message("Compare these", &files);
+        let request = queued_text_request(&message).unwrap();
+        assert_eq!(request.items[0].body.as_deref(), Some(message.as_str()));
+        assert_eq!(request.items[0].title.as_deref(), Some("Compare these"));
+
+        let bare = build_upload_message("", &files);
+        let request = queued_text_request(&bare).unwrap();
+        assert_eq!(
+            request.items[0].title.as_deref(),
+            Some("plot.png, data.csv")
+        );
+    }
+
+    #[test]
+    fn queued_uploads_past_the_backend_limit_are_refused_up_front() {
+        let files = || [("a.txt".to_string(), 1u64)].into_iter();
+        assert!(queued_upload_size_notice("fits", files()).is_none());
+        let long = "x".repeat(MAX_QUEUED_TEXT_CHARS - 10);
+        assert!(queued_upload_size_notice(&long, files()).is_some());
     }
 
     #[test]
