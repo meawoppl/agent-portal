@@ -299,6 +299,11 @@ pub(super) struct FrameFacts {
     pub(crate) assistant_label: Option<String>,
     /// `estimated_tokens` of a `thinking_tokens` marker.
     pub(crate) thinking_tokens: Option<i64>,
+    /// A Claude assistant frame whose only content is a thinking block with
+    /// its text omitted: `Some(thinking_duration_ms)`. It has nothing to show
+    /// but its duration, so it renders as one line, joined to the token chip
+    /// before it when there is one.
+    pub(crate) omitted_thinking: Option<Option<u64>>,
     /// Codex item id, for collapsing an item's lifecycle frames.
     pub(crate) codex_item_id: Option<String>,
     /// Muse `causation_id`, which joins live records to a turn.
@@ -369,6 +374,19 @@ impl FrameFacts {
                 _ => None,
             },
             thinking_tokens,
+            omitted_thinking: match &frame {
+                AgentFrame::Claude(ClaudeMessage::Assistant(msg)) => {
+                    match msg.message.content.as_slice() {
+                        [shared::ContentBlock::Thinking(block)]
+                            if !crate::utils::is_non_blank(&block.thinking) =>
+                        {
+                            Some(msg.thinking_duration_ms)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
             codex_item_id: match &frame {
                 AgentFrame::Codex(event) => codex_event_item_id(event),
                 _ => None,
