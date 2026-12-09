@@ -92,6 +92,7 @@ pub enum AgentOutput {
 /// [`crate::io::PermissionResponse`], minus the concrete `claude_codes` types.
 #[derive(Debug, Clone, Default)]
 pub struct PermissionDecision {
+    pub human_decision: Option<shared::HumanDecision>,
     /// Whether to allow the tool use.
     pub allow: bool,
     /// Optional modified input (for edit suggestions).

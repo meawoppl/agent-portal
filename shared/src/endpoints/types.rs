@@ -179,6 +179,25 @@ pub struct SessionLimitContinuationFields {
     pub prompt: String,
 }
 
+/// An explicit one-use browser decision for a managed checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HumanDecision {
+    Allow,
+    Deny,
+    Cancel,
+}
+
+impl HumanDecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+            Self::Cancel => "cancel",
+        }
+    }
+}
+
 /// Fields for a permission response (shared by server-to-proxy and client-to-server).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PermissionResponseFields {

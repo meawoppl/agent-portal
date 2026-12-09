@@ -25,24 +25,33 @@ fn cookie_at(user_id: Uuid, secure: bool, issued: i64) -> Cookie<'static> {
 }
 
 pub(crate) fn user_id(cookies: &Cookies, key: &Key) -> Result<Uuid, AppError> {
-    user_id_at(cookies, key, chrono::Utc::now().timestamp()).ok_or(AppError::Unauthorized)
+    verified_at(cookies, key, chrono::Utc::now().timestamp())
+        .map(|(id, _)| id)
+        .ok_or(AppError::Unauthorized)
 }
 
-fn user_id_at(cookies: &Cookies, key: &Key, now: i64) -> Option<Uuid> {
+pub(crate) fn verified_at(cookies: &Cookies, key: &Key, now: i64) -> Option<(Uuid, i64)> {
     let cookie = cookies.signed(key).get(SESSION_COOKIE_NAME)?;
     // Legacy UUID-only cookies have no verifiable issue time. A fresh OAuth
     // login is required once when upgrading from that format.
     let (id, issued) = cookie.value().split_once('.')?;
-    let age = now.checked_sub(issued.parse::<i64>().ok()?)?;
+    let issued = issued.parse::<i64>().ok()?;
+    let age = now.checked_sub(issued)?;
     if !(0..WEB_SESSION_TTL.num_seconds()).contains(&age) {
         return None;
     }
-    id.parse().ok()
+    Some((
+        id.parse().ok()?,
+        issued.checked_add(WEB_SESSION_TTL.num_seconds())?,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn user_id_at(cookies: &Cookies, key: &Key, now: i64) -> Option<Uuid> {
+        verified_at(cookies, key, now).map(|(id, _)| id)
+    }
 
     #[test]
     fn expiration_is_enforced_at_every_read_of_a_valid_signature() {

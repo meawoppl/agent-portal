@@ -213,6 +213,7 @@ pub enum SessionEvent {
 /// Response to a permission request.
 #[derive(Debug, Clone, Default)]
 pub struct PermissionResponse {
+    pub human_decision: Option<shared::HumanDecision>,
     /// Whether to allow the tool use.
     pub allow: bool,
     /// Optional modified input (for edit suggestions).
@@ -227,6 +228,7 @@ impl PermissionResponse {
     /// Create an allow response.
     pub fn allow() -> Self {
         Self {
+            human_decision: None,
             allow: true,
             input: None,
             permissions: vec![],
@@ -237,6 +239,7 @@ impl PermissionResponse {
     /// Create an allow response with modified input.
     pub fn allow_with_input(input: serde_json::Value) -> Self {
         Self {
+            human_decision: None,
             allow: true,
             input: Some(input),
             permissions: vec![],
@@ -247,6 +250,7 @@ impl PermissionResponse {
     /// Create an allow response with permissions to remember.
     pub fn allow_and_remember(permissions: Vec<claude_codes::Permission>) -> Self {
         Self {
+            human_decision: None,
             allow: true,
             input: None,
             permissions,
@@ -260,6 +264,7 @@ impl PermissionResponse {
         permissions: Vec<claude_codes::Permission>,
     ) -> Self {
         Self {
+            human_decision: None,
             allow: true,
             input: Some(input),
             permissions,
@@ -275,6 +280,7 @@ impl PermissionResponse {
     /// Create a deny response with a reason.
     pub fn deny_with_reason(reason: impl Into<String>) -> Self {
         Self {
+            human_decision: None,
             allow: false,
             input: None,
             permissions: vec![],

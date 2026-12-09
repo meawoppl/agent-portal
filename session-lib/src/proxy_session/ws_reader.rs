@@ -249,6 +249,24 @@ async fn handle_ws_message(
                 wiggum_tx,
             );
         }
+        ServerToProxy::ManagedPermissionResponse {
+            request_id,
+            decision,
+        } => {
+            if perm_tx
+                .send(PermissionResponseData {
+                    request_id,
+                    human_decision: Some(decision),
+                    allow: decision == shared::HumanDecision::Allow,
+                    input: None,
+                    permissions: Vec::new(),
+                    reason: None,
+                })
+                .is_err()
+            {
+                return WsMessageResult::Disconnect;
+            }
+        }
         ServerToProxy::PermissionResponse(shared::PermissionResponseFields {
             request_id,
             allow,
@@ -265,6 +283,7 @@ async fn handle_ws_message(
             );
             if perm_tx
                 .send(PermissionResponseData {
+                    human_decision: None,
                     request_id,
                     allow,
                     input,

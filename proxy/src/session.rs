@@ -128,6 +128,7 @@ async fn handle_server_message(
             reason,
         }) => event_tx
             .send(WsEvent::PermissionResponse(PermissionResponseData {
+                human_decision: None,
                 request_id,
                 allow,
                 input,

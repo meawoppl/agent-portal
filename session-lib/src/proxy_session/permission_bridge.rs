@@ -22,7 +22,13 @@ pub async fn handle_permission_response<A: Agent>(
     debug!("sending permission response to agent: {:?}", perm_response);
 
     // Build the library's neutral PermissionResponse.
-    let lib_response = if perm_response.allow {
+    let lib_response = if let Some(human) = perm_response.human_decision {
+        LibPermissionResponse {
+            human_decision: Some(human),
+            allow: human == shared::HumanDecision::Allow,
+            ..Default::default()
+        }
+    } else if perm_response.allow {
         let input = perm_response
             .input
             .unwrap_or(serde_json::Value::Object(Default::default()));

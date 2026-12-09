@@ -280,6 +280,9 @@ pub async fn run_launcher_loop(
                     .iter()
                     .any(|cap| cap == shared::SERVER_CAPABILITY_DURABLE_LAUNCH);
                 scheduler.set_durable_launch_epoch(durable_launch.then_some(daemon_epoch));
+                process_manager.managed_human_checkpoints = server_capabilities
+                    .iter()
+                    .any(|cap| cap == shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS);
                 scheduler.reconnect_continuations(
                     server_capabilities
                         .iter()

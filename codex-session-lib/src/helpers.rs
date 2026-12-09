@@ -8,15 +8,6 @@ pub(crate) fn format_request_id(id: &codex_codes::RequestId) -> String {
     }
 }
 
-/// Parse a String back to `codex_codes::RequestId`.
-pub(crate) fn parse_request_id(s: &str) -> codex_codes::RequestId {
-    if let Ok(n) = s.parse::<i64>() {
-        codex_codes::RequestId::Integer(n)
-    } else {
-        codex_codes::RequestId::String(s.to_string())
-    }
-}
-
 /// Count starts of visible tool work, not later sub-agent status updates.
 pub(crate) fn item_counts_as_tool(item: &codex_codes::ThreadItemPayload) -> bool {
     use codex_codes::{SubAgentActivityKind, ThreadItemPayload as Item};
@@ -64,16 +55,8 @@ mod tests {
     }
 
     #[test]
-    fn request_id_round_trips_both_variants() {
-        // Asymmetric parse/format silently breaks request↔result correlation,
-        // so exercise both directions for integer and string ids.
+    fn request_id_display_handles_integers_and_strings() {
         assert_eq!(format_request_id(&RequestId::Integer(42)), "42");
         assert_eq!(format_request_id(&RequestId::String("abc".into())), "abc");
-        assert_eq!(parse_request_id("42"), RequestId::Integer(42));
-        assert_eq!(parse_request_id("abc"), RequestId::String("abc".into()));
-
-        for id in [RequestId::Integer(-7), RequestId::String("tool-9".into())] {
-            assert_eq!(parse_request_id(&format_request_id(&id)), id);
-        }
     }
 }

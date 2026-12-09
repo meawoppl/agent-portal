@@ -146,6 +146,8 @@ pub struct ProxyConnection {
     pub log_span: tracing::Span,
     pub sender: ProxySender,
     pub gen: u64,
+    /// Distinct across backend restarts as well as proxy reconnects.
+    pub permission_generation: Uuid,
     pub cancel: tokio_util::sync::CancellationToken,
     /// Epoch seconds of the last inbound frame from this connection.
     /// Stamped by the socket task; read by the liveness sweeper, which

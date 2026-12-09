@@ -377,15 +377,17 @@ hook completions and all pre/post-model-request notifications are suppressed to
 avoid per-request transcript noise. Model-only hook context is excluded, and
 persisted diagnostic details are bounded.
 
-Command-approval cards preserve the typed action kind, reason, and network
-context. A `humanCommand` request is labelled as a managed checkpoint and never
-offers remembered approval. Codex responses remain one-time accept/decline.
-Portal does **not** advertise `requiredHumanApproval`; managed checkpoints remain
-disabled until the approval path can verify fresh matched human decisions across
-reconnects and restarts. [Issue #2396](https://github.com/meawoppl/agent-portal/issues/2396)
-tracks the request-matching, provenance, and capability-gating work needed before
-enabling them.
+Command-approval cards show the typed action, reason and network context. To
+enable managed checkpoints, set `PORTAL_CODEX_MANAGED_CHECKPOINTS=true` on the
+backend and reconnect the launcher before starting a new Codex session. The
+default is off. A compatible launcher advertises both `experimentalApi` and
+`requiredHumanApproval` to the app-server when the backend enables this feature.
 
+A signed-in user with permission to edit the session can allow once, deny once,
+or cancel a managed checkpoint in its home portal. Each decision consumes the
+matching live request and records the actor, time and decision. A reconnect
+requires a fresh decision for a reissued request. A process restart invalidates
+the old request.
 
 ## Item timing and imported clocks
 

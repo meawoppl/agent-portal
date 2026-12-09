@@ -386,6 +386,15 @@ fn handle_proxy_message(
                 // registration, so the proxy still gets a response on
                 // failure even though we never registered the socket.
                 let gen = session_manager.register_session(key.clone(), tx.clone(), cancel.clone());
+                if let Some(id) = result.session_id {
+                    super::permissions::retire_superseded_permissions(
+                        session_manager,
+                        &key,
+                        id,
+                        gen,
+                        db_pool,
+                    );
+                }
                 if capabilities
                     .iter()
                     .any(|c| c == shared::PROXY_CAPABILITY_TUNNEL_BINARY_V1)
@@ -494,26 +503,36 @@ fn handle_proxy_message(
             input,
             permission_suggestions,
         } => {
-            handle_permission_request(
-                session_manager,
-                session_key,
-                *db_session_id,
-                db_pool,
-                &app_state.notifications,
-                request_id,
-                tool_name,
-                input,
-                permission_suggestions,
-            );
+            if let (Some(key), Some(session), Some(socket)) =
+                (session_key.as_ref(), *db_session_id, *connection_gen)
+            {
+                handle_permission_request(
+                    session_manager,
+                    key,
+                    session,
+                    socket,
+                    db_pool,
+                    &app_state.notifications,
+                    request_id,
+                    tool_name,
+                    input,
+                    permission_suggestions,
+                );
+            }
         }
         ProxyToServer::PermissionCancelled { request_id } => {
-            handle_permission_cancelled(
-                session_manager,
-                session_key,
-                *db_session_id,
-                db_pool,
-                request_id,
-            );
+            if let (Some(key), Some(session), Some(socket)) =
+                (session_key.as_ref(), *db_session_id, *connection_gen)
+            {
+                handle_permission_cancelled(
+                    session_manager,
+                    key,
+                    session,
+                    socket,
+                    db_pool,
+                    request_id,
+                );
+            }
         }
         ProxyToServer::SessionUpdate {
             session_id: update_session_id,
