@@ -262,6 +262,7 @@ diesel::table! {
         stop_reason -> Nullable<Varchar>,
         report_required -> Bool,
         reported_success -> Nullable<Bool>,
+        report_summary -> Nullable<Text>,
     }
 }
 
@@ -589,6 +590,7 @@ diesel::table! {
         cancelled_at -> Nullable<Timestamp>,
         #[max_length = 32]
         reason -> Varchar,
+        applied_input_seq -> Nullable<Int8>,
     }
 }
 

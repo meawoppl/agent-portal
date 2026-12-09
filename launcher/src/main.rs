@@ -160,7 +160,8 @@ enum Command {
     /// printed, so its text never enters the agent's context.
     #[command(alias = "display")]
     Show {
-        /// Path to the file (png, jpg, gif, webp, svg, mp4, webm, md, markdown).
+        /// Path to the file (png, jpg, gif, webp, svg, mp4, webm, mp3, wav, ogg,
+        /// opus, m4a, aac, flac, weba, md, markdown).
         file: String,
         /// Heading for a Markdown document, shown instead of its file name.
         #[arg(long)]

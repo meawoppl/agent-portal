@@ -84,9 +84,85 @@ impl ToSql<Jsonb, Pg> for NotificationPrefsJson {
     }
 }
 
+/// A damaged restore recipe must leave its session readable, while a launch
+/// must report the corruption instead of starting without the restored context.
+#[derive(Debug, Clone, AsExpression, FromSqlRow)]
+#[diesel(sql_type = Jsonb)]
+pub enum HistoryRestoreJson {
+    Valid(shared::api::HistoryRestoreLaunch),
+    Invalid(String),
+}
+
+impl FromSql<Jsonb, Pg> for HistoryRestoreJson {
+    fn from_sql(value: PgValue<'_>) -> deserialize::Result<Self> {
+        let value = <serde_json::Value as FromSql<Jsonb, Pg>>::from_sql(value)?;
+        Ok(match serde_json::from_value(value) {
+            Ok(recipe) => Self::Valid(recipe),
+            Err(error) => Self::Invalid(error.to_string()),
+        })
+    }
+}
+
+impl ToSql<Jsonb, Pg> for HistoryRestoreJson {
+    fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Pg>) -> serialize::Result {
+        match self {
+            Self::Valid(recipe) => {
+                out.write_all(&[1])?;
+                serde_json::to_writer(out, recipe)?;
+                Ok(IsNull::No)
+            }
+            Self::Invalid(_) => Err("Invalid history restore recipe cannot be written".into()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_restore_recipe_keeps_the_session_readable_and_blocks_launch() {
+        use crate::{
+            models::Session,
+            schema::sessions,
+            test_support::{insert_session, insert_user, shared_pool},
+        };
+        use diesel::prelude::*;
+        use shared::api::{HistoryRestoreLaunch, HistoryRestoreMode};
+
+        let Some(pool) = shared_pool() else { return };
+        let mut conn = pool.get().unwrap();
+        conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
+            let user = insert_user(conn, "typed-history");
+            let session = insert_session(conn, user.id, "typed-history");
+            let row = sessions::table.find(session.id);
+            let recipe = HistoryRestoreLaunch {
+                source_session_id: session.id,
+                source_directory: "/workspace".into(),
+                mode: HistoryRestoreMode::Context,
+                context: Some("Prior context".into()),
+            };
+            diesel::update(row)
+                .set(sessions::history_restore.eq(HistoryRestoreJson::Valid(recipe.clone())))
+                .execute(conn)?;
+            let json = row
+                .select(sessions::history_restore)
+                .first::<Option<serde_json::Value>>(conn)?;
+            assert_eq!(json, Some(serde_json::to_value(&recipe).unwrap()));
+            let valid = row.select(Session::as_select()).first(conn)?;
+            assert_eq!(
+                crate::handlers::history_restore::launch_recipe(&valid).unwrap(),
+                Some(recipe)
+            );
+
+            diesel::update(row)
+                .set(sessions::history_restore.eq(serde_json::json!({"mode":"future"})))
+                .execute(conn)?;
+            let corrupt = row.select(Session::as_select()).first(conn)?;
+            assert!(crate::handlers::history_restore::launch_recipe(&corrupt).is_err());
+            Ok(())
+        });
+    }
 
     #[test]
     fn notification_preferences_preserve_storage_shape_and_legacy_reads() {

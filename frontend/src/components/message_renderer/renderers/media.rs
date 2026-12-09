@@ -352,6 +352,21 @@ pub(super) fn render_video_source(media_type: &str, url: &str, filename: Option<
     }
 }
 
+/// Render audio shown via `agent-portal show`, served like video from
+/// `/api/media/{id}`.
+pub(super) fn render_audio_source(media_type: &str, url: &str, filename: Option<String>) -> Html {
+    if shared::media::media_kind(media_type) != Some(shared::media::MediaKind::Audio) {
+        return html! {
+            <pre class="tool-result-content">
+                { format!("[unsupported audio type: {media_type}]") }
+            </pre>
+        };
+    }
+    html! {
+        <AudioPlayer src={url.to_string()} {filename} />
+    }
+}
+
 #[derive(Properties, PartialEq)]
 pub(super) struct LegacyFigureViewerProps {
     pub width_px: u32,
@@ -428,6 +443,38 @@ fn video_viewer(props: &VideoViewerProps) -> Html {
     html! {
         <div class="tool-result-video">
             <video
+                controls=true
+                preload="metadata"
+                src={src.clone()}
+                onerror={on_error}
+            />
+        </div>
+    }
+}
+
+#[function_component(AudioPlayer)]
+fn audio_player(props: &VideoViewerProps) -> Html {
+    let media_url = use_media_url(&props.src);
+    let failed = use_state(|| false);
+
+    let src = match media_url {
+        Ok(Some(url)) => url,
+        Ok(None) => return html! { <div class="media-loading">{"Loading media…"}</div> },
+        Err(_) => return render_media_expired(props.filename.as_deref(), "media"),
+    };
+    if *failed {
+        return render_media_expired(props.filename.as_deref(), "audio");
+    }
+
+    let on_error = {
+        let failed = failed.clone();
+        Callback::from(move |_: Event| failed.set(true))
+    };
+
+    // `src` on the element itself, as for video, so a 404 fires `error`.
+    html! {
+        <div class="tool-result-audio">
+            <audio
                 controls=true
                 preload="metadata"
                 src={src.clone()}

@@ -262,7 +262,7 @@ pub async fn handle_web_client_socket(
     app_state: Arc<AppState>,
     user_id: Uuid,
     linked: Option<crate::handlers::federation::LinkedAuth>,
-    browser_consent: bool,
+    browser_consent_until: Option<i64>,
 ) {
     use crate::operational_metrics::{SocketKind, SocketLifetime};
     let mut lifetime = SocketLifetime::new(SocketKind::Client);
@@ -303,7 +303,7 @@ pub async fn handle_web_client_socket(
         tx: &tx,
         user_id,
         initial_replay_limit,
-        browser_consent,
+        browser_consent_until,
     };
 
     // Streaming output shares a two-second authorization window per socket;
@@ -466,7 +466,7 @@ struct WebClientCtx<'a> {
     tx: &'a WebClientSender,
     user_id: Uuid,
     initial_replay_limit: i64,
-    browser_consent: bool,
+    browser_consent_until: Option<i64>,
 }
 
 /// Refuse a viewer's mutation with a reply the browser shows. A silent drop
@@ -679,7 +679,11 @@ fn handle_web_client_message(
                 ClientToServer::ManagedPermissionResponse {
                     request_id,
                     decision,
-                } if ctx.browser_consent && app_state.managed_human_checkpoints => {
+                } if ctx
+                    .browser_consent_until
+                    .is_some_and(|expires| chrono::Utc::now().timestamp() < expires)
+                    && app_state.managed_human_checkpoints =>
+                {
                     BrowserDecision::Human {
                         checkpoint: request_id,
                         decision,
@@ -1038,7 +1042,7 @@ mod viewer_rejection_tests {
             tx,
             user_id,
             initial_replay_limit: 0,
-            browser_consent: false,
+            browser_consent_until: None,
         };
         handle_web_client_message(
             message,
@@ -1057,7 +1061,7 @@ mod viewer_rejection_tests {
         let owner = insert_user(&mut conn, "checkpoint-actor");
         let session = insert_session(&mut conn, owner.id, "checkpoint-browser");
         let mut state = test_app_state(pool);
-        for (home, enabled) in [(false, true), (true, false)] {
+        for (expiry, enabled) in [(None, true), (Some(i64::MAX), false), (Some(0), true)] {
             state.managed_human_checkpoints = enabled;
             let (tx, mut rx) = super::super::session_manager::conn_channel(8);
             let ctx = WebClientCtx {
@@ -1067,7 +1071,7 @@ mod viewer_rejection_tests {
                 tx: &tx,
                 user_id: owner.id,
                 initial_replay_limit: 0,
-                browser_consent: home,
+                browser_consent_until: expiry,
             };
             handle_web_client_message(
                 ClientToServer::ManagedPermissionResponse {
@@ -1291,7 +1295,7 @@ mod queued_input_tests {
             tx,
             user_id,
             initial_replay_limit: 0,
-            browser_consent: false,
+            browser_consent_until: None,
         };
         handle_web_client_message(
             ClientToServer::AgentInput {
@@ -1469,7 +1473,7 @@ mod owner_redaction_tests {
                 let state = socket_state.clone();
                 async move {
                     ws.on_upgrade(move |socket| {
-                        handle_web_client_socket(socket, state, viewer, None, false)
+                        handle_web_client_socket(socket, state, viewer, None, None)
                     })
                 }
             }),

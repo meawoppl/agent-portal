@@ -150,7 +150,7 @@ pub async fn peek_agent_messages(
     let mut conn = app_state.conn()?;
     use crate::schema::{messages, pending_permission_requests, session_members, sessions};
 
-    // Authorize: the caller must be a member of the target session.
+    // Authorize: the caller must own or edit the target session.
     let session: Session = sessions::table
         .inner_join(session_members::table.on(session_members::session_id.eq(sessions::id)))
         .filter(sessions::id.eq(target_id))
@@ -436,16 +436,10 @@ pub async fn send_agent_message(
     }
 
     let mut conn = app_state.conn()?;
-    use crate::schema::{session_members, sessions};
+    use crate::schema::sessions;
 
-    // Authorize: the caller must be a member of the target session.
-    let session: Session = sessions::table
-        .inner_join(session_members::table.on(session_members::session_id.eq(sessions::id)))
-        .filter(sessions::id.eq(target_id))
-        .filter(session_members::user_id.eq(user_id))
-        .select(Session::as_select())
-        .first(&mut conn)
-        .map_err(|_| AppError::NotFound("session"))?;
+    let session =
+        crate::handlers::session_access::verify_session_mutator(&mut conn, target_id, user_id)?;
 
     // Attribute the message so the recipient knows where it came from. Agent
     // senders get an explicit portal event payload; the proxy converts it to
@@ -528,7 +522,7 @@ pub struct ShowMediaQuery {
 /// any live web clients.
 ///
 /// Auth mirrors `send_agent_message`: dual cookie/Bearer, same-user, and the
-/// caller must be a member of the target session.
+/// caller must own or edit the target session.
 pub async fn show_media(
     State(app_state): State<Arc<AppState>>,
     Path(target_id): Path<Uuid>,
@@ -552,7 +546,7 @@ pub async fn show_media(
     // Per-kind size cap.
     let cap_bytes = match kind {
         MediaKind::Image => app_state.max_image_mb as usize * 1024 * 1024,
-        MediaKind::Video => app_state.max_video_mb as usize * 1024 * 1024,
+        MediaKind::Video | MediaKind::Audio => app_state.max_video_mb as usize * 1024 * 1024,
     };
     if body.len() > cap_bytes {
         return Err(AppError::PayloadTooLarge(format!(
@@ -562,12 +556,14 @@ pub async fn show_media(
             match kind {
                 MediaKind::Image => "images",
                 MediaKind::Video => "videos",
+                MediaKind::Audio => "audio files",
             },
         )));
     }
 
     let mut conn = app_state.conn()?;
-    let session = member_session(&mut conn, target_id, user_id)?;
+    let session =
+        crate::handlers::session_access::verify_session_mutator(&mut conn, target_id, user_id)?;
 
     let filename =
         shared::strings::trimmed_non_blank(query.filename.as_deref()).map(str::to_string);
@@ -595,20 +591,28 @@ pub async fn show_media(
                 id,
             )
         }
-        MediaKind::Video => {
+        MediaKind::Video | MediaKind::Audio => {
             let id = app_state
                 .media_store
                 .store_bytes(&content_type, &body, user_id, Some(target_id))
-                .map_err(|e| AppError::Internal(format!("store video: {e}")))?;
-            (
-                PortalMessage::video_with_info(
+                .map_err(|e| AppError::Internal(format!("store media: {e}")))?;
+            let url = format!("/api/media/{id}");
+            let portal = if kind == MediaKind::Audio {
+                PortalMessage::audio_with_info(
                     content_type.clone(),
-                    format!("/api/media/{id}"),
+                    url,
                     filename.clone(),
                     Some(file_size),
-                ),
-                id,
-            )
+                )
+            } else {
+                PortalMessage::video_with_info(
+                    content_type.clone(),
+                    url,
+                    filename.clone(),
+                    Some(file_size),
+                )
+            };
+            (portal, id)
         }
     };
 
@@ -648,22 +652,6 @@ pub async fn show_media(
         content_type,
         persisted,
     }))
-}
-
-/// The target session, if the caller is one of its members.
-fn member_session(
-    conn: &mut diesel::PgConnection,
-    target_id: Uuid,
-    user_id: Uuid,
-) -> Result<Session, AppError> {
-    use crate::schema::{session_members, sessions};
-    sessions::table
-        .inner_join(session_members::table.on(session_members::session_id.eq(sessions::id)))
-        .filter(sessions::id.eq(target_id))
-        .filter(session_members::user_id.eq(user_id))
-        .select(Session::as_select())
-        .first(conn)
-        .map_err(|_| AppError::NotFound("session"))
 }
 
 /// Persist a portal message to a session's transcript (durability and
@@ -735,7 +723,8 @@ pub async fn show_document(
     }
 
     let mut conn = app_state.conn()?;
-    let session = member_session(&mut conn, target_id, user_id)?;
+    let session =
+        crate::handlers::session_access::verify_session_mutator(&mut conn, target_id, user_id)?;
 
     let portal = PortalMessage::with_content(vec![PortalContent::Document {
         markdown: request.markdown,
@@ -774,7 +763,20 @@ pub async fn post_scheduled_report(
     if verified.token.session_id != Some(session_id) {
         return Err(AppError::Forbidden);
     }
-    if !crate::scheduled_runs::record_report(&mut conn, session_id, req.run_id, req.status)? {
+    if req
+        .summary
+        .as_ref()
+        .is_some_and(|summary| summary.len() > shared::api::SCHEDULED_REPORT_SUMMARY_BYTES)
+    {
+        return Err(AppError::BadRequest("Scheduled run summary is too long"));
+    }
+    if !crate::scheduled_runs::record_report(
+        &mut conn,
+        session_id,
+        req.run_id,
+        req.status,
+        req.summary.as_deref(),
+    )? {
         return Err(AppError::Conflict(
             "No matching open run or outcome was already reported",
         ));

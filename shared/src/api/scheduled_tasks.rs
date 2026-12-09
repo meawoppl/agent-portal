@@ -152,6 +152,8 @@ pub struct ScheduledTaskRun {
     pub exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_success: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_summary: Option<String>,
 }
 
 /// Response for `GET /api/scheduled-tasks/{id}/runs`, newest first.
@@ -192,10 +194,14 @@ pub enum ScheduledReportStatus {
 pub struct ScheduledReportRequest {
     pub run_id: uuid::Uuid,
     pub status: ScheduledReportStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
+
+pub const SCHEDULED_REPORT_SUMMARY_BYTES: usize = 4096;
 
 pub fn scheduled_report_instructions(run: uuid::Uuid) -> String {
     format!(
-        "Report the outcome as your final action. Run `agent-portal schedule report --run {run} --status success` if the task succeeded, or use `--status failure` if it failed or was blocked. If you cannot use the shell or the command fails, end your visible reply with exactly one of these lines (choose the correct outcome):\nPORTAL_SCHEDULE_REPORT {run} success\nPORTAL_SCHEDULE_REPORT {run} failure"
+        "Report the outcome as your final action. Run `agent-portal schedule report --run {run} --status success` if the task succeeded, or use `--status failure` if it failed or was blocked. For a durable summary, pipe a short plain-text result or error, plus any branch and PR URLs created, into that command with `--summary-stdin`. If you cannot use the shell or the command fails, write the summary in your visible reply and end it with exactly one of these lines (choose the correct outcome):\nPORTAL_SCHEDULE_REPORT {run} success\nPORTAL_SCHEDULE_REPORT {run} failure"
     )
 }

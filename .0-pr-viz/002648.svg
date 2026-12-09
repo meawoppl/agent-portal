@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="sans-serif">
+  <rect width="2000" height="1200" fill="#1a1b26"/>
+  <text x="55" y="58" font-size="24" fill="#c0caf5">PR #2648</text>
+  <text x="55" y="125" font-size="40" fill="#e6e9f5">Scheduled runs keep the evidence needed for review</text>
+  <path d="M55 165h1890 M1000 190v930" stroke="#565f89"/>
+  <text x="55" y="235" font-size="24" font-weight="bold" fill="#f7768e">BEFORE</text>
+  <rect x="55" y="300" width="900" height="164" rx="14" fill="#1e202e" stroke="#565f89"/>
+  <text x="90" y="366" font-size="32" fill="#7aa2f7">ScheduledRunCompleted</text>
+  <text x="90" y="418" font-size="27" fill="#c0caf5">The outcome is persisted before cleanup.</text>
+  <path d="M505 464v92m-12-12 12 12 12-12" fill="none" stroke="#565f89" stroke-width="3"/>
+  <rect x="55" y="580" width="900" height="164" rx="14" fill="#1e202e" stroke="#f7768e"/>
+  <text x="90" y="644" font-size="32" fill="#f7768e">Fresh run fails</text>
+  <text x="90" y="699" font-size="27" fill="#c0caf5">The run record survives but the transcript is deleted.</text>
+  <text x="1040" y="235" font-size="24" font-weight="bold" fill="#9ece6a">AFTER</text>
+  <rect x="1040" y="300" width="900" height="164" rx="14" fill="#1e202e" stroke="#565f89"/>
+  <text x="1075" y="366" font-size="32" fill="#7aa2f7">ScheduledRunCompleted</text>
+  <text x="1075" y="418" font-size="27" fill="#c0caf5">The outcome is persisted before cleanup.</text>
+  <path d="M1490 464v92m-12-12 12 12 12-12" fill="none" stroke="#565f89" stroke-width="3"/>
+  <rect x="1040" y="580" width="900" height="164" rx="14" fill="#1e202e" stroke="#9ece6a"/>
+  <text x="1075" y="644" font-size="32" fill="#9ece6a">Fresh run fails</text>
+  <text x="1075" y="699" font-size="27" fill="#c0caf5">Recent Runs can still open the transcript.</text>
+  <text x="1040" y="865" font-size="29" fill="#7aa2f7">Stored report summary</text>
+  <text x="1040" y="925" font-size="27" fill="#c0caf5">Redacted result, error or PR references survive deletion.</text>
+  <text x="55" y="1158" font-size="25" fill="#c0caf5">Fresh runs with a confirmed successful outcome still auto-delete. Continue mode keeps its session for resume.</text>
+</svg>

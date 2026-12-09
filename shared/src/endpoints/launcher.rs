@@ -12,6 +12,15 @@ use crate::{
 pub const SCHEDULED_INPUT_SEQUENCE: &str = "portal_scheduled_input_seq";
 pub const CLAUDE_RESULT_WILL_RETRY: &str = "portal_result_will_retry";
 
+/// Whether a continuation's logical input is durable on the backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ContinuationReceipt {
+    Applied { input_seq: i64 },
+    Rejected,
+    Retry,
+}
+
 pub struct LauncherEndpoint;
 
 impl WsEndpoint for LauncherEndpoint {
@@ -234,6 +243,12 @@ pub enum LauncherToServer {
         /// injected into an existing continue-mode run.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scheduled_run_id: Option<Uuid>,
+    },
+
+    /// Apply one scheduled continuation using its stored prompt and identity.
+    ApplyContinuation {
+        continuation_id: Uuid,
+        session_id: Uuid,
     },
 
     /// A one-shot hard-limit continuation was injected into the still-running
@@ -509,6 +524,12 @@ pub enum ServerToLauncher {
 
     /// Request one extra firing without changing the recurring schedule.
     RunScheduledTask { task_id: Uuid },
+
+    /// Application receipt for the durable continuation input.
+    ContinuationReceipt {
+        continuation_id: Uuid,
+        receipt: ContinuationReceipt,
+    },
 
     /// Sync one-shot hard-limit continuations to the launcher.
     ContinuationSync {

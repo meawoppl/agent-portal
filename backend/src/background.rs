@@ -641,6 +641,7 @@ fn collect_session_media(
             let (kind, data) = match content {
                 PortalContent::Image { data, .. } => ("image", data),
                 PortalContent::Video { data, .. } => ("video", data),
+                PortalContent::Audio { data, .. } => ("audio", data),
                 PortalContent::Figure { data, .. } => ("figure", data),
                 _ => continue,
             };
@@ -677,7 +678,7 @@ fn collect_session_media(
 fn parse_media_id(data: &str, kind: &str) -> Option<uuid::Uuid> {
     let prefix = match kind {
         "image" => "/api/images/",
-        "video" | "figure" => "/api/media/",
+        "video" | "audio" | "figure" => "/api/media/",
         _ => return None,
     };
     data.strip_prefix(prefix)?.parse().ok()

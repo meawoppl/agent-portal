@@ -35,7 +35,7 @@ pub fn handle_permission_request(
     let push_tool = tool_name.clone();
     let published = session_manager.with_permission_proxy(key, Some(socket), |proxy| {
         let suggestions = (!permission_suggestions.is_empty())
-            .then(|| serde_json::to_value(&permission_suggestions).unwrap_or_default());
+            .then(|| crate::db::jsonb::JsonVec(permission_suggestions.clone()));
         let row = crate::models::NewPendingPermissionRequest {
             session_id,
             request_id: request_id.clone(),
@@ -365,7 +365,7 @@ pub fn replay_pending_permission(
 
             let suggestions: Vec<shared::PermissionSuggestion> = pending
                 .permission_suggestions
-                .and_then(|v| serde_json::from_value(v).ok())
+                .map(|suggestions| suggestions.0)
                 .unwrap_or_default();
 
             let _ = tx.send(ServerToClient::PermissionRequest {
