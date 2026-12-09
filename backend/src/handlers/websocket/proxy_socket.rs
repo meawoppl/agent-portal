@@ -375,6 +375,7 @@ fn handle_proxy_message(
             let mut tunnel_data_ticket = None;
             let mut tunnel_sizing = None;
 
+            crate::operational_metrics::proxy_registration(result.success, resuming);
             if result.success {
                 if let (Some(id), Ok(mut conn)) = (result.session_id, db_pool.get()) {
                     crate::log_context::record_session(&mut conn, id);

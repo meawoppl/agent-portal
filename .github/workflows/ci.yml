@@ -275,6 +275,7 @@ jobs:
           cargo test -p backend --lib handlers::websocket::permissions::db_tests
           cargo test -p backend --test rename_sessions
           cargo test -p backend --lib handlers::dashboard_rpc::tests
+          cargo test -p backend --lib operational_stats_tests
           cargo test -p backend --lib push::vapid::tests
           # Vault authorization, archive cleanup and rollback fences need real SQL.
           cargo test -p backend --lib secrets:: -- --test-threads=4

@@ -248,6 +248,7 @@ pub async fn run_archive_sweep(app_state: Arc<AppState>) {
     let db_pool = app_state.db_pool.clone();
     match tokio::task::spawn_blocking(move || archive_pending_sessions(&db_pool, &runtime)).await {
         Ok(Ok((archived, failed))) => {
+            crate::operational_metrics::archive_result(Some((archived, failed)));
             if archived > 0 || failed > 0 {
                 tracing::info!(
                     "Archive sweep: {} session(s) archived, {} failed",
@@ -267,8 +268,14 @@ pub async fn run_archive_sweep(app_state: Arc<AppState>) {
                 }
             }
         }
-        Ok(Err(e)) => tracing::error!("{ARCHIVE_SWEEP_FAILED}: {e}"),
-        Err(e) => tracing::error!("archive sweep task panicked: {e}"),
+        Ok(Err(e)) => {
+            crate::operational_metrics::archive_result(None);
+            tracing::error!("{ARCHIVE_SWEEP_FAILED}: {e}");
+        }
+        Err(e) => {
+            crate::operational_metrics::archive_result(None);
+            tracing::error!("archive sweep task panicked: {e}");
+        }
     }
 }
 
@@ -1191,12 +1198,16 @@ pub async fn run_retention_cleanup(app_state: Arc<AppState>) {
         with_cleanup_timeout(&mut conn, |conn| {
             finish_count_candidates(conn, dirty, &retry)
         })?;
-        Ok::<_, anyhow::Error>((age_deleted, count_deleted))
+        Ok::<_, anyhow::Error>((age_deleted, count_deleted, retry.len()))
     })
     .await;
 
     match result {
-        Ok(Ok((age_deleted, count_deleted))) => {
+        Ok(Ok((age_deleted, count_deleted, retries))) => {
+            crate::operational_metrics::retention_result(Some((
+                age_deleted + count_deleted,
+                retries,
+            )));
             if age_deleted > 0 || count_deleted > 0 {
                 tracing::info!(
                     "Retention cleanup complete: {} old, {} over-limit",
@@ -1205,8 +1216,14 @@ pub async fn run_retention_cleanup(app_state: Arc<AppState>) {
                 );
             }
         }
-        Ok(Err(e)) => tracing::error!("Retention cleanup failed: {e}"),
-        Err(e) => tracing::error!("Retention cleanup task panicked: {e}"),
+        Ok(Err(e)) => {
+            crate::operational_metrics::retention_result(None);
+            tracing::error!("Retention cleanup failed: {e}");
+        }
+        Err(e) => {
+            crate::operational_metrics::retention_result(None);
+            tracing::error!("Retention cleanup task panicked: {e}");
+        }
     }
 }
 
