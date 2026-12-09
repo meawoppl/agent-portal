@@ -252,6 +252,7 @@ jobs:
 
       - name: Run DB-backed backend unit tests
         run: |
+          cargo test -p backend --lib migration_tests
           cargo test -p backend --lib handlers::messages::db_tests
           cargo test -p backend --lib handlers::agent_follow::tests
           cargo test -p backend --lib handlers::session_activity::tests
