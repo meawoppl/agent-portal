@@ -3,7 +3,8 @@ use shared::{api::ScheduledReportStatus, AgentType};
 use uuid::Uuid;
 
 // Use completed assistant content only. In particular, user echoes, tool
-// output and streaming fragments cannot satisfy the report.
+// output and streaming fragments cannot satisfy the report. The caller gates
+// this path on live run tracking; a backend restart drops that tracking.
 pub(super) fn from_output(
     agent: AgentType,
     event: &Value,

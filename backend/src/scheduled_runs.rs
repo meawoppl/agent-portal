@@ -280,9 +280,7 @@ fn close_run(
         .first(conn)?;
     let outcome = match (outcome, required, report) {
         (ScheduledRunOutcome::Finished, _, Some(false)) => ScheduledRunOutcome::Errored,
-        (ScheduledRunOutcome::Finished | ScheduledRunOutcome::Errored, true, None) => {
-            ScheduledRunOutcome::MissingReport
-        }
+        (ScheduledRunOutcome::Finished, true, None) => ScheduledRunOutcome::MissingReport,
         _ => outcome,
     };
     let turns = run
@@ -551,6 +549,14 @@ mod tests {
                 Some(ScheduledRunOutcome::MissingReport)
             );
             assert!(!record_report(&mut conn, session.id, next, Success).unwrap());
+            let failed = Uuid::new_v4();
+            done.run_id = Some(failed);
+            done.outcome = Some(ScheduledRunOutcome::Errored);
+            record_started(&mut conn, user.id, task_id, session.id, Some(failed), true).unwrap();
+            assert_eq!(
+                record_completed(&mut conn, &done).unwrap(),
+                Some(ScheduledRunOutcome::Errored)
+            );
         }
 
         #[tokio::test]

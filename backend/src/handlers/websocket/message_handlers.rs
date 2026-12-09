@@ -275,6 +275,10 @@ pub fn handle_agent_output(ctx: AgentOutputContext<'_>, frame: AgentOutputFrame)
             effect.created_at,
         );
     }
+    let scheduled_report = ctx
+        .db_session_id
+        .filter(|id| seq.is_some() && ctx.session_manager.tracks_scheduled_run(*id))
+        .and_then(|_| super::scheduled_report::from_output(effect.agent_type, &effect.content));
     if let Some(key) = ctx.session_key {
         ctx.session_manager.broadcast_to_web_clients(
             key,
@@ -316,6 +320,24 @@ pub fn handle_agent_output(ctx: AgentOutputContext<'_>, frame: AgentOutputFrame)
         }
     }
     if let Some(session_id) = ctx.db_session_id.filter(|_| seq.is_some()) {
+        // Receipt persistence is independent of transcript publication.
+        if let Some((id, status)) = scheduled_report {
+            let stored = ctx
+                .db_pool
+                .get()
+                .map_err(crate::errors::AppError::from)
+                .and_then(|mut conn| {
+                    Ok(crate::scheduled_runs::record_report(
+                        &mut conn, session_id, id, status,
+                    )?)
+                });
+            if stored.is_err() {
+                warn!(
+                    "{} session={session_id} run={id}",
+                    crate::markers::SCHEDULED_REPORT_PERSIST_FAILED
+                );
+            }
+        }
         if effect.scheduled_input.is_some() || effect.scheduled_terminal.is_some() {
             ctx.session_manager.observe_scheduled_output(
                 session_id,
@@ -469,13 +491,6 @@ fn handle_agent_output_inner(
     } else {
         None
     };
-    if let Some(session_id) = db_session_id.filter(|_| seq.is_some()) {
-        if session_manager.tracks_scheduled_run(session_id) {
-            if let Some((id, status)) = super::scheduled_report::from_output(agent_type, &content) {
-                crate::scheduled_runs::record_report(conn, session_id, id, status)?;
-            }
-        }
-    }
     // Insert the message FIRST so the live broadcast's `meta` carries the
     // server-assigned `created_at` the historical-read path would surface
     // (closes #784 — silent data-loss on reconnect when the frontend used

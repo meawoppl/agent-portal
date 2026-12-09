@@ -186,6 +186,7 @@ impl SessionManager {
                 return Ok(None);
             }
             if run.identity.report_required
+                && !run.last_error
                 && crate::scheduled_runs::report_state(conn, run.identity.id)?
                     .1
                     .is_none()
