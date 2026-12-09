@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="sans-serif">
+  <rect x="0" y="0" width="2000" height="1200" fill="#1a1b26"/>
+  <text x="55" y="52" font-size="24" fill="#565f89">PR #2626 · Avoid competing scroll adjustments</text>
+  <text x="55" y="105" font-size="34" fill="#e6e9f5">Following live output gives the transcript one scroll rule.</text>
+  <path d="M55 165h1890" stroke="#3d4666"/>
+  <text x="55" y="215" font-size="22" font-weight="bold" letter-spacing="4" fill="#f7768e">BEFORE</text>
+  <text x="1040" y="215" font-size="22" font-weight="bold" letter-spacing="4" fill="#9ece6a">AFTER</text>
+  <path d="M1000 190v945" stroke="#3d4666" stroke-dasharray="2 6"/>
+  <rect x="55" y="280" width="900" height="150" rx="12" fill="#1e202e" stroke="#3d4666"/>
+  <text x="89" y="342" font-size="28" fill="#c0caf5">Streaming and status updates render the tail.</text>
+  <text x="89" y="386" font-size="24" fill="#a9b1d6">The browser can also anchor the scrollport.</text>
+  <path d="M505 430v115m-10-10 10 10 10-10" fill="none" stroke="#f7768e" stroke-width="2"/>
+  <rect x="55" y="555" width="900" height="160" rx="12" fill="#1e202e" stroke="#f7768e"/>
+  <text x="89" y="620" font-size="28" fill="#f7768e">Both render paths set scrollTop while tailing,</text>
+  <text x="89" y="665" font-size="24" fill="#a9b1d6">even when the pane is already at the bottom.</text>
+  <rect x="1040" y="280" width="900" height="150" rx="12" fill="#1e202e" stroke="#3d4666"/>
+  <text x="1074" y="342" font-size="28" fill="#7aa2f7">follow_transcript_tail</text>
+  <text x="1074" y="386" font-size="24" fill="#a9b1d6">Both render paths use the same bottom check.</text>
+  <path d="M1490 430v115m-10-10 10 10 10-10" fill="none" stroke="#9ece6a" stroke-width="2"/>
+  <rect x="1040" y="555" width="900" height="160" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+  <text x="1074" y="620" font-size="28" fill="#9ece6a">Only move the pane when the tail has grown.</text>
+  <text x="1074" y="665" font-size="24" fill="#a9b1d6">Disable browser anchoring while following.</text>
+  <text x="55" y="1172" font-size="22" fill="#565f89">Browser scroll anchoring stays available when reading older messages.</text>
+</svg>
