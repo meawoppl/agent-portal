@@ -445,6 +445,22 @@ pub(super) async fn handle_message(
                     .await;
             });
         }
+        ServerToLauncher::Summarize {
+            request_id,
+            model,
+            prompt,
+        } => {
+            let sender = import_reply_tx.clone();
+            tokio::spawn(async move {
+                let result = crate::summarize::run(&model, &prompt).await;
+                if let Err(error) = &result {
+                    debug!("Summarize failed: {error}");
+                }
+                let _ = sender
+                    .send(LauncherToServer::SummarizeResult { request_id, result })
+                    .await;
+            });
+        }
         ServerToLauncher::ListDirectories { request_id, path } => {
             let response = list_directory(&path, request_id);
             if ws_sender.send(response).await.is_err() {

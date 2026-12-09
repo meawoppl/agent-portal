@@ -156,6 +156,12 @@ pub enum LauncherToServer {
         resolved_path: Option<String>,
     },
 
+    /// Reply to `Summarize`: the model's text, or why the call failed.
+    SummarizeResult {
+        request_id: Uuid,
+        result: Result<String, String>,
+    },
+
     /// Reply to `StartAgentLogin`: either what the user must act on
     /// (`presentable` + `interaction`) or why the flow couldn't start
     /// (`error`). Exactly one of `{presentable, error}` is set.
@@ -440,6 +446,16 @@ pub enum ServerToLauncher {
 
     /// Request directory listing
     ListDirectories { request_id: Uuid, path: String },
+
+    /// Run one tool-less `claude -p` call with `model` on `prompt` and reply
+    /// `SummarizeResult`. Sent only to launchers advertising
+    /// `LAUNCHER_CAPABILITY_SUMMARIZE`; working groups use it for card
+    /// summaries.
+    Summarize {
+        request_id: Uuid,
+        model: String,
+        prompt: String,
+    },
 
     /// Ask the launcher to (re-)probe its agent CLIs. The launcher replies
     /// with `LauncherToServer::ProbeAgentsResult` carrying the fresh state.

@@ -123,6 +123,7 @@ fn registration(
             shared::LAUNCHER_CAPABILITY_RESTART.to_string(),
             shared::LAUNCHER_CAPABILITY_HEARTBEAT_ACK.to_string(),
             shared::LAUNCHER_CAPABILITY_RUN_SCHEDULED_TASK.to_string(),
+            shared::LAUNCHER_CAPABILITY_SUMMARIZE.to_string(),
         ],
     }
 }
