@@ -89,18 +89,18 @@ exception review policy; do not weaken the gate to unblock unrelated work.
 
 ## Current warning dispositions
 
-Reviewed 2026-11-11 against `f007f10116fe0449db552ddebbc05c1883391bcf`,
+Reviewed 2026-12-09 against `95f9f89a66da919016f377dda7845b47ff598e06`,
 using cargo-audit 0.22.2 and advisory database commit
-`fd6f39814c4d3c359fdbe223d0280dec4933f78f`. The full-lock scan reports zero
-**unignored vulnerabilities**, 12 unmaintained-package warnings, five unsoundness
-warnings and five yanked package versions. The RSA exception below remains in
+`94bf588e60c2b4779286058de56a44d65725d6ec`. The full-lock scan reports zero
+**unignored vulnerabilities**, 16 unmaintained-package warnings, five unsoundness
+warnings and ten yanked package versions. The RSA exception below remains in
 force; a successful audit does not mean an empty advisory set.
 
 Owner for all dispositions: the repository maintainer (@meawoppl). Recheck by
-**2026-11-18**, or sooner when a parent dependency or affected feature changes.
+**2026-12-16**, or sooner when a parent dependency or affected feature changes.
 These are visible follow-ups under #1209 R7, not new ignore entries or a claim
 that known-unsound dependencies are safe. The machine-readable snapshot is
-[`dependency-audit-2026-11-11.json`](benchmarks/dependency-audit-2026-11-11.json).
+[`dependency-audit-2026-12-09.json`](benchmarks/dependency-audit-2026-12-09.json).
 
 ### Unsoundness warnings
 
@@ -116,6 +116,8 @@ that known-unsound dependencies are safe. The machine-readable snapshot is
 
 | Packages and advisory IDs | Parent chain and disposition |
 |---|---|
+| chrono 0.4.45, chrono-tz 0.10.4, humantime 2.4.0 (2026-0543, 0555, 0542) | Shared timestamps cross the native/WASM and archive boundaries. The launcher and backend also depend on timezone conversion, and the launcher parses durations. Evaluate jiff or time with timestamp serialization, DST transitions and CLI duration fixtures before migrating. Keep locked during that evaluation. |
+| paste 1.0.15 (2024-0436) | Compile-time macro dependency of backend allocator profiling through pprof_util and tikv-jemalloc-ctl. Track compatible updates in these parents. |
 | anymap2 0.13.0 (2026-0319), bincode 1.3.3 (2025-0141) | Yew/prokio/gloo-worker, including frontend WASM dependencies. Track a compatible Yew/gloo upgrade removing these; replacing bincode locally could break worker serialization. Keep visible until the parent chain changes. |
 | pin-utils 0.1.0 (2026-0441) | Async ecosystem, including AWS Smithy; several native paths. Remove direct usage in favor of core::pin::pin if introduced; consume parent releases that replace this transitive crate. |
 | proc-macro-error 1.0.4 (2024-0370) | Compile-time macros, including glib-macros/GTK. Resolve through parent macro crates; maintenance status alone is not a runtime vulnerability. |
@@ -130,6 +132,7 @@ full source descriptions and URLs are in the snapshot. None is suppressed.
 The lockfile contains `async-executor 1.14.0` (desktop zbus), `chacha20 0.10.1`
 (rand via web-push/object_store), `crypto-bigint 0.7.8` (web-push's signing
 chain), and `spin 0.9.8` / `0.10.0` (lazy_static/RSA and other native parents).
+The scan also lists ecdsa 0.17.0, pin-project-lite 0.2.17 and the serde, serde_core and serde_derive 1.0.229 family. Review the signing dependency chain and upgrade the three serde packages together, verifying native and WASM serialization.
 Yanking alone does not establish why a release was withdrawn or its
 exploitability. Resolve each to a non-yanked compatible release with a targeted
 lockfile update and upstream release-note review; if a parent constrains it,
@@ -173,6 +176,8 @@ upstream in [rust-code-agent-sdks](https://github.com/meawoppl/rust-code-agent-s
 which this project also maintains. The root `Cargo.toml` owns requirements for
 `claude-codes`, `codex-codes` and `muse-codes`; `Cargo.lock` owns the exact resolved
 versions. Do not duplicate version numbers in process documentation.
+
+The December 9 review found upstream SDK issue #496 still open. During a pending Codex client request, the SDK can buffer a server request whose answer is needed to finish the original request. Portal handles requests delivered to its event loop, and retains the matching TODO in `codex-session-lib/src/io_task.rs`. The maintainer should repeat the upstream fake-server test against the next candidate SDK and require both responses to complete before removing that TODO. [Upstream issue and fixture](https://github.com/meawoppl/rust-code-agent-sdks/issues/496)
 
 1. Read the upstream change log/advisory and identify the actual dependency
    path, features and supported targets. Prefer the smallest patched release.

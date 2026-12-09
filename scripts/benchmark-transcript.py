@@ -124,6 +124,11 @@ async def main(args):
                     hydration = await page.evaluate("window.hydrationMeasurement")
                     await assert_typed_window(page, 'Hydration', markers)
                     await asyncio.wait_for(registered.wait(), timeout=15)
+                    composer = page.locator('textarea.message-input')
+                    await composer.fill('Retain this draft')
+                    await composer.evaluate('(el) => el.setSelectionRange(2, 7)')
+                    viewport = page.locator('.session-view-messages')
+                    await viewport.evaluate('(el) => { el.scrollTop = el.scrollHeight; }')
                     replay = fixture(markers, 'Replay', args.text_repeat)
                     await page.evaluate("benchmarkStart('replayMeasurement', 'Replay item 099.')")
                     session_sockets[-1].send(json.dumps(dict(type='HistoryBatch', entries=[dict(content=row) for row in replay], last_created_at='2026-10-21T00:00:01Z')))
@@ -131,6 +136,14 @@ async def main(args):
                     replay_ms = await page.evaluate("window.replayMeasurement")
                     await assert_typed_window(page, 'Replay', markers)
                     await expect(page.locator('.user-text, .assistant-text').filter(has_text='Hydration item')).to_have_count(0)
+                    await expect(composer).to_be_focused()
+                    await expect(composer).to_have_value('Retain this draft')
+                    assert await composer.evaluate('(el) => [el.selectionStart, el.selectionEnd]') == [2, 7]
+                    await page.wait_for_function('''() => {
+                        const el = document.querySelector('.session-view-messages');
+                        return el.scrollHeight > el.clientHeight &&
+                               el.scrollHeight - el.scrollTop - el.clientHeight < 3;
+                    }''', timeout=5000)
                     assert not errors, errors
                     results.append(dict(markers=markers, iteration=iteration, hydration_wall_ms=round(hydration, 1), replay_wall_ms=round(replay_ms, 1), dom_nodes=await page.locator('*').count()))
                     await page.close()
@@ -138,7 +151,7 @@ async def main(args):
     finally:
         server.shutdown()
     report = dict(label=args.label, width=args.width, height=1000, browser_version=browser_version,
-                  fixture_version=3, text_repeat=args.text_repeat, environment=dict(system=platform.system(), machine=platform.machine(), logical_cpus=os.cpu_count(), host_isolation="not enforced"), cache_policy='fresh browser context per sample; replay reuses hydrated page', build_profile=args.build_profile, dist=str(args.dist.resolve()), samples=results,
+                  fixture_version=4, text_repeat=args.text_repeat, environment=dict(system=platform.system(), machine=platform.machine(), logical_cpus=os.cpu_count(), host_isolation="not enforced"), cache_policy='fresh browser context per sample; replay reuses hydrated page', build_profile=args.build_profile, dist=str(args.dist.resolve()), samples=results,
                   medians=[dict(markers=n, hydration_wall_ms=statistics.median(r['hydration_wall_ms'] for r in results if r['markers']==n), replay_wall_ms=statistics.median(r['replay_wall_ms'] for r in results if r['markers']==n)) for n in args.markers])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2)+'\n')
