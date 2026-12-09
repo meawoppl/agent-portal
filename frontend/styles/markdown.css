@@ -410,6 +410,21 @@
     display: block;
 }
 
+/* Audio shown via `agent-portal show`. */
+.tool-result-audio {
+    width: min(100%, 480px);
+    margin: 0.5rem 0;
+    padding: 0.5rem 0.75rem;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--bg-darker);
+}
+
+.tool-result-audio audio {
+    display: block;
+    width: 100%;
+}
+
 /* Placeholder when a served media blob has expired/been evicted from its
    bounded store (the persisted transcript row can outlive the bytes). */
 .media-expired {

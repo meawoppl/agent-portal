@@ -60,11 +60,15 @@ the version is the one the portal reports in its footer and at `/api/health`.
 `ALLOWED_EMAIL_DOMAIN`. Leave both blank only if anyone with an account at your
 provider should be able to use your portal and its agents.
 
-**Secrets.** `deploy/.env` holds the database password and `SESSION_SECRET`,
-which signs every cookie and launcher token. Back it up somewhere other than
-the host. Losing it signs everyone out and disconnects every launcher;
-changing `POSTGRES_PASSWORD` after first boot locks the portal out of its own
-database.
+**Secrets.** New installs keep two independently generated signing keys in
+`deploy/.signing.env` (0600). Keep that file on the host across restarts and
+container recreates and exclude it from backups. Losing it requires browsers
+and launchers to sign in again. Existing installations keep their current
+credentials when upgrading. See [signing key migration and rotation](DOCKER.md#session-secret).
+
+Keep the database password and OAuth credentials in `deploy/.env` available
+for disaster recovery. Changing `POSTGRES_PASSWORD` after first boot locks
+the portal out of its database.
 
 ## Optional features
 
@@ -123,7 +127,9 @@ A bad backup leaves the running portal untouched. Restore also needs the
 **same secrets** in `.env` the backup was taken with.
 
 Test a restore on a scratch host before you need one: install as above with
-the backed-up `.env`, `docker compose up -d`, copy the backup in, run
+the backed-up `.env`. For installations using `.signing.env`, run
+`./generate-signing-keys.sh` on the replacement host first. Then run
+`docker compose up -d`, copy the backup in, and run
 `restore.sh`.
 
 ### If a restore stops part-way

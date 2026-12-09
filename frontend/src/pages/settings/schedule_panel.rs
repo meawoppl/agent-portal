@@ -235,7 +235,15 @@ fn run_cells(run: &ScheduledTaskRun) -> Html {
                     </span>
                 }
             </td>
-            <td>{ link }</td>
+            <td>
+                { link }
+                if let Some(summary) = &run.report_summary {
+                    <details>
+                        <summary>{ "Run report" }</summary>
+                        <span style="white-space: pre-wrap; overflow-wrap: anywhere;">{ summary }</span>
+                    </details>
+                }
+            </td>
         </>
     }
 }

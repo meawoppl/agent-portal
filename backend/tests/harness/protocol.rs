@@ -1056,27 +1056,199 @@ async fn scheduled_run_report_workflow(use_fallback: bool) {
             scheduled_task_runs::outcome,
             scheduled_task_runs::turns,
             scheduled_task_runs::duration_secs,
+            scheduled_task_runs::report_summary,
         ))
-        .first::<(Option<String>, Option<i32>, Option<i64>)>(&mut conn)
+        .first::<(Option<String>, Option<i32>, Option<i64>, Option<String>)>(&mut conn)
         .unwrap();
     let outcome = if use_fallback {
         "errored"
     } else {
         "missing_report"
     };
-    assert_eq!(record, (Some(outcome.to_string()), Some(2), Some(6)));
+    assert_eq!(
+        record,
+        (
+            Some(outcome.to_string()),
+            Some(2),
+            Some(6),
+            use_fallback.then(|| "Could not validate the work.".to_string()),
+        )
+    );
     assert_eq!(
         sessions::table
             .find(session_id)
             .count()
             .get_result::<i64>(&mut conn)
             .unwrap(),
-        i64::from(!use_fallback)
+        1,
+        "unsuccessful fresh transcripts remain available for investigation"
     );
     diesel::delete(sessions::table.find(session_id))
         .execute(&mut conn)
         .unwrap();
     diesel::delete(scheduled_tasks::table.find(task_id))
+        .execute(&mut conn)
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn continuation_receipt_replays_after_lost_ack_without_requeueing_input() {
+    use backend::schema::{pending_inputs, session_continuations, sessions};
+    use diesel::prelude::*;
+    use shared::{ContinuationReceipt, LauncherEndpoint, LauncherToServer, ServerToLauncher};
+    use uuid::Uuid;
+
+    if std::env::var("DATABASE_URL").is_err() {
+        return;
+    }
+
+    let launcher_id = Uuid::new_v4();
+    let hostname = format!("continuation-test-{launcher_id}");
+    let register = |url: String| {
+        let hostname = hostname.clone();
+        async move {
+            let mut launcher = connect::<LauncherEndpoint>(&url).await.unwrap();
+            launcher
+                .send(LauncherToServer::LauncherRegister {
+                    protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
+                    launcher_id,
+                    launcher_name: "continuation test".into(),
+                    auth_token: None,
+                    hostname,
+                    working_directory: Some("/tmp".into()),
+                    version: Some("test".into()),
+                    capabilities: Vec::new(),
+                })
+                .await
+                .unwrap();
+            let ack = receive::<LauncherEndpoint>(&mut launcher, |frame| {
+                matches!(
+                    frame,
+                    ServerToLauncher::LauncherRegisterAck { success: true, .. }
+                )
+            })
+            .await;
+            assert!(matches!(
+                ack, ServerToLauncher::LauncherRegisterAck { capabilities, .. }
+                    if capabilities.iter().any(|cap| cap == shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS)
+            ));
+            launcher
+        }
+    };
+
+    let url = format!("ws://{}", spawn_test_app().await);
+    let mut launcher = register(url.clone()).await;
+    let mut fields = test_register_fields();
+    fields.launcher_id = Some(launcher_id);
+    let session_id = fields.session_id;
+    let mut proxy = connect::<SessionEndpoint>(&url).await.unwrap();
+    proxy.send(ProxyToServer::Register(fields)).await.unwrap();
+    receive::<SessionEndpoint>(&mut proxy, |frame| {
+        matches!(frame, ServerToProxy::RegisterAck { success: true, .. })
+    })
+    .await;
+    let add_continuation = |status: &str| {
+        let mut conn = test_pool().get().unwrap();
+        let user_id = backend::auth::dev_user(&mut conn).unwrap().id;
+        diesel::insert_into(session_continuations::table)
+            .values(backend::models::NewSessionContinuation {
+                session_id,
+                user_id,
+                launcher_id,
+                reset_at: chrono::Utc::now() - chrono::Duration::minutes(1),
+                prompt: "Reply once from the stored continuation".into(),
+                status: status.into(),
+                source_message: None,
+                reason: shared::CONTINUATION_REASON_LIMIT.into(),
+            })
+            .returning(session_continuations::id)
+            .get_result::<Uuid>(&mut conn)
+            .unwrap()
+    };
+    let cancelled = add_continuation("dropped");
+    launcher
+        .send(LauncherToServer::ApplyContinuation {
+            continuation_id: cancelled,
+            session_id,
+        })
+        .await
+        .unwrap();
+    receive::<LauncherEndpoint>(&mut launcher, |frame| {
+        matches!(frame, ServerToLauncher::ContinuationReceipt {
+            continuation_id, receipt: ContinuationReceipt::Rejected,
+        } if *continuation_id == cancelled)
+    })
+    .await;
+
+    let continuation_id = add_continuation("scheduled");
+    let apply = LauncherToServer::ApplyContinuation {
+        continuation_id,
+        session_id,
+    };
+    launcher.send(apply.clone()).await.unwrap();
+    let delivered = receive::<SessionEndpoint>(&mut proxy, |frame| {
+        matches!(frame, ServerToProxy::SequencedInput { .. })
+    })
+    .await;
+    let ServerToProxy::SequencedInput { seq, content, .. } = delivered else {
+        unreachable!()
+    };
+    assert!(content
+        .to_string()
+        .contains("Reply once from the stored continuation"));
+    assert_eq!(seq, 1, "the cancelled continuation allocated no sequence");
+
+    // The queue commit succeeded, but the launcher did not consume its receipt.
+    // Retry with the original proxy still connected, then with a new AppState
+    // that has discarded every in-memory delivery claim.
+    launcher.close().await.unwrap();
+    let mut retry = register(url).await;
+    retry.send(apply.clone()).await.unwrap();
+    receive::<LauncherEndpoint>(&mut retry, |frame| {
+        matches!(frame, ServerToLauncher::ContinuationReceipt {
+            continuation_id: seen, receipt: ContinuationReceipt::Applied { input_seq },
+        } if *seen == continuation_id && *input_seq == seq)
+    })
+    .await;
+    let duplicate = tokio::time::timeout(Duration::from_millis(150), async {
+        while let Some(frame) = proxy.recv().await {
+            if matches!(frame, Ok(ServerToProxy::SequencedInput { .. })) {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert!(!matches!(duplicate, Ok(true)), "duplicate live agent input");
+    retry.close().await.unwrap();
+
+    let mut replacement = register(format!("ws://{}", spawn_test_app().await)).await;
+    replacement.send(apply).await.unwrap();
+    receive::<LauncherEndpoint>(&mut replacement, |frame| {
+        matches!(frame, ServerToLauncher::ContinuationReceipt {
+            continuation_id: seen, receipt: ContinuationReceipt::Applied { input_seq },
+        } if *seen == continuation_id && *input_seq == seq)
+    })
+    .await;
+
+    let mut conn = test_pool().get().unwrap();
+    assert_eq!(
+        pending_inputs::table
+            .filter(pending_inputs::session_id.eq(session_id))
+            .select(pending_inputs::seq_num)
+            .load::<i64>(&mut conn)
+            .unwrap(),
+        [seq],
+    );
+    assert_eq!(
+        sessions::table
+            .find(session_id)
+            .select(sessions::input_seq)
+            .first::<i64>(&mut conn)
+            .unwrap(),
+        seq,
+    );
+    diesel::delete(sessions::table.find(session_id))
         .execute(&mut conn)
         .unwrap();
 }

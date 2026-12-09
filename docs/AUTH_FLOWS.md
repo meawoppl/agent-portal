@@ -92,7 +92,7 @@ Step 5: Backend handler (auth.rs:callback)
         ↓
         Set session cookie:
         ├── Name: "cc_session"
-        ├── Value: <user_uuid>
+        ├── Value: <user_uuid>.<issued_at_unix_seconds>
         ├── Path: "/"
         ├── HttpOnly: true
         ├── Secure: true (false in dev mode)
@@ -325,7 +325,7 @@ Step 3a.1: Backend handler (device_flow.rs:device_approve)
            │   └── NOT PENDING → Return 400 "Already processed"
            ├── Create JWT token for CLI:
            │   {
-           │     "sub": "<user_uuid>",
+           │     "sub": "<user_uuid>.<issued_at_unix_seconds>",
            │     "iat": <issued_at_timestamp>,
            │     "exp": <expiry_timestamp>  // 30 days
            │   }
@@ -333,7 +333,7 @@ Step 3a.1: Backend handler (device_flow.rs:device_approve)
            ├── Update device flow state:
            │   {
            │     status: Complete,
-           │     user_id: Some(<user_uuid>),
+           │     user_id: Some(<user_uuid>.<issued_at_unix_seconds>),
            │     access_token: Some("<jwt_token>")
            │   }
            └── Return success response
@@ -483,7 +483,7 @@ Both flows use the same session cookie format:
 ```rust
 Cookie {
     name: "cc_session",
-    value: "<user_uuid>",
+    value: "<user_uuid>.<issued_at_unix_seconds>",
     path: "/",
     http_only: true,
     secure: !dev_mode,  // true in production
@@ -623,15 +623,27 @@ GET  /api/auth/device/error     → Error page
 | `GOOGLE_CLIENT_ID` | Production | OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | Production | OAuth client secret |
 | `GOOGLE_REDIRECT_URI` | Production | OAuth callback URL |
-| `SESSION_SECRET` | Production | Cookie signing key and proxy/launcher JWT secret |
+| `SESSION_SECRET` | Production | Cookie signing key and default proxy/launcher JWT secret (required outside dev mode) |
+| `LAUNCHER_JWT_SECRET` / `LAUNCHER_JWT_SECRET_FILE` | Optional | Independent proxy/launcher JWT key, using the same safe-file checks. See [rotation](DOCKER.md#session-secret) |
 | `SESSION_SECRET_FILE` | Alternative | Path to a file holding `SESSION_SECRET` (one trailing newline stripped). Mutually exclusive with `SESSION_SECRET`; a missing/empty/unsafe file fails startup. See [DOCKER.md](DOCKER.md#session-secret) |
 | `ALLOWED_EMAIL_DOMAIN` | Optional | Restrict to email domain |
 | `ALLOWED_EMAILS` | Optional | Restrict to specific emails |
 | `--dev-mode` (CLI flag) | Development | Enable dev mode (not an env var) |
 
-Rotating the session secret invalidates every signed cookie **and** every
-proxy/launcher JWT: all browsers are logged out and every launcher must
-re-authenticate.
+Rotating the session secret signs browsers out. Proxy and launcher JWTs also require reauthentication when they use the default shared key. An independently configured launcher JWT key has its own rotation schedule.
+
+### Authentication and session authorization boundaries
+
+| Boundary | Enforcement and regression evidence |
+|---|---|
+| Provider linking | A recognized provider subject keeps its account when its email changes. Linking another provider by email requires a verified address. The identity tests cover changed, verified and unverified addresses and subject collisions across providers. |
+| Web and device callbacks | Signed CSRF state binds the browser callback to its nonce and, for device approval, the user code. OAuth state tests cover malformed and legacy values. Login, callback and device endpoints retain their rate limits. |
+| Browser sessions | Every signed-cookie consumer checks the issue time against a 30-day lifetime. Tests in `auth::web_session` cover the expiry boundary, future timestamps, altered signatures and legacy values. Existing UUID-only cookies require one new browser sign-in after upgrade. |
+| Device codes | Verification, approval, denial and polling enforce the code deadline. Approval consumes a pending code once and commits token issuance and the approval audit together. The deadline regression exercises duplicate approval and expiry without a preceding poll. |
+| Bearer credentials | JWT signature and expiry checks complement stored credential revocation. CLI credentials can have no scheduled expiry. The mobile refresh tests exercise rotation after half-life and the old token’s grace period. |
+| Session roles | Session readers can inspect shared sessions. Owner/editor checks protect message, media and document writes, including agent-facing HTTP routes. Owner-only operations include membership changes. Session-access database tests and the WebSocket demotion tests exercise these boundaries. |
+| Active connections | Browser authentication occurs at the WebSocket handshake. An established connection can outlive its cookie. Session mutation checks continue to enforce membership. Logging out clears the browser cookie. |
+| Managed Codex checkpoints | Fresh human decision matching is tracked separately in [#2396](https://github.com/meawoppl/agent-portal/issues/2396). This authentication change preserves the disabled default. |
 
 ### Linked portals (federation)
 

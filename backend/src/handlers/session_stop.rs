@@ -29,6 +29,101 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     #[tokio::test]
+    async fn stop_handler_admits_editor_and_owner_but_never_stops_for_viewer() {
+        use crate::{
+            auth::CurrentUserId,
+            errors::AppError,
+            models::NewSessionMember,
+            schema::{session_members, sessions, users},
+            test_support::test_app_state,
+        };
+        use axum::{
+            extract::{Path, State},
+            http::{HeaderMap, StatusCode},
+            response::IntoResponse,
+        };
+        use std::sync::Arc;
+
+        let Some(pool) = shared_pool() else { return };
+        let mut conn = pool.get().unwrap();
+        let owner = insert_user(&mut conn, "stop-role-owner");
+        let editor = insert_user(&mut conn, "stop-role-editor");
+        let viewer = insert_user(&mut conn, "stop-role-viewer");
+        let session = insert_session(&mut conn, owner.id, "stop-roles");
+        for (user_id, role) in [(editor.id, "editor"), (viewer.id, "viewer")] {
+            diesel::insert_into(session_members::table)
+                .values(NewSessionMember {
+                    session_id: session.id,
+                    user_id,
+                    role: role.into(),
+                })
+                .execute(&mut conn)
+                .unwrap();
+        }
+        let state = Arc::new(test_app_state(pool.clone()));
+        let stop = |user| {
+            crate::handlers::sessions::stop_session(
+                State(state.clone()),
+                CurrentUserId(user),
+                Path(session.id),
+                HeaderMap::new(),
+            )
+        };
+        let register = || {
+            let (sender, receiver) = crate::handlers::websocket::conn_channel(8);
+            state.session_manager.register_session(
+                session.id.to_string().into(),
+                sender,
+                CancellationToken::new(),
+            );
+            receiver
+        };
+        let paused = |conn: &mut PgConnection| {
+            sessions::table
+                .find(session.id)
+                .select(sessions::paused)
+                .first::<bool>(conn)
+                .unwrap()
+        };
+
+        let mut editor_proxy = register();
+        assert!(matches!(stop(viewer.id).await, Err(AppError::NotFound(_))));
+        assert!(!paused(&mut conn));
+        assert!(editor_proxy.try_recv().is_err());
+        assert_eq!(
+            stop(editor.id).await.unwrap().into_response().status(),
+            StatusCode::ACCEPTED
+        );
+        assert!(paused(&mut conn));
+        assert!(matches!(
+            editor_proxy.try_recv().unwrap(),
+            shared::ServerToProxy::SessionTerminated { .. }
+        ));
+
+        diesel::update(sessions::table.find(session.id))
+            .set(sessions::paused.eq(false))
+            .execute(&mut conn)
+            .unwrap();
+        let mut owner_proxy = register();
+        assert_eq!(
+            stop(owner.id).await.unwrap().into_response().status(),
+            StatusCode::ACCEPTED
+        );
+        assert!(paused(&mut conn));
+        assert!(matches!(
+            owner_proxy.try_recv().unwrap(),
+            shared::ServerToProxy::SessionTerminated { .. }
+        ));
+
+        diesel::delete(sessions::table.find(session.id))
+            .execute(&mut conn)
+            .unwrap();
+        diesel::delete(users::table.filter(users::id.eq_any([owner.id, editor.id, viewer.id])))
+            .execute(&mut conn)
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn failed_persistence_leaves_proxy_running_then_success_stops_it() {
         let Some(pool) = shared_pool() else { return };
         let mut conn = pool.get().unwrap();

@@ -47,7 +47,8 @@ DATABASE_URL=postgresql://user:password@host:5432/database?sslmode=require
 GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=your-client-secret
 GOOGLE_REDIRECT_URI=https://your-domain.com/api/auth/google/callback
-SESSION_SECRET=generate-a-random-32-char-secret-here
+# Persist a host-generated key from openssl rand -hex 64, or mount its file.
+SESSION_SECRET=
 
 # Optional - Server configuration
 # HOST=0.0.0.0
@@ -95,7 +96,8 @@ docker run -d \
   -e GOOGLE_CLIENT_ID="..." \
   -e GOOGLE_CLIENT_SECRET="..." \
   -e GOOGLE_REDIRECT_URI="https://your-domain.com/api/auth/google/callback" \
-  -e SESSION_SECRET="$(openssl rand -base64 32)" \
+  -v /etc/agent-portal/session.key:/run/secrets/session.key:ro \
+  -e SESSION_SECRET_FILE=/run/secrets/session.key \
   agent-portal-backend
 ```
 
@@ -180,7 +182,8 @@ does not produce two working architectures.
 | `GOOGLE_CLIENT_ID` | Google OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth client secret |
 | `GOOGLE_REDIRECT_URI` | OAuth callback URL (e.g., `https://your-domain.com/api/auth/google/callback`) |
-| `SESSION_SECRET` or `SESSION_SECRET_FILE` | Session secret (64+ bytes recommended). See [Session secret](#session-secret). |
+| `SESSION_SECRET` or `SESSION_SECRET_FILE` | Required outside dev mode. See [Session secret](#session-secret). |
+| `LAUNCHER_JWT_SECRET` or `LAUNCHER_JWT_SECRET_FILE` | Optional independent key for launcher and proxy tokens. Same file and permission checks. |
 
 ### Optional
 
@@ -201,8 +204,8 @@ does not produce two working architectures.
 
 ### Session secret
 
-The session secret signs browser session cookies **and** the JWTs that proxies
-and launchers authenticate with. Provide it one of two ways:
+The session secret signs browser session cookies. It also signs proxy and
+launcher JWTs on deployments without an independent JWT key. Provide it one of two ways:
 
 - `SESSION_SECRET` — the value itself.
 - `SESSION_SECRET_FILE` — a path to a file holding the value, typically a
@@ -225,13 +228,27 @@ docker run ... \
   agent-portal-backend
 ```
 
-The value must be stable across restarts. If neither variable is set, the
-backend generates an ephemeral secret and logs a warning, so every restart logs
-everyone out. The startup log records which source was used (`env`, `file` or
-`ephemeral`), never the value.
+Production refuses to start without a configured session secret. Only
+`--dev-mode` can generate an ephemeral secret when both settings are absent.
+An explicitly empty or invalid value fails startup in either mode.
 
-**Rotation blast radius:** changing the secret logs out every browser **and**
-forces every launcher and proxy to re-authenticate (`agent-portal login`).
+**Independent rotation.** Existing deployments continue using the original
+session secret bytes for JWTs, so upgrading preserves browser cookies and
+launcher credentials. Configure a second host-generated secret with
+`LAUNCHER_JWT_SECRET` or `LAUNCHER_JWT_SECRET_FILE` to rotate the two
+independently. The JWT key uses the same file checks and newline handling.
+Keep each secret stable across container restarts and recreates.
+
+- With a shared secret, rotating it signs out all browsers and requires
+  launchers and proxies to authenticate again (`agent-portal login`).
+- To migrate without reauthenticating launchers, assign their **current**
+  signing value to the JWT setting first. Generate a fresh session secret
+  when ready to sign out browsers. To preserve current browser sessions
+  instead, keep the session key and rotate the JWT key.
+- Once the two values differ, rotating the session secret invalidates browser
+  cookies. Rotating the JWT secret invalidates launcher and proxy tokens and
+  short-lived tickets signed with that key. Removing the JWT override restores
+  the session secret as the JWT key, which can make old tokens valid again.
 
 ## Troubleshooting
 

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="sans-serif">
+  <rect width="2000" height="1200" fill="#1a1b26"/>
+  <text x="55" y="52" font-size="24" letter-spacing="1" fill="#a9b1d6">PR #2652 · Require stable production signing keys</text>
+  <text x="55" y="108" font-size="34" fill="#e6e9f5">Production requires a stable browser signing key before database startup.</text>
+  <text x="55" y="150" font-size="34" fill="#e6e9f5">A separate JWT key lets operators rotate launcher and browser credentials independently.</text>
+  <path d="M55 175h1890 M1000 205v912" fill="none" stroke="#3d4666" stroke-width="2"/>
+  <text x="55" y="240" font-size="22" font-weight="bold" letter-spacing="4" fill="#f7768e">BEFORE</text>
+  <text x="1040" y="240" font-size="22" font-weight="bold" letter-spacing="4" fill="#9ece6a">AFTER</text>
+  <g fill="#1e202e" stroke="#3d4666" stroke-width="2">
+    <rect x="55" y="300" width="900" height="184" rx="12"/><rect x="1040" y="300" width="900" height="184" rx="12"/>
+    <rect x="55" y="567" width="900" height="184" rx="12"/><rect x="1040" y="567" width="900" height="184" rx="12"/>
+    <rect x="55" y="834" width="900" height="184" rx="12"/><rect x="1040" y="834" width="900" height="184" rx="12"/>
+  </g>
+  <g font-size="26" font-weight="bold">
+    <text font-size="26" x="87" y="360" fill="#f7768e">Unconfigured production server</text>
+    <text font-size="26" x="1072" y="360" fill="#9ece6a">SESSION_SECRET or SESSION_SECRET_FILE</text>
+    <text font-size="26" x="87" y="627" fill="#7aa2f7">Shared signing material</text>
+    <text font-size="26" x="1072" y="627" fill="#9ece6a">LAUNCHER_JWT_SECRET or its file</text>
+    <text font-size="26" x="87" y="894" fill="#7aa2f7">deploy/.env</text>
+    <text font-size="26" x="1072" y="894" fill="#9ece6a">deploy/.signing.env</text>
+  </g>
+  <g font-size="24" fill="#c0caf5">
+    <text font-size="24" x="87" y="415">A missing key generates an ephemeral secret.</text>
+    <text font-size="24" x="87" y="451">The next restart invalidates cookies and launcher JWTs.</text>
+    <text font-size="24" x="1072" y="415">Missing or invalid configuration stops production boot.</text>
+    <text font-size="24" x="1072" y="451">Only --dev-mode can generate an ephemeral key.</text>
+    <text font-size="24" x="87" y="682">One rotated secret invalidates both credential families.</text>
+    <text font-size="24" x="1072" y="682">An explicit override isolates token rotation from cookies.</text>
+    <text font-size="24" x="1072" y="718">Existing credentials keep their original key on upgrade.</text>
+    <text font-size="24" x="87" y="949">Self-host setup stored its signing key with backed-up secrets.</text>
+    <text font-size="24" x="1072" y="949">Fresh setup generates two independent host-local keys once.</text>
+    <text font-size="24" x="1072" y="985">Compose loads them on every recreate.</text>
+  </g>
+  <text x="55" y="1172" font-size="22" fill="#a9b1d6">Removing the JWT override restores the session secret as the token signing key. Old tokens signed by that key may validate again.</text>
+</svg>

@@ -1,4 +1,4 @@
-use super::media::{render_image_source, render_video_source};
+use super::media::{render_audio_source, render_image_source, render_video_source};
 use super::secret_access::SecretAccessRequestCard;
 use crate::components::copy_button::CopyButton;
 use crate::components::markdown::render_markdown_for_session;
@@ -107,6 +107,23 @@ fn render_portal_content(
                 <>
                     { render_portal_image_header(file_path.as_deref(), *file_size) }
                     { render_video_source(media_type, data, filename) }
+                </>
+            }
+        }
+        shared::PortalContent::Audio {
+            media_type,
+            data,
+            file_path,
+            file_size,
+        } => {
+            let filename = file_path
+                .as_deref()
+                .and_then(|p| p.rsplit('/').next())
+                .map(|s| s.to_string());
+            html! {
+                <>
+                    { render_portal_image_header(file_path.as_deref(), *file_size) }
+                    { render_audio_source(media_type, data, filename) }
                 </>
             }
         }

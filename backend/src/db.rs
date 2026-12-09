@@ -1,7 +1,7 @@
 pub mod jsonb;
 pub(crate) mod session_lifecycle;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use diesel::pg::PgConnection;
 use diesel::prelude::*;
 use diesel::r2d2::{self, ConnectionManager, Pool, PooledConnection};
@@ -112,7 +112,25 @@ pub fn run_migrations(pool: &DbPool) -> Result<Vec<String>> {
         .map(|m| m.to_string())
         .collect();
 
+    verify_input_schema(&mut conn)?;
+
     Ok(applied)
+}
+
+/// PostgreSQL resolves the columns even with LIMIT 0. A recorded migration
+/// can be missing its DDL after a partial restore, so verify the durable input
+/// path before accepting traffic without reading or modifying any user rows.
+pub(crate) fn verify_input_schema(conn: &mut PgConnection) -> Result<()> {
+    schema::sessions::table
+        .select(schema::sessions::input_seq)
+        .limit(0)
+        .load::<i64>(conn)
+        .context("Cannot read sessions.input_seq after migrations; compare the live schema with the input sequencing migration and restore any missing DDL")?;
+    schema::pending_inputs::table
+        .limit(0)
+        .load::<crate::models::PendingInput>(conn)
+        .context("Cannot read pending_inputs after migrations; compare the live schema with the pending input migrations and restore any missing DDL")?;
+    Ok(())
 }
 
 /// Run pending database migrations, logging each applied migration.

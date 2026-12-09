@@ -52,6 +52,7 @@ pub const LAUNCHER_CAPABILITY_SUMMARIZE: &str = "launcher.summarize_v1";
 /// launcher may report resource usage every few seconds instead of only on
 /// the 30 s heartbeat. Launchers never send the frame without seeing it.
 pub const SERVER_CAPABILITY_SYSTEM_STATS: &str = "server.system_stats";
+pub const SERVER_CAPABILITY_CONTINUATION_RECEIPTS: &str = "server.continuation_receipts";
 
 /// Default git-worktree branch shape for unnamed worktree launches:
 /// `session-<YYYYMMDD-HHMMSS>`. Single source of truth shared by the backend
@@ -976,6 +977,21 @@ impl PortalMessage {
         }])
     }
 
+    /// Build an audio message whose bytes are served at `url`.
+    pub fn audio_with_info(
+        media_type: String,
+        url: String,
+        file_path: Option<String>,
+        file_size: Option<u64>,
+    ) -> Self {
+        Self::with_content(vec![PortalContent::Audio {
+            media_type,
+            data: url,
+            file_path,
+            file_size,
+        }])
+    }
+
     /// Build a collapsible "portal features reminder" message — same envelope
     /// as text/image portal messages, rendered with a header bar and a
     /// click-to-expand body on the frontend.
@@ -1143,6 +1159,17 @@ pub enum PortalContent {
         #[serde(default)]
         source_type: Option<String>,
     },
+    /// Audio displayed inline via `agent-portal show <file>`. Served from the
+    /// same on-disk store as video (`data` is `/api/media/{id}`), rendered as
+    /// an `<audio controls>` player with the same "media expired" fallback.
+    Audio {
+        media_type: String,
+        data: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_size: Option<u64>,
+    },
     /// A legacy portable figure. Local active figure playback has been removed;
     /// the frontend renders the embedded poster as an inert transcript fallback.
     Figure {
@@ -1301,6 +1328,18 @@ impl std::fmt::Debug for PortalContent {
                 .field("file_path", file_path)
                 .field("file_size", file_size)
                 .field("source_type", source_type)
+                .finish(),
+            Self::Audio {
+                media_type,
+                data,
+                file_path,
+                file_size,
+            } => f
+                .debug_struct("Audio")
+                .field("media_type", media_type)
+                .field("data", data)
+                .field("file_path", file_path)
+                .field("file_size", file_size)
                 .finish(),
             Self::Figure {
                 data,
