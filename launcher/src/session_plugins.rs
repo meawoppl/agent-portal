@@ -41,25 +41,6 @@ fn read_manifest(plugin_root: &Path) -> Result<InventoryManifest> {
         .and_then(|raw| toml::from_str::<InventoryManifest>(&raw).context("Invalid manifest"))
 }
 
-fn detect_rules(manifest: &InventoryManifest) -> Vec<crate::plugin_detect::DetectRule> {
-    manifest
-        .detect
-        .iter()
-        .map(|d| crate::plugin_detect::DetectRule {
-            name: d.name.clone(),
-            any: d.any.clone(),
-        })
-        .collect()
-}
-
-/// Whether a plugin's `[[detect]]` rules match `working_directory`. A plugin
-/// without rules, or whose manifest can't be read, is never detected.
-fn detected_in(plugin_root: &Path, working_directory: &Path) -> bool {
-    read_manifest(plugin_root).is_ok_and(|manifest| {
-        crate::plugin_detect::detect_reason(working_directory, &detect_rules(&manifest)).is_some()
-    })
-}
-
 /// Why a plugin is, or isn't, loaded into a session.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Resolution {
@@ -121,13 +102,17 @@ fn apply(
     policy: &DirectoryPolicy,
     working_directory: &Path,
 ) -> Resolutions {
+    let project_plugins = crate::plugin_detect::ProjectPlugins::load(working_directory);
     let mut resolutions = Resolutions::new();
     for (name, plugin) in &mut config.plugins {
         let (enabled, resolution) = resolve(
             plugin.enabled,
             selection.get(name).copied(),
             policy.get(name).copied().unwrap_or_default(),
-            || detected_in(Path::new(&plugin.path), working_directory),
+            || {
+                project_plugins.reason(name).is_some()
+                    && read_manifest(Path::new(&plugin.path)).is_ok()
+            },
         );
         plugin.enabled = enabled;
         resolutions.insert(name.clone(), resolution);
@@ -370,6 +355,9 @@ fn inventory(
     resolutions: &Resolutions,
 ) -> PluginInventoryResponse {
     let root = working_directory.as_deref().map(Path::new);
+    let project_plugins = root
+        .map(crate::plugin_detect::ProjectPlugins::load)
+        .unwrap_or_default();
     let mut response = PluginInventoryResponse {
         working_directory: working_directory.clone(),
         scanned: root.is_some_and(Path::is_dir),
@@ -401,9 +389,7 @@ fn inventory(
         match manifest {
             Err(error) => plugin.warnings.push(format!("{error:#}")),
             Ok(manifest) => {
-                plugin.reason = root.and_then(|root| {
-                    crate::plugin_detect::detect_reason(root, &detect_rules(&manifest))
-                });
+                plugin.reason = project_plugins.reason(name);
                 plugin.display_name = manifest.display_name.unwrap_or_else(|| name.clone());
                 plugin.description = manifest.description;
                 plugin.suggested = plugin.reason.is_some();
@@ -661,8 +647,18 @@ mod tests {
                 .collect()
         }
 
-        // No choice: only the host-enabled, detected plugin. An unreadable
-        // manifest is never detected, so `broken` stays off.
+        // Legacy manifest globs no longer opt the project in.
+        let mut session = host();
+        apply(
+            &mut session,
+            &Selection::new(),
+            &DirectoryPolicy::new(),
+            project.path(),
+        );
+        assert!(enabled(&session).is_empty());
+        fs::create_dir(project.path().join(".portal")).unwrap();
+        fs::write(project.path().join(crate::plugin_detect::PROJECT_PLUGIN_CONFIG),
+            "[[suggested_plugins]]\nname = \"kicadmium\"\n[[suggested_plugins]]\nname = \"kicad-off\"").unwrap();
         let mut session = host();
         apply(
             &mut session,
@@ -688,8 +684,7 @@ mod tests {
         );
         assert_eq!(enabled(&session), vec!["kicad-off", "unlinked"]);
 
-        // A session in a worktree under a hidden directory detects from that
-        // root: only hidden *descendants* are skipped by the scan.
+        // A nested worktree inherits the nearest explicit project list.
         let worktree = project.path().join(".worktrees").join("feature");
         fs::create_dir_all(&worktree).unwrap();
         fs::write(worktree.join("other.kicad_pcb"), "").unwrap();

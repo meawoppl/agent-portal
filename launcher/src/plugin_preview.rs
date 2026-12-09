@@ -3,16 +3,14 @@
 //! context cost, and (with `--cwd`) whether it would be suggested there —
 //! without installing or running it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
 use toml::{Table, Value};
 
-use crate::plugin_detect::detect_reason;
-use crate::plugin_validate::{
-    detect_rules, parse_frontmatter, read_manifest, validate_dir, Report,
-};
+use crate::plugin_detect::{ProjectPlugins, PROJECT_PLUGIN_CONFIG};
+use crate::plugin_validate::{parse_frontmatter, read_manifest, validate_dir, Report};
 
 #[derive(Debug, Serialize)]
 struct Preview {
@@ -121,7 +119,7 @@ fn build_preview(root: &Path, cwd: Option<&Path>) -> Result<Preview> {
         });
 
     let detection = match cwd {
-        Some(cwd) => Some(detection(&manifest, cwd)?),
+        Some(cwd) => Some(detection(name.as_deref(), cwd)?),
         None => None,
     };
 
@@ -143,36 +141,16 @@ fn build_preview(root: &Path, cwd: Option<&Path>) -> Result<Preview> {
     })
 }
 
-fn detection(manifest: &Table, cwd: &Path) -> Result<Detection> {
-    let cwd: PathBuf = cwd
+fn detection(name: Option<&str>, cwd: &Path) -> Result<Detection> {
+    let cwd = cwd
         .canonicalize()
         .with_context(|| format!("cannot read --cwd {}", cwd.display()))?;
-    let rules = detect_rules(manifest);
-    let (matched, reason) = if rules.is_empty() {
-        (
-            true,
-            "no detect rules: offered in every project".to_string(),
-        )
-    } else {
-        match detect_reason(&cwd, &rules) {
-            Some(reason) => (true, reason),
-            None => (
-                false,
-                format!(
-                    "no detect rule matched ({})",
-                    rules
-                        .iter()
-                        .map(|rule| format!("{}: {}", rule.name, rule.any.join(", ")))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                ),
-            ),
-        }
-    };
+    let configured = ProjectPlugins::load(&cwd);
+    let reason = name.and_then(|name| configured.reason(name));
     Ok(Detection {
         cwd: cwd.display().to_string(),
-        matched,
-        reason,
+        matched: reason.is_some(),
+        reason: reason.unwrap_or_else(|| format!("Not listed in {PROJECT_PLUGIN_CONFIG}")),
     })
 }
 
@@ -380,37 +358,26 @@ mod tests {
     fn preview_detection_against_cwd() {
         let (_tmp, root) = plugin_dir(GOOD_MANIFEST);
         let project = tempfile::tempdir().unwrap();
-        let p = build_preview(&root, Some(project.path())).unwrap();
-        let detection = p.detection.unwrap();
-        assert!(!detection.matched);
-        assert!(detection.reason.contains("no detect rule matched"));
+        std::fs::write(project.path().join("x.demo"), "").unwrap();
+        assert!(
+            !build_preview(&root, Some(project.path()))
+                .unwrap()
+                .detection
+                .unwrap()
+                .matched
+        );
 
-        std::fs::create_dir_all(project.path().join("sub")).unwrap();
-        std::fs::write(project.path().join("sub/x.demo"), "").unwrap();
+        std::fs::create_dir(project.path().join(".portal")).unwrap();
+        std::fs::write(
+            project.path().join(PROJECT_PLUGIN_CONFIG),
+            "[[suggested_plugins]]\nname = \"demo\"",
+        )
+        .unwrap();
         let detection = build_preview(&root, Some(project.path()))
             .unwrap()
             .detection
             .unwrap();
         assert!(detection.matched);
-        assert_eq!(detection.reason, "Detected demo files (*.demo, demo.lock)");
-    }
-
-    #[test]
-    fn preview_without_detect_rules_is_offered_everywhere() {
-        let manifest = GOOD_MANIFEST.replace(
-            "[[detect]]\nname = \"demo\"\nany = [\"*.demo\", \"demo.lock\"]\n",
-            "",
-        );
-        let (_tmp, root) = plugin_dir(&manifest);
-        let project = tempfile::tempdir().unwrap();
-        let detection = build_preview(&root, Some(project.path()))
-            .unwrap()
-            .detection
-            .unwrap();
-        assert!(detection.matched);
-        assert_eq!(
-            detection.reason,
-            "no detect rules: offered in every project"
-        );
+        assert_eq!(detection.reason, "Listed in .portal/plugins.toml");
     }
 }
