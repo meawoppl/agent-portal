@@ -2,6 +2,55 @@
 
 use serde::{Deserialize, Serialize};
 
+/// How a scheduled run ended. The launcher reports it on
+/// `LauncherToServer::ScheduledRunCompleted`; an exit code alone can't tell a
+/// finished run from one killed at `max_runtime`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduledRunOutcome {
+    /// The task's turn completed and the run ended on its own.
+    Finished,
+    /// The run was ended at its `max_runtime` cap.
+    TimedOut,
+    /// The agent reported an error (auth failure, rate limit, failed turn).
+    Errored,
+    /// The agent process exited unexpectedly.
+    Crashed,
+    /// A user stopped the run.
+    Cancelled,
+    /// The backend could not attribute the ending. Recorded for launchers
+    /// that report no outcome; a launcher never sends it.
+    Unknown,
+}
+
+impl ScheduledRunOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Finished => "finished",
+            Self::TimedOut => "timed_out",
+            Self::Errored => "errored",
+            Self::Crashed => "crashed",
+            Self::Cancelled => "cancelled",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl std::str::FromStr for ScheduledRunOutcome {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, ()> {
+        Ok(match s {
+            "finished" => Self::Finished,
+            "timed_out" => Self::TimedOut,
+            "errored" => Self::Errored,
+            "crashed" => Self::Crashed,
+            "cancelled" => Self::Cancelled,
+            "unknown" => Self::Unknown,
+            _ => return Err(()),
+        })
+    }
+}
+
 /// Request to create a scheduled task
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateScheduledTaskRequest {

@@ -1083,6 +1083,7 @@ fn handle_launcher_message(
             session_id,
             exit_code,
             duration_secs,
+            ..
         } => {
             info!(
                 "Scheduled run completed: task={}, session={}, exit={:?}, duration={}s",
