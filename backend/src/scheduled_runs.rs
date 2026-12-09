@@ -162,6 +162,7 @@ pub struct RunRecord {
     pub outcome: Option<String>,
     pub turns: Option<i32>,
     pub reported_success: Option<bool>,
+    pub report_summary: Option<String>,
 }
 
 /// A task's most recent runs, newest first.
@@ -322,22 +323,58 @@ pub(crate) fn record_report(
     session_id: Uuid,
     id: Uuid,
     status: shared::api::ScheduledReportStatus,
-) -> QueryResult<bool> {
+    summary: Option<&str>,
+) -> Result<bool, crate::errors::AppError> {
+    use crate::secrets::redaction::{lock_generation, snapshot_for_user};
+    use shared::api::SCHEDULED_REPORT_SUMMARY_BYTES as LIMIT;
+
     let success = matches!(status, shared::api::ScheduledReportStatus::Success);
     let run = scheduled_task_runs::table
         .find(id)
         .filter(scheduled_task_runs::session_id.eq(session_id))
         .filter(scheduled_task_runs::report_required)
-        .filter(scheduled_task_runs::ended_at.is_null())
-        .filter(
-            scheduled_task_runs::reported_success
-                .is_null()
-                .or(scheduled_task_runs::reported_success.eq(success)),
-        );
-    Ok(diesel::update(run)
-        .set(scheduled_task_runs::reported_success.eq(success))
-        .execute(conn)?
-        == 1)
+        .filter(scheduled_task_runs::ended_at.is_null());
+    conn.transaction(|conn| {
+        let Some((owner, reported)) = run
+            .select((
+                scheduled_task_runs::user_id,
+                scheduled_task_runs::reported_success,
+            ))
+            .first::<(Uuid, Option<bool>)>(conn)
+            .optional()?
+        else {
+            return Ok(false);
+        };
+        if let Some(reported) = reported {
+            return Ok(reported == success);
+        }
+        let summary = match summary.map(str::trim).filter(|text| !text.is_empty()) {
+            Some(text) => {
+                lock_generation(conn)?;
+                let rules = snapshot_for_user(conn, owner)?;
+                let mut text = rules.redact_str(text);
+                text.truncate(text.floor_char_boundary(LIMIT));
+                Some(text)
+            }
+            None => None,
+        };
+        let written = diesel::update(run.filter(scheduled_task_runs::reported_success.is_null()))
+            .set((
+                scheduled_task_runs::reported_success.eq(success),
+                scheduled_task_runs::report_summary.eq(summary),
+            ))
+            .execute(conn)?;
+        if written == 1 {
+            return Ok(true);
+        }
+        // A concurrent identical receipt may have arrived while sanitizing.
+        Ok(run
+            .select(scheduled_task_runs::reported_success)
+            .first::<Option<bool>>(conn)
+            .optional()?
+            .flatten()
+            == Some(success))
+    })
 }
 
 #[cfg(test)]
@@ -566,10 +603,33 @@ mod tests {
             let run_id = Uuid::new_v4();
             done.run_id = Some(run_id);
             record_started(&mut conn, user.id, task_id, session.id, Some(run_id), true).unwrap();
-            assert!(!record_report(&mut conn, Uuid::new_v4(), run_id, Success).unwrap());
-            assert!(record_report(&mut conn, session.id, run_id, Failure).unwrap());
-            assert!(record_report(&mut conn, session.id, run_id, Failure).unwrap());
-            assert!(!record_report(&mut conn, session.id, run_id, Success).unwrap());
+            assert!(!record_report(&mut conn, Uuid::new_v4(), run_id, Success, None).unwrap());
+            assert!(record_report(
+                &mut conn,
+                session.id,
+                run_id,
+                Failure,
+                Some("Could not verify the release.")
+            )
+            .unwrap());
+            assert!(record_report(
+                &mut conn,
+                session.id,
+                run_id,
+                Failure,
+                Some("This repeat must not overwrite the first summary.")
+            )
+            .unwrap());
+            assert!(!record_report(&mut conn, session.id, run_id, Success, None).unwrap());
+            assert_eq!(
+                scheduled_task_runs::table
+                    .find(run_id)
+                    .select(scheduled_task_runs::report_summary)
+                    .first::<Option<String>>(&mut conn)
+                    .unwrap()
+                    .as_deref(),
+                Some("Could not verify the release.")
+            );
             assert_eq!(
                 record_completed(&mut conn, &done).unwrap(),
                 Some(ScheduledRunOutcome::Errored)
@@ -582,7 +642,7 @@ mod tests {
                 record_completed(&mut conn, &done).unwrap(),
                 Some(ScheduledRunOutcome::MissingReport)
             );
-            assert!(!record_report(&mut conn, session.id, next, Success).unwrap());
+            assert!(!record_report(&mut conn, session.id, next, Success, None).unwrap());
             let failed = Uuid::new_v4();
             done.run_id = Some(failed);
             done.outcome = Some(ScheduledRunOutcome::Errored);
@@ -639,6 +699,7 @@ mod tests {
                 Json(ScheduledReportRequest {
                     run_id,
                     status: ScheduledReportStatus::Success,
+                    summary: None,
                 })
             };
             use crate::handlers::agent_comms::post_scheduled_report;
