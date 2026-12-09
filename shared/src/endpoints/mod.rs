@@ -464,6 +464,7 @@ mod tests {
         let msg = LauncherToServer::InjectInput {
             session_id: Uuid::nil(),
             content: "Check for updates".into(),
+            scheduled_run_id: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"InjectInput""#));

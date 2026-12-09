@@ -979,7 +979,12 @@ pub(crate) async fn claude_io_task(
                         // boundary that keeps `Session` free of `ClaudeOutput`)
                         // and forward each. `Session` buffers every `Visible`
                         // value before emitting it, preserving ordering.
-                        let value = effort_capable_output(&output);
+                        let mut value = effort_capable_output(&output);
+                        if is_rate_limit_terminator || is_session_limit_terminator {
+                            if let Some(object) = value.as_object_mut() {
+                                object.insert(shared::CLAUDE_RESULT_WILL_RETRY.into(), true.into());
+                            }
+                        }
                         let mut classifier = ClaudeAdapter;
                         let mut send_failed = false;
                         for decision in classifier.classify(value) {

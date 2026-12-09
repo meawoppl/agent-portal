@@ -191,6 +191,7 @@ mod tests {
         let id = uuid::Uuid::new_v4();
         let (output_tx, mut output_rx) = mpsc::unbounded_channel();
         let mut state = ConnectionState {
+            scheduled: false,
             session_id: id,
             perm_rx: mpsc::unbounded_channel().1,
             interrupt_rx: mpsc::unbounded_channel().1,

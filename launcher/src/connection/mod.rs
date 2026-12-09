@@ -391,7 +391,9 @@ pub async fn run_launcher_loop(
 
                             // Enforce max runtime on scheduled sessions
                             for session_id in scheduler.timed_out_sessions() {
-                                process_manager.stop(&session_id).await;
+                                if process_manager.stop(&session_id).await {
+                                    scheduler.mark_timed_out(&session_id);
+                                }
                             }
                         }
 

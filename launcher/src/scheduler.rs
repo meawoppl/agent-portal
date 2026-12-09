@@ -82,6 +82,9 @@ pub struct RunningInfo {
     pub task_id: Uuid,
     pub started_at: Instant,
     max_runtime: Duration,
+    pub timed_out: bool,
+    pub run_id: Uuid,
+    pub terminal: Option<(bool, u32)>,
 }
 
 pub struct TaskToFire {
@@ -451,6 +454,9 @@ impl Scheduler {
                     task_id,
                     started_at: Instant::now(),
                     max_runtime: Duration::from_secs(max_minutes as u64 * 60),
+                    timed_out: false,
+                    run_id: Uuid::new_v4(),
+                    terminal: None,
                 },
             );
             Some(PendingLaunchKind::ScheduledTask { task_id })
@@ -487,11 +493,38 @@ impl Scheduler {
         self.running.remove(session_id)
     }
 
+    pub fn run_id(&self, session_id: &Uuid) -> Option<Uuid> {
+        self.running.get(session_id).map(|run| run.run_id)
+    }
+
+    pub fn is_current_run(&self, session_id: &Uuid, run_id: Uuid) -> bool {
+        self.running
+            .get(session_id)
+            .is_some_and(|run| run.run_id == run_id && !run.timed_out && run.terminal.is_none())
+    }
+
+    pub fn mark_terminal(&mut self, session_id: &Uuid, is_error: bool, turns: u32) {
+        if let Some(run) = self.running.get_mut(session_id) {
+            run.terminal = Some((is_error, turns));
+        }
+    }
+
+    /// Mark a timeout only after a stop was requested of a live process.
+    pub fn mark_timed_out(&mut self, session_id: &Uuid) {
+        if let Some(run) = self.running.get_mut(session_id) {
+            run.timed_out = true;
+        }
+    }
+
     /// Return session_ids that have exceeded their max runtime.
     pub fn timed_out_sessions(&self) -> Vec<Uuid> {
         self.running
             .iter()
-            .filter(|(_, info)| info.started_at.elapsed() >= info.max_runtime)
+            .filter(|(_, info)| {
+                !info.timed_out
+                    && info.terminal.is_none()
+                    && info.started_at.elapsed() >= info.max_runtime
+            })
             .map(|(session_id, info)| {
                 warn!(
                     "Scheduled session {} (task {}) exceeded max runtime of {}m",
@@ -761,6 +794,9 @@ mod tests {
                 task_id,
                 started_at: Instant::now(),
                 max_runtime: Duration::from_secs(1800),
+                timed_out: false,
+                run_id: Uuid::new_v4(),
+                terminal: None,
             },
         );
 
@@ -1033,6 +1069,9 @@ mod tests {
                 task_id,
                 started_at: Instant::now(),
                 max_runtime: Duration::from_secs(1800),
+                timed_out: false,
+                run_id: Uuid::new_v4(),
+                terminal: None,
             },
         );
 

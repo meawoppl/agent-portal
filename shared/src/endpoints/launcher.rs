@@ -7,6 +7,11 @@ use crate::{
     AgentInstall, AgentLoginOutcome, AgentType, DirectoryEntry, LoginInteraction, LoginPresentable,
 };
 
+/// Proxy-authored correlation on a scheduled session's visible input echo.
+/// The hub strips it before storing or publishing the transcript.
+pub const SCHEDULED_INPUT_SEQUENCE: &str = "portal_scheduled_input_seq";
+pub const CLAUDE_RESULT_WILL_RETRY: &str = "portal_result_will_retry";
+
 pub struct LauncherEndpoint;
 
 impl WsEndpoint for LauncherEndpoint {
@@ -214,7 +219,14 @@ pub enum LauncherToServer {
     },
 
     /// Inject input into a session on behalf of the scheduler
-    InjectInput { session_id: Uuid, content: String },
+    InjectInput {
+        session_id: Uuid,
+        content: String,
+        /// One identity for the scheduled process, including overlapping ticks
+        /// injected into an existing continue-mode run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scheduled_run_id: Option<Uuid>,
+    },
 
     /// A one-shot hard-limit continuation was injected into the still-running
     /// local session.
@@ -269,6 +281,13 @@ pub enum LauncherRejectReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ServerToLauncher {
+    /// A committed terminal result drained this scheduled run's input.
+    EndScheduledRun {
+        session_id: Uuid,
+        run_id: Uuid,
+        is_error: bool,
+        turns: u32,
+    },
     /// Inventory or update the installed plugin skills selected for one session.
     SessionPlugins {
         request_id: Uuid,

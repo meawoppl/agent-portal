@@ -60,7 +60,19 @@ impl SessionManager {
         session_id: Uuid,
         input: EnqueueInput,
     ) -> EnqueueOutcome {
+        self.enqueue_input_with_run(db_pool, session_key, session_id, input, None)
+    }
+
+    pub(crate) fn enqueue_input_with_run(
+        &self,
+        db_pool: &DbPool,
+        session_key: &str,
+        session_id: Uuid,
+        input: EnqueueInput,
+        scheduled_run: Option<(Uuid, Uuid)>,
+    ) -> EnqueueOutcome {
         use crate::schema::{pending_inputs, sessions};
+        const RUN_CLOSING: &str = "Scheduled run is closing";
 
         let EnqueueInput {
             content,
@@ -91,6 +103,9 @@ impl SessionManager {
                         error!("{INPUT_SEQ_BUMP_FAILED} session={session_id}");
                         crate::errors::AppError::from(error)
                     })?;
+                if self.scheduled_run_is_closing(session_id) {
+                    return Err(crate::errors::AppError::Conflict(RUN_CLOSING));
+                }
                 let row = NewPendingInput {
                     session_id,
                     seq_num: seq,
@@ -104,17 +119,22 @@ impl SessionManager {
                 diesel::insert_into(pending_inputs::table)
                     .values(row)
                     .execute(conn)?;
+                if let Some((launcher, run_id)) = scheduled_run {
+                    self.track_scheduled_input(session_id, launcher, run_id, seq);
+                }
                 Ok((seq, content))
             })
         })();
         let (seq, content) = match stored {
             Ok(stored) => stored,
-            Err(_) => {
-                error!("{PENDING_INPUT_PERSIST_FAILED}: input rejected before delivery for session {session_id}");
-                error!(
-                    "{}: input requires a durable sanitized commit",
-                    crate::markers::SECRET_REDACTION_FAILED
-                );
+            Err(error) => {
+                if !matches!(error, crate::errors::AppError::Conflict(RUN_CLOSING)) {
+                    error!("{PENDING_INPUT_PERSIST_FAILED}: input rejected before delivery for session {session_id}");
+                    error!(
+                        "{}: input requires a durable sanitized commit",
+                        crate::markers::SECRET_REDACTION_FAILED
+                    );
+                }
                 return EnqueueOutcome {
                     seq: 0,
                     delivered: false,

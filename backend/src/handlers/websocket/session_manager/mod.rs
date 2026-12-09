@@ -35,6 +35,7 @@ mod launcher_rpc;
 mod liveness;
 mod pending_queue;
 mod proxy_lifecycle;
+mod scheduled_runs;
 mod session_tracking;
 mod tunnel_client;
 
@@ -229,6 +230,7 @@ pub struct SessionManager {
     /// yet. This closes the small input-ack-before-transcript window where the
     /// durable latest-message classifier can still look idle.
     active_turns: Arc<DashSet<Uuid>>,
+    scheduled_runs: Arc<DashMap<Uuid, scheduled_runs::ActiveRun>>,
     /// Edit-stack compactions in flight, with when the phase last changed
     /// (see `edit_stack_compaction.rs`).
     edit_stack_compaction:
@@ -265,6 +267,7 @@ impl Default for SessionManager {
             input_dedup: Arc::new(DashMap::new()),
             agent_progress: Arc::new(DashMap::new()),
             active_turns: Arc::new(DashSet::new()),
+            scheduled_runs: Arc::new(DashMap::new()),
             edit_stack_compaction: Arc::new(DashMap::new()),
             gen_counter: Arc::new(AtomicU64::new(1)),
         }

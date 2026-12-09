@@ -129,6 +129,7 @@ mod tests {
                 .map(|_| LauncherToServer::InjectInput {
                     session_id: id,
                     content: "prompt".into(),
+                    scheduled_run_id: None,
                 })
                 .collect(),
         }

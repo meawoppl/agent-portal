@@ -205,6 +205,8 @@ struct OutputPublication {
     sender_info: Option<(Uuid, String)>,
     subagent_tokens_delta: i64,
     notify_reply: bool,
+    scheduled_input: Option<i64>,
+    scheduled_terminal: Option<bool>,
 }
 
 pub fn handle_agent_output(ctx: AgentOutputContext<'_>, frame: AgentOutputFrame) {
@@ -313,6 +315,16 @@ pub fn handle_agent_output(ctx: AgentOutputContext<'_>, frame: AgentOutputFrame)
             }
         }
     }
+    if let Some(session_id) = ctx.db_session_id.filter(|_| seq.is_some()) {
+        if effect.scheduled_input.is_some() || effect.scheduled_terminal.is_some() {
+            ctx.session_manager.observe_scheduled_output(
+                session_id,
+                effect.scheduled_input,
+                effect.scheduled_terminal,
+                ctx.db_pool,
+            );
+        }
+    }
 }
 
 fn handle_agent_output_inner(
@@ -331,7 +343,7 @@ fn handle_agent_output_inner(
         image_store,
     } = ctx;
     let AgentOutputFrame {
-        content,
+        mut content,
         seq,
         agent_type,
     } = frame;
@@ -438,6 +450,17 @@ fn handle_agent_output_inner(
         Some(uid) => extract_portal_images(content, image_store, uid, db_session_id),
         None => content,
     };
+    let scheduled_input = content
+        .as_object_mut()
+        .and_then(|obj| obj.remove(shared::SCHEDULED_INPUT_SEQUENCE))
+        .and_then(|seq| seq.as_i64());
+    let claude_retry = content
+        .as_object_mut()
+        .and_then(|obj| obj.remove(shared::CLAUDE_RESULT_WILL_RETRY))
+        .is_some_and(|value| value == true);
+    let scheduled_terminal = (!claude_retry)
+        .then(|| scheduled_terminal(agent_type, &content))
+        .flatten();
     let normalized = normalize_output_content(content);
     let content = normalized.content;
     let releases_edit_stack = edit_stack_output_releases_next(agent_type.as_str(), &content);
@@ -544,6 +567,8 @@ fn handle_agent_output_inner(
         sender_info,
         subagent_tokens_delta,
         notify_reply,
+        scheduled_input,
+        scheduled_terminal,
     }))
 }
 
@@ -589,6 +614,41 @@ fn release_edit_stack_after_reminder_timeout(
             );
         }
     });
+}
+
+fn scheduled_terminal(agent_type: AgentType, content: &serde_json::Value) -> Option<bool> {
+    let kind = content.get("type").and_then(serde_json::Value::as_str);
+    match agent_type {
+        AgentType::Claude if kind == Some("result") => {
+            let result = claude_codes::io::ResultMessage::deserialize(content).ok()?;
+            if result.is_error {
+                let text = format!(
+                    "{}\n{}",
+                    result.result.as_deref().unwrap_or(""),
+                    result.errors.join("\n")
+                );
+                if super::continuations::is_transient_overload(&text, result.api_error_status) {
+                    return None;
+                }
+            }
+            Some(result.is_error)
+        }
+        AgentType::Codex if matches!(kind, Some("turn.completed" | "turn.failed")) => {
+            let status = content
+                .pointer("/turn/status")
+                .and_then(serde_json::Value::as_str);
+            Some(kind == Some("turn.failed") || status.is_some_and(|status| status != "completed"))
+        }
+        AgentType::Muse => match content.get("payload_type")?.as_str()? {
+            "run.terminal.completed" => Some(false),
+            kind if kind.starts_with("run.terminal.") => Some(true),
+            _ => None,
+        },
+        AgentType::Antigravity if kind == Some("antigravity_turn_completed") => {
+            content.get("is_error")?.as_bool()
+        }
+        _ => None,
+    }
 }
 
 fn edit_stack_output_releases_next(agent_type: &str, content: &serde_json::Value) -> bool {

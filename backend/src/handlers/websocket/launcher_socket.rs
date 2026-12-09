@@ -981,6 +981,7 @@ fn handle_launcher_message(
         LauncherToServer::InjectInput {
             session_id,
             content,
+            scheduled_run_id,
         } => {
             info!(
                 "InjectInput for session {} from launcher {}",
@@ -993,9 +994,15 @@ fn handle_launcher_message(
 
             // Ownership precheck: only this launcher (for its own user) may
             // inject input into a session it itself spawned. See #782.
-            if authorize_launcher_session(&mut db_conn, launcher_id, user_id, session_id).is_err() {
+            let Ok(session) =
+                authorize_launcher_session(&mut db_conn, launcher_id, user_id, session_id)
+            else {
                 return;
-            }
+            };
+            drop(db_conn);
+            let scheduled_run = scheduled_run_id
+                .filter(|_| session.scheduled_task_id.is_some())
+                .map(|run_id| (launcher_id, run_id));
 
             let session_key = session_id.to_string();
             let content_value = shared::PortalMessage::automated_prompt(content).to_json();
@@ -1013,7 +1020,7 @@ fn handle_launcher_message(
             // SessionManager::enqueue_input). `send_mode: None` persists the
             // `Normal` default. The typed envelope preserves automation
             // provenance through persistence and reconnect replay.
-            app_state.session_manager.enqueue_input(
+            app_state.session_manager.enqueue_input_with_run(
                 &app_state.db_pool,
                 &session_key,
                 session_id,
@@ -1023,6 +1030,7 @@ fn handle_launcher_message(
                     reasoning_effort: None,
                     client_msg_id: None,
                 },
+                scheduled_run,
             );
         }
         LauncherToServer::ContinuationFired {
@@ -1113,6 +1121,10 @@ fn handle_launcher_message(
                 );
                 return;
             }
+
+            app_state
+                .session_manager
+                .remove_scheduled_run(session_id, launcher_id);
 
             // Continue-mode tasks resume the same conversation on the next
             // firing, so the session (and, for claude, its on-disk transcript)
@@ -1798,6 +1810,7 @@ mod tests {
             LauncherToServer::InjectInput {
                 session_id,
                 content: "scheduled nudge".to_string(),
+                scheduled_run_id: None,
             },
             launcher_id,
             owner.id,
