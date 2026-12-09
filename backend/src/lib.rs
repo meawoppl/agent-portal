@@ -23,6 +23,7 @@ pub mod models;
 pub(crate) mod operational_metrics;
 pub mod push;
 pub mod routes;
+pub mod scheduled_runs;
 pub mod schema;
 pub mod secrets;
 pub mod service_stats;

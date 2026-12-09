@@ -7,8 +7,8 @@ use std::{
 
 use futures_util::future::join_all;
 use shared::api::{
-    ScheduledTaskInfo, ScheduledTaskListResponse, ScheduledTaskOccurrence, ScheduledTaskRun,
-    ScheduledTaskRunsResponse, UpcomingScheduledTasksResponse,
+    ScheduledRunOutcome, ScheduledTaskInfo, ScheduledTaskListResponse, ScheduledTaskOccurrence,
+    ScheduledTaskRun, ScheduledTaskRunsResponse, UpcomingScheduledTasksResponse,
 };
 use wasm_bindgen_futures::spawn_local;
 use yew::prelude::*;
@@ -199,7 +199,9 @@ fn run_cells(run: &ScheduledTaskRun) -> Html {
     let label = format!("{} · {}", day_label(&started), time_label(&run.started_at));
     // Runs have no rail pill, so this is the way back to them: the archived
     // transcript once the sweep has it, the live dashboard view before that.
-    let link = if run.archived {
+    let link = if run.session_removed {
+        Html::default()
+    } else if run.archived {
         html! {
             <Link<Route> to={Route::HistorySession {
                 user: run.user_id.to_string(),
@@ -219,13 +221,35 @@ fn run_cells(run: &ScheduledTaskRun) -> Html {
                     <span class="schedule-run-awaiting">{ "Waiting for approval" }</span>
                 } else if run.active {
                     <span class="schedule-run-live">{ "Running" }</span>
+                } else if let Some(outcome) = run.outcome {
+                    { run_status(outcome) }
                 } else {
-                    { "Finished" }
+                    { "Outcome unavailable" }
+                }
+                if let Some(duration) = run.duration_secs {
+                    <span class="schedule-run-host">
+                        { format!("{}m {:02}s", duration / 60, duration % 60) }
+                        if let Some(turns) = run.turns {
+                            { format!(" · {turns} {}", if turns == 1 { "turn" } else { "turns" }) }
+                        }
+                    </span>
                 }
             </td>
             <td>{ link }</td>
         </>
     }
+}
+
+fn run_status(outcome: ScheduledRunOutcome) -> Html {
+    let (label, class) = match outcome {
+        ScheduledRunOutcome::Finished => ("Finished", ""),
+        ScheduledRunOutcome::TimedOut => ("Timed out", "schedule-run-awaiting"),
+        ScheduledRunOutcome::Errored => ("Errored", "settings-error"),
+        ScheduledRunOutcome::Crashed => ("Crashed", "settings-error"),
+        ScheduledRunOutcome::Cancelled => ("Cancelled", ""),
+        ScheduledRunOutcome::Unknown => ("Unknown outcome", ""),
+    };
+    html! { <span class={class}>{ label }</span> }
 }
 
 #[derive(Properties, PartialEq)]
@@ -345,9 +369,22 @@ fn recent_runs(props: &RecentRunsProps) -> Html {
 
 fn recent_runs_table(tasks: &[TaskRuns]) -> Html {
     let mut rows = Vec::new();
+    let mut repeated_timeouts = HashSet::new();
     for (task, runs) in tasks {
         match runs {
             Ok(runs) if !runs.is_empty() => {
+                let latest_finished: Vec<_> = runs
+                    .iter()
+                    .filter(|run| run.ended_at.is_some())
+                    .take(3)
+                    .collect();
+                if latest_finished.len() == 3
+                    && latest_finished
+                        .iter()
+                        .all(|run| run.outcome == Some(ScheduledRunOutcome::TimedOut))
+                {
+                    repeated_timeouts.insert(task.id);
+                }
                 rows.extend(
                     runs.iter()
                         .take(RUNS_PER_TASK)
@@ -374,7 +411,7 @@ fn recent_runs_table(tasks: &[TaskRuns]) -> Html {
                 </thead>
                 <tbody>
                     { for rows.into_iter().map(|(task, run, error)| html! {
-                        <tr key={format!("{}:{}", task.id, run.map(|run| run.session_id).unwrap_or_default())}>
+                        <tr key={format!("{}:{}", task.id, run.map(|run| run.run_id.unwrap_or(run.session_id)).unwrap_or_default())}>
                             <th scope="row">
                                 { &task.fields.name }
                                 <span class="schedule-run-host">{ format!("{} · {}", task.fields.launch.agent_type.as_str(), task.hostname) }</span>
@@ -399,6 +436,11 @@ fn recent_runs_table(tasks: &[TaskRuns]) -> Html {
                             <td>
                                 if task_actions.insert(task.id) {
                                     <RunNow task_id={task.id} enabled={task.enabled} />
+                                    if repeated_timeouts.contains(&task.id) {
+                                        <span class={classes!("schedule-run-host", "schedule-run-awaiting")}>
+                                            { "Last three runs timed out" }
+                                        </span>
+                                    }
                                     if let Some(missed) = &task.missed_fire_at {
                                         <span class={classes!("schedule-run-host", "schedule-run-awaiting")}
                                             title={format!("Expected {} · {}", day_label(&local_date(missed)), time_label(missed))}>

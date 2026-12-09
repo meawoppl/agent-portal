@@ -1071,35 +1071,65 @@ fn handle_launcher_message(
         LauncherToServer::ScheduledRunStarted {
             task_id,
             session_id,
-            ..
+            run_id,
         } => {
             info!(
-                "Scheduled run started: task={}, session={}",
-                task_id, session_id
+                "Scheduled run started: task={}, session={}, run={:?}",
+                task_id, session_id, run_id
             );
-            if let Ok(mut db_conn) = app_state.db_pool.get() {
-                use crate::schema::scheduled_tasks;
-                let _ = diesel::update(
-                    scheduled_tasks::table
-                        .filter(scheduled_tasks::id.eq(task_id))
-                        .filter(scheduled_tasks::user_id.eq(user_id)),
-                )
-                .set((
-                    scheduled_tasks::last_run_at.eq(diesel::dsl::now),
-                    scheduled_tasks::last_session_id.eq(session_id),
-                    scheduled_tasks::updated_at.eq(diesel::dsl::now),
-                ))
-                .execute(&mut db_conn);
+            let Ok(mut db_conn) = app_state.db_pool.get() else {
+                return;
+            };
+            // Same precheck as completion: the session must be this
+            // launcher's and spawned for this exact task.
+            let Ok(session) =
+                authorize_launcher_session(&mut db_conn, launcher_id, user_id, session_id)
+            else {
+                return;
+            };
+            if session.scheduled_task_id != Some(task_id) {
+                warn!(
+                    "Launcher {} (user {}) reported ScheduledRunStarted with task {} \
+                     for session {} (its scheduled_task_id is {:?}) — denied",
+                    launcher_id, user_id, task_id, session_id, session.scheduled_task_id
+                );
+                return;
+            }
+            use crate::schema::scheduled_tasks;
+            let owned = diesel::update(
+                scheduled_tasks::table
+                    .filter(scheduled_tasks::id.eq(task_id))
+                    .filter(scheduled_tasks::user_id.eq(user_id)),
+            )
+            .set((
+                scheduled_tasks::last_run_at.eq(diesel::dsl::now),
+                scheduled_tasks::last_session_id.eq(session_id),
+                scheduled_tasks::updated_at.eq(diesel::dsl::now),
+            ))
+            .execute(&mut db_conn);
+            if owned == Ok(1) {
+                if let Err(e) = crate::scheduled_runs::record_started(
+                    &mut db_conn,
+                    user_id,
+                    task_id,
+                    session_id,
+                    run_id,
+                ) {
+                    error!(
+                        "Failed to record start of scheduled run for task {} session {}: {:?}",
+                        task_id, session_id, e
+                    );
+                }
             }
         }
         LauncherToServer::ScheduledRunCompleted {
             task_id,
             session_id,
+            run_id,
             exit_code,
             duration_secs,
-            run_id,
             outcome,
-            ..
+            turns,
         } => {
             info!(
                 "Scheduled run completed: task={}, session={}, exit={:?}, duration={}s, outcome={:?}",
@@ -1135,20 +1165,64 @@ fn handle_launcher_message(
                 .session_manager
                 .remove_scheduled_run(session_id, launcher_id, run_id);
 
-            // Continue-mode tasks resume the same conversation on the next
-            // firing, so the session (and, for claude, its on-disk transcript)
-            // must survive completion. Only fresh-mode runs are auto-deleted.
-            let is_continue = {
+            let task_settings = {
                 use crate::schema::scheduled_tasks;
                 scheduled_tasks::table
                     .filter(scheduled_tasks::id.eq(task_id))
                     .filter(scheduled_tasks::user_id.eq(user_id))
-                    .select(scheduled_tasks::session_mode)
-                    .first::<String>(&mut db_conn)
+                    .select((
+                        scheduled_tasks::session_mode,
+                        scheduled_tasks::max_runtime_minutes,
+                    ))
+                    .first::<(String, i32)>(&mut db_conn)
                     .ok()
-                    .and_then(|m| m.parse::<shared::SessionMode>().ok())
-                    == Some(shared::SessionMode::Continue)
             };
+
+            // Record the run before the session goes: its turn metrics are
+            // the evidence for how the run ended.
+            let completed = crate::scheduled_runs::CompletedRun {
+                user_id,
+                task_id,
+                session_id,
+                run_id,
+                exit_code,
+                duration_secs,
+                outcome,
+                turns,
+                max_runtime_minutes: task_settings.as_ref().map_or(0, |s| s.1),
+            };
+            // Only a completion that closed this run may delete its session:
+            // a replayed or stale report, or a failed write, leaves the
+            // transcript in place.
+            match crate::scheduled_runs::record_completed(&mut db_conn, &completed) {
+                Ok(Some(outcome)) => info!(
+                    "Scheduled run outcome: task={}, session={}, outcome={}",
+                    task_id,
+                    session_id,
+                    outcome.as_str()
+                ),
+                Ok(None) => {
+                    info!(
+                        "No open scheduled run to close for task {} session {} (run {:?})",
+                        task_id, session_id, run_id
+                    );
+                    return;
+                }
+                Err(e) => {
+                    error!(
+                        "Failed to record scheduled run outcome for task {} session {}: {:?}",
+                        task_id, session_id, e
+                    );
+                    return;
+                }
+            }
+
+            // Continue-mode tasks resume the same conversation on the next
+            // firing, so the session (and, for claude, its on-disk transcript)
+            // must survive completion. Only fresh-mode runs are auto-deleted.
+            let is_continue = task_settings
+                .and_then(|(mode, _)| mode.parse::<shared::SessionMode>().ok())
+                == Some(shared::SessionMode::Continue);
             if is_continue {
                 info!(
                     "Preserving continue-mode scheduled session {} (task {}) for resume",

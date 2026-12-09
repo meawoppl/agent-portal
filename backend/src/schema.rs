@@ -230,6 +230,25 @@ diesel::table! {
 }
 
 diesel::table! {
+    scheduled_task_runs (id) {
+        id -> Uuid,
+        task_id -> Uuid,
+        user_id -> Uuid,
+        session_id -> Uuid,
+        started_at -> Timestamp,
+        ended_at -> Nullable<Timestamp>,
+        duration_secs -> Nullable<Int8>,
+        exit_code -> Nullable<Int4>,
+        #[max_length = 32]
+        outcome -> Nullable<Varchar>,
+        turns -> Nullable<Int4>,
+        last_turn_at -> Nullable<Timestamp>,
+        #[max_length = 64]
+        stop_reason -> Nullable<Varchar>,
+    }
+}
+
+diesel::table! {
     scheduled_tasks (id) {
         id -> Uuid,
         user_id -> Uuid,
@@ -799,6 +818,8 @@ diesel::joinable!(portal_connections -> users (user_id));
 diesel::joinable!(proxy_auth_tokens -> sessions (session_id));
 diesel::joinable!(proxy_auth_tokens -> users (user_id));
 diesel::joinable!(push_subscriptions -> users (user_id));
+diesel::joinable!(scheduled_task_runs -> scheduled_tasks (task_id));
+diesel::joinable!(scheduled_task_runs -> users (user_id));
 diesel::joinable!(scheduled_tasks -> users (user_id));
 diesel::joinable!(secret_access_request_groups -> secret_access_requests (request_id));
 diesel::joinable!(secret_access_requests -> messages (notice_message_id));
@@ -868,6 +889,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     portal_instance,
     proxy_auth_tokens,
     push_subscriptions,
+    scheduled_task_runs,
     scheduled_tasks,
     secret_access_request_groups,
     secret_access_requests,

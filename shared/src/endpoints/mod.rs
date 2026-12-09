@@ -493,7 +493,6 @@ mod tests {
             run_id: Some(Uuid::new_v4()),
             outcome: Some(crate::api::ScheduledRunOutcome::Finished),
             turns: Some(1),
-            last_error: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"ScheduledRunCompleted""#));
@@ -519,12 +518,8 @@ mod tests {
                 run_id,
                 outcome,
                 turns,
-                last_error,
                 ..
-            } => assert_eq!(
-                (run_id, outcome, turns, last_error),
-                (None, None, None, None)
-            ),
+            } => assert_eq!((run_id, outcome, turns), (None, None, None)),
             other => panic!("{other:?}"),
         }
     }

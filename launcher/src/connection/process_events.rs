@@ -26,7 +26,6 @@ pub(super) fn exited(
             run_id: Some(run.run_id),
             outcome: Some(outcome),
             turns: run.terminal.map(|(_, turns)| turns),
-            last_error: None,
         });
     }
     Delivery {

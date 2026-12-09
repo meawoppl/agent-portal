@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, State},
     Json,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use croner::Cron;
 use diesel::prelude::*;
 use shared::api::{
@@ -26,6 +26,7 @@ use crate::{
     errors::AppError,
     handlers::responses::EmptyResponse,
     models::{JsonVec, NewScheduledTask, ScheduledTask, ScheduledTaskChangeset, Session},
+    scheduled_runs::{self, RunRecord},
     schema::scheduled_tasks,
     AppState,
 };
@@ -526,30 +527,82 @@ pub async fn list_runs_handler(
         pending_permission_requests::table
             .filter(pending_permission_requests::session_id.eq(sessions::id)),
     );
-    let runs = sessions::table
+    let sessions = sessions::table
         .filter(sessions::scheduled_task_id.eq(task_id))
         .order(sessions::created_at.desc())
-        .limit(50)
+        .limit(RUNS_LIMIT)
         .select((Session::as_select(), awaiting_permission))
         .load::<(Session, bool)>(&mut conn)?;
+    let records = scheduled_runs::recent_runs(&mut conn, user_id, task_id, RUNS_LIMIT)?;
 
     Ok(Json(ScheduledTaskRunsResponse {
-        runs: runs
-            .iter()
-            .map(|(session, awaiting_permission)| run_info(session, *awaiting_permission))
-            .collect(),
+        runs: merge_runs(&records, &sessions),
     }))
 }
 
-fn run_info(s: &Session, awaiting_permission: bool) -> ScheduledTaskRun {
-    let active = s.status == shared::SessionStatus::Active.as_str();
+const RUNS_LIMIT: i64 = 50;
+
+/// Recorded runs, plus live sessions that have no record (they started
+/// before runs were recorded), newest first. A fresh-mode run's session is
+/// deleted when it completes, so most records have no session left.
+fn merge_runs(records: &[RunRecord], sessions: &[(Session, bool)]) -> Vec<ScheduledTaskRun> {
+    let mut runs: Vec<(NaiveDateTime, ScheduledTaskRun)> = records
+        .iter()
+        .map(|r| {
+            let live = sessions.iter().find(|(s, _)| s.id == r.session_id);
+            (r.started_at, run_info(r, live))
+        })
+        .chain(
+            sessions
+                .iter()
+                .filter(|(s, _)| !records.iter().any(|r| r.session_id == s.id))
+                .map(|(s, awaiting)| (s.created_at, session_run_info(s, *awaiting))),
+        )
+        .collect();
+    runs.sort_by_key(|run| std::cmp::Reverse(run.0));
+    runs.truncate(RUNS_LIMIT as usize);
+    runs.into_iter().map(|(_, run)| run).collect()
+}
+
+fn session_is_active(s: &Session) -> bool {
+    s.status == shared::SessionStatus::Active.as_str()
+}
+
+fn run_info(r: &RunRecord, live: Option<&(Session, bool)>) -> ScheduledTaskRun {
+    let active = r.ended_at.is_none() && live.is_some_and(|(s, _)| session_is_active(s));
     ScheduledTaskRun {
+        run_id: Some(r.id),
+        session_removed: live.is_none(),
+        session_id: r.session_id,
+        user_id: r.user_id,
+        started_at: r.started_at.and_utc().to_rfc3339(),
+        active,
+        awaiting_permission: active && live.is_some_and(|(_, awaiting)| *awaiting),
+        archived: live.is_some_and(|(s, _)| s.archived_at.is_some()),
+        ended_at: r.ended_at.map(|t| t.and_utc().to_rfc3339()),
+        duration_secs: r.duration_secs.and_then(|d| u64::try_from(d).ok()),
+        outcome: r.outcome.as_deref().and_then(|o| o.parse().ok()),
+        turns: r.turns.and_then(|t| u32::try_from(t).ok()),
+        exit_code: r.exit_code,
+    }
+}
+
+fn session_run_info(s: &Session, awaiting_permission: bool) -> ScheduledTaskRun {
+    let active = session_is_active(s);
+    ScheduledTaskRun {
+        run_id: None,
+        session_removed: false,
         session_id: s.id,
         user_id: s.user_id,
         started_at: s.created_at.and_utc().to_rfc3339(),
         active,
         awaiting_permission: active && awaiting_permission,
         archived: s.archived_at.is_some(),
+        ended_at: None,
+        duration_secs: None,
+        outcome: None,
+        turns: None,
+        exit_code: None,
     }
 }
 
@@ -654,5 +707,40 @@ mod tests {
         );
         assert_eq!(occurrences.len(), 1);
         assert_eq!(occurrences[0].scheduled_for, "2026-09-02T16:00:00+00:00");
+    }
+
+    fn record(minute: u32, outcome: Option<&str>) -> RunRecord {
+        let started_at = chrono::NaiveDate::from_ymd_opt(2026, 12, 9)
+            .unwrap()
+            .and_hms_opt(12, minute, 0)
+            .unwrap();
+        RunRecord {
+            id: Uuid::new_v4(),
+            session_id: Uuid::new_v4(),
+            user_id: Uuid::nil(),
+            started_at,
+            ended_at: outcome.map(|_| started_at + Duration::minutes(1)),
+            duration_secs: outcome.map(|_| 60),
+            exit_code: outcome.map(|_| 0),
+            outcome: outcome.map(str::to_string),
+            turns: outcome.map(|_| 1),
+        }
+    }
+
+    /// A completed fresh-mode run has no session left; its record alone
+    /// carries the outcome.
+    #[test]
+    fn recorded_runs_list_newest_first_with_their_outcomes() {
+        let runs = merge_runs(&[record(1, Some("finished")), record(5, None)], &[]);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].outcome, None);
+        assert!(!runs[0].active, "an open run with no live session");
+        assert_eq!(
+            runs[1].outcome,
+            Some(shared::api::ScheduledRunOutcome::Finished)
+        );
+        assert_eq!(runs[1].duration_secs, Some(60));
+        assert_eq!(runs[1].turns, Some(1));
+        assert!(runs[1].ended_at.is_some());
     }
 }
