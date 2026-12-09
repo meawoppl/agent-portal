@@ -933,7 +933,7 @@ async fn scheduled_terminal_ends_the_matching_run_after_input_ack() {
             })
             .await
             .unwrap();
-        receive(
+        receive::<SessionEndpoint>(
             &mut proxy,
             |frame| matches!(frame, ServerToProxy::OutputAck { ack_seq, .. } if *ack_seq == seq),
         )
