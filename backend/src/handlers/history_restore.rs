@@ -247,10 +247,9 @@ fn store_restore(
     conn.transaction(|conn| {
         crate::db::session_lifecycle::create_desired_session(conn, draft)?;
         crate::db::session_lifecycle::pause(conn, id)?;
-        let value = serde_json::to_value(recipe)
-            .map_err(|e| diesel::result::Error::SerializationError(Box::new(e)))?;
+        let recipe = crate::db::jsonb::HistoryRestoreJson::Valid(recipe.clone());
         diesel::update(sessions::table.find(id))
-            .set(sessions::history_restore.eq(value))
+            .set(sessions::history_restore.eq(recipe))
             .execute(conn)?;
         let ingested_at = sessions::table.find(id).select(sessions::created_at).first::<chrono::NaiveDateTime>(conn)?;
         let mut selected = Vec::new();
@@ -292,12 +291,15 @@ fn store_restore(
 
 /// Corrupt durable recipes must fail closed rather than launch empty.
 pub(crate) fn launch_recipe(session: &Session) -> Result<Option<HistoryRestoreLaunch>, AppError> {
-    session
-        .history_restore
-        .clone()
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|e| AppError::Internal(format!("Invalid history restore recipe: {e}")))
+    use crate::db::jsonb::HistoryRestoreJson;
+
+    match &session.history_restore {
+        None => Ok(None),
+        Some(HistoryRestoreJson::Valid(recipe)) => Ok(Some(recipe.clone())),
+        Some(HistoryRestoreJson::Invalid(error)) => Err(AppError::Internal(format!(
+            "Invalid history restore recipe: {error}"
+        ))),
+    }
 }
 
 #[cfg(test)]
