@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="sans-serif">
+  <rect width="2000" height="1200" fill="#1a1b26"/>
+  <text x="55" y="58" font-size="24" fill="#c0caf5">PR #2647</text>
+  <text x="55" y="125" font-size="40" fill="#e6e9f5">Count retention tracks pending work in Postgres</text>
+  <path d="M55 165h1890 M1000 190v930" stroke="#565f89"/>
+  <text x="55" y="235" font-size="24" font-weight="bold" fill="#f7768e">BEFORE</text>
+  <rect x="55" y="300" width="900" height="164" rx="14" fill="#1e202e" stroke="#565f89"/>
+  <text x="90" y="366" font-size="32" fill="#7aa2f7">Message arrives</text>
+  <text x="90" y="418" font-size="27" fill="#c0caf5">SessionManager remembers the session in memory.</text>
+  <path d="M505 464v92m-12-12 12 12 12-12" fill="none" stroke="#565f89" stroke-width="3"/>
+  <rect x="55" y="580" width="900" height="164" rx="14" fill="#1e202e" stroke="#f7768e"/>
+  <text x="90" y="644" font-size="32" fill="#f7768e">Backend restarts</text>
+  <text x="90" y="699" font-size="27" fill="#c0caf5">Pending count work disappears.</text>
+  <text x="1040" y="235" font-size="24" font-weight="bold" fill="#9ece6a">AFTER</text>
+  <rect x="1040" y="300" width="900" height="164" rx="14" fill="#1e202e" stroke="#565f89"/>
+  <text x="1075" y="366" font-size="32" fill="#7aa2f7">Message arrives</text>
+  <text x="1075" y="418" font-size="27" fill="#c0caf5">The INSERT trigger records the session and generation.</text>
+  <path d="M1490 464v92m-12-12 12 12 12-12" fill="none" stroke="#565f89" stroke-width="3"/>
+  <rect x="1040" y="580" width="900" height="164" rx="14" fill="#1e202e" stroke="#9ece6a"/>
+  <text x="1075" y="644" font-size="32" fill="#9ece6a">Backend restarts</text>
+  <text x="1075" y="699" font-size="27" fill="#c0caf5">The next sweep still discovers the pending work.</text>
+  <text x="55" y="1158" font-size="25" fill="#c0caf5">A count probe runs after 5% growth or ten minutes, subject to the sweep budget. Archive holds still retry.</text>
+</svg>
