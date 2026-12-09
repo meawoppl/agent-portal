@@ -32,6 +32,18 @@ body {
     padding: 0.25rem 0 0.65rem;
 }
 
+/* An assistant message nested in a group part (each Codex item is one) is a
+   piece of the group's card: the group body's gap spaces the parts. Without
+   this, the two rules above apply again inside the group, and they tie with
+   and outrank `messages.css`'s part margin reset, which loads earlier. */
+.grouped-message-part > .claude-message.assistant-message {
+    margin-block: 0;
+}
+
+.grouped-message-part > .claude-message.assistant-message > .message-body {
+    padding-block: 0;
+}
+
 .message-type-badge.assistant {
     background: transparent;
     color: var(--text-primary);
