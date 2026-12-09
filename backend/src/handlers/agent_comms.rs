@@ -774,7 +774,20 @@ pub async fn post_scheduled_report(
     if verified.token.session_id != Some(session_id) {
         return Err(AppError::Forbidden);
     }
-    if !crate::scheduled_runs::record_report(&mut conn, session_id, req.run_id, req.status)? {
+    if req
+        .summary
+        .as_ref()
+        .is_some_and(|summary| summary.len() > shared::api::SCHEDULED_REPORT_SUMMARY_BYTES)
+    {
+        return Err(AppError::BadRequest("Scheduled run summary is too long"));
+    }
+    if !crate::scheduled_runs::record_report(
+        &mut conn,
+        session_id,
+        req.run_id,
+        req.status,
+        req.summary.as_deref(),
+    )? {
         return Err(AppError::Conflict(
             "No matching open run or outcome was already reported",
         ));

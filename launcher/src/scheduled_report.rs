@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
-use shared::api::{ScheduledReportRequest, ScheduledReportStatus};
+use shared::api::{ScheduledReportRequest, ScheduledReportStatus, SCHEDULED_REPORT_SUMMARY_BYTES};
+use std::io::Read;
 
 #[derive(Debug, clap::Subcommand)]
 pub enum ScheduleCommand {
@@ -9,6 +10,9 @@ pub enum ScheduleCommand {
         run: uuid::Uuid,
         #[arg(long, value_enum)]
         status: Status,
+        /// Read the run summary from standard input.
+        #[arg(long)]
+        summary_stdin: bool,
     },
 }
 
@@ -19,7 +23,26 @@ pub enum Status {
 }
 
 pub async fn run(action: ScheduleCommand) -> Result<()> {
-    let ScheduleCommand::Report { run, status } = action;
+    let ScheduleCommand::Report {
+        run,
+        status,
+        summary_stdin,
+    } = action;
+    let summary = if summary_stdin {
+        let mut text = String::new();
+        std::io::stdin()
+            .lock()
+            .take((SCHEDULED_REPORT_SUMMARY_BYTES + 1) as u64)
+            .read_to_string(&mut text)
+            .context("could not read a UTF-8 summary from stdin")?;
+        anyhow::ensure!(
+            text.len() <= SCHEDULED_REPORT_SUMMARY_BYTES,
+            "run summary exceeds {SCHEDULED_REPORT_SUMMARY_BYTES} bytes"
+        );
+        Some(text)
+    } else {
+        None
+    };
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()?;
@@ -33,6 +56,7 @@ pub async fn run(action: ScheduleCommand) -> Result<()> {
         .parse()?;
     let request = ScheduledReportRequest {
         run_id: run,
+        summary,
         status: match status {
             Status::Success => ScheduledReportStatus::Success,
             Status::Failure => ScheduledReportStatus::Failure,
