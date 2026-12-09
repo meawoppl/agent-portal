@@ -147,3 +147,46 @@ fn a_model_named_like_unknown_is_not_swept() {
         vec!["unknown-9b".to_string(), "well-known".to_string()]
     );
 }
+
+/// Shadow the fully migrated tables on one connection to model a snapshot
+/// whose registry is intact but whose durable input column is absent.
+#[test]
+fn recorded_input_migrations_with_missing_column_fail_readiness() {
+    use diesel::connection::SimpleConnection;
+    use diesel_migrations::MigrationHarness;
+    let Some(pool) = shared_pool() else { return };
+    let mut conn = pool.get().unwrap();
+    conn.test_transaction::<_, anyhow::Error, _>(|conn| {
+        assert!(!conn.has_pending_migration(crate::db::MIGRATIONS).map_err(|e| anyhow::anyhow!("{e}"))?);
+        conn.batch_execute("CREATE TEMP TABLE pending_inputs (LIKE public.pending_inputs); ALTER TABLE pg_temp.pending_inputs DROP COLUMN send_mode;")?;
+        // PostgreSQL marks a transaction aborted after an undefined column.
+        let error = conn.transaction::<(), anyhow::Error, _>(crate::db::verify_input_schema).unwrap_err();
+        let diagnosis = format!("{error:#}");
+        assert!(diagnosis.contains("pending_inputs") && diagnosis.contains("send_mode"), "{diagnosis}");
+        conn.batch_execute(include_str!("../migrations/2026-06-04-120002_add_send_mode_to_pending_inputs/up.sql"))?;
+        crate::db::verify_input_schema(conn)
+    });
+}
+
+#[test]
+fn send_mode_upgrade_preserves_explicit_modes_and_normalizes_legacy_nulls() {
+    use diesel::connection::SimpleConnection;
+    let Some(pool) = shared_pool() else { return };
+    let mut conn = pool.get().unwrap();
+    conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
+        conn.batch_execute("CREATE TEMP TABLE pending_inputs (send_mode varchar(32)); INSERT INTO pending_inputs VALUES (NULL), ('interrupt');")?;
+        conn.batch_execute(include_str!("../migrations/2026-08-29-215200_make_pending_input_send_mode_required/up.sql"))?;
+        conn.batch_execute("INSERT INTO pg_temp.pending_inputs DEFAULT VALUES")?;
+        conn.batch_execute(include_str!("../migrations/2026-08-29-215200_make_pending_input_send_mode_required/down.sql"))?;
+        conn.batch_execute("INSERT INTO pg_temp.pending_inputs DEFAULT VALUES")?;
+        #[derive(QueryableByName)]
+        struct Mode {
+            #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Text>)]
+            send_mode: Option<String>,
+        }
+        let values = sql_query("SELECT send_mode FROM pg_temp.pending_inputs ORDER BY send_mode NULLS FIRST")
+            .load::<Mode>(conn)?.into_iter().map(|row| row.send_mode).collect::<Vec<_>>();
+        assert_eq!(values, [None, Some("interrupt".into()), Some("normal".into()), Some("normal".into())]);
+        Ok(())
+    });
+}
