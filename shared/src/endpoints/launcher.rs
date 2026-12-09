@@ -243,7 +243,8 @@ pub enum LauncherToServer {
         reason: String,
     },
 
-    /// Report that a scheduled task run has started
+    /// Report the scheduled process start. Its run ID stays the same across
+    /// overlapping firings injected into that process.
     ScheduledRunStarted {
         task_id: Uuid,
         session_id: Uuid,
@@ -254,6 +255,7 @@ pub enum LauncherToServer {
     /// Report that a scheduled task run has completed. `outcome`, `turns` and
     /// `last_error` are optional so older launchers still parse; without an
     /// outcome the backend records what it can prove and otherwise `Unknown`.
+    /// When supplied, the run ID identifies the exact run to close.
     ScheduledRunCompleted {
         task_id: Uuid,
         session_id: Uuid,

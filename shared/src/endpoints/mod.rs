@@ -516,11 +516,15 @@ mod tests {
         );
         match serde_json::from_str::<LauncherToServer>(&json).unwrap() {
             LauncherToServer::ScheduledRunCompleted {
+                run_id,
                 outcome,
                 turns,
                 last_error,
                 ..
-            } => assert_eq!((outcome, turns, last_error), (None, None, None)),
+            } => assert_eq!(
+                (run_id, outcome, turns, last_error),
+                (None, None, None, None)
+            ),
             other => panic!("{other:?}"),
         }
     }
