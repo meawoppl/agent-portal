@@ -37,7 +37,10 @@ services:
       # GITHUB_CLIENT_ID: "${GITHUB_CLIENT_ID}"
       # GITHUB_CLIENT_SECRET: "${GITHUB_CLIENT_SECRET}"
       # GITHUB_REDIRECT_URI: "http://localhost:3000/api/auth/github/callback"
-      SESSION_SECRET: "${SESSION_SECRET:-dev_secret_change_in_production_please}"
+      SESSION_SECRET:
+      SESSION_SECRET_FILE:
+      LAUNCHER_JWT_SECRET:
+      LAUNCHER_JWT_SECRET_FILE:
       # --- Optional ---
       # APP_TITLE: "Agent Portal"           # Header text shown in the dashboard
       # ALLOWED_EMAIL_DOMAIN: "company.com" # Restrict logins to one domain
