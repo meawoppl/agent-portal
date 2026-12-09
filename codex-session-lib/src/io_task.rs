@@ -2144,7 +2144,9 @@ done
             }
             let reply: serde_json::Value =
                 serde_json::from_str(&reply_to(&log, "managed-id").await).unwrap();
-            assert_eq!(reply["result"], serde_json::json!({"decision":expected}));
+            let result = reply["result"].as_object().expect("structured decision");
+            assert_eq!(result.len(), 1);
+            assert_eq!(result["decision"], expected);
             let lines = std::fs::read_to_string(log).unwrap();
             let init: serde_json::Value =
                 serde_json::from_str(lines.lines().next().unwrap()).unwrap();
