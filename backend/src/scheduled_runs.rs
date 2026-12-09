@@ -306,6 +306,40 @@ fn close_run(
     Ok((closed > 0).then_some(outcome))
 }
 
+pub(crate) fn report_state(conn: &mut PgConnection, id: Uuid) -> QueryResult<(bool, Option<bool>)> {
+    scheduled_task_runs::table
+        .find(id)
+        .select((
+            scheduled_task_runs::report_required,
+            scheduled_task_runs::reported_success,
+        ))
+        .first(conn)
+}
+
+/// The first receipt wins. Repeating the same receipt is idempotent.
+pub(crate) fn record_report(
+    conn: &mut PgConnection,
+    session_id: Uuid,
+    id: Uuid,
+    status: shared::api::ScheduledReportStatus,
+) -> QueryResult<bool> {
+    let success = matches!(status, shared::api::ScheduledReportStatus::Success);
+    let run = scheduled_task_runs::table
+        .find(id)
+        .filter(scheduled_task_runs::session_id.eq(session_id))
+        .filter(scheduled_task_runs::report_required)
+        .filter(scheduled_task_runs::ended_at.is_null())
+        .filter(
+            scheduled_task_runs::reported_success
+                .is_null()
+                .or(scheduled_task_runs::reported_success.eq(success)),
+        );
+    Ok(diesel::update(run)
+        .set(scheduled_task_runs::reported_success.eq(success))
+        .execute(conn)?
+        == 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,38 +670,4 @@ mod tests {
             assert!(record_completed(&mut conn, &done).unwrap().is_some());
         }
     }
-}
-
-pub(crate) fn report_state(conn: &mut PgConnection, id: Uuid) -> QueryResult<(bool, Option<bool>)> {
-    scheduled_task_runs::table
-        .find(id)
-        .select((
-            scheduled_task_runs::report_required,
-            scheduled_task_runs::reported_success,
-        ))
-        .first(conn)
-}
-
-/// The first receipt wins. Repeating the same receipt is idempotent.
-pub(crate) fn record_report(
-    conn: &mut PgConnection,
-    session_id: Uuid,
-    id: Uuid,
-    status: shared::api::ScheduledReportStatus,
-) -> QueryResult<bool> {
-    let success = matches!(status, shared::api::ScheduledReportStatus::Success);
-    let run = scheduled_task_runs::table
-        .find(id)
-        .filter(scheduled_task_runs::session_id.eq(session_id))
-        .filter(scheduled_task_runs::report_required)
-        .filter(scheduled_task_runs::ended_at.is_null())
-        .filter(
-            scheduled_task_runs::reported_success
-                .is_null()
-                .or(scheduled_task_runs::reported_success.eq(success)),
-        );
-    Ok(diesel::update(run)
-        .set(scheduled_task_runs::reported_success.eq(success))
-        .execute(conn)?
-        == 1)
 }
