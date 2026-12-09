@@ -72,6 +72,7 @@ pub fn render_bash_tool(input: &Value) -> Html {
         description: None,
         timeout: None,
         run_in_background: None,
+        allowed_domains: None,
     });
 
     let timeout_str = bash.timeout.map(format_duration);
