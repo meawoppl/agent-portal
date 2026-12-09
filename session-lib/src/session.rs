@@ -159,8 +159,8 @@ impl<A: Agent> Session<A> {
 
     /// Restore a session from a snapshot.
     ///
-    /// This restores the buffer and pending permission state, then spawns a
-    /// fresh I/O task with `resume = true` so the agent CLI is re-attached
+    /// This restores the output buffer and drops approvals from the prior process. A
+    /// fresh I/O task starts with `resume = true` so the agent CLI is re-attached
     /// to the same session id.
     pub async fn restore(snapshot: SessionSnapshot) -> Result<Self, SessionError> {
         let buffer = OutputBuffer::from_snapshot(snapshot.id, snapshot.pending_outputs);

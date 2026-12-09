@@ -1050,6 +1050,42 @@ mod viewer_rejection_tests {
         );
     }
 
+    #[test]
+    fn managed_decisions_require_home_browser_credentials_and_enabled_server() {
+        let Some(pool) = shared_pool() else { return };
+        let mut conn = pool.get().unwrap();
+        let owner = insert_user(&mut conn, "checkpoint-actor");
+        let session = insert_session(&mut conn, owner.id, "checkpoint-browser");
+        let mut state = test_app_state(pool);
+        for (home, enabled) in [(false, true), (true, false)] {
+            state.managed_human_checkpoints = enabled;
+            let (tx, mut rx) = super::super::session_manager::conn_channel(8);
+            let ctx = WebClientCtx {
+                app_state: &state,
+                session_manager: &state.session_manager,
+                db_pool: &state.db_pool,
+                tx: &tx,
+                user_id: owner.id,
+                initial_replay_limit: 0,
+                browser_consent: home,
+            };
+            handle_web_client_message(
+                ClientToServer::ManagedPermissionResponse {
+                    request_id: Uuid::new_v4().to_string(),
+                    decision: shared::HumanDecision::Allow,
+                },
+                ctx,
+                &mut Some(SessionId::from(session.id.to_string())),
+                &mut Some(session.id),
+                &mut HashMap::new(),
+                &mut None,
+            );
+            assert!(
+                matches!(rx.try_recv().unwrap(), ServerToClient::Error {message} if message.contains("signed-in browser"))
+            );
+        }
+    }
+
     fn start(upload_id: &str) -> ClientToServer {
         ClientToServer::FileUploadStart(shared::FileUploadStartFields {
             upload_id: upload_id.into(),

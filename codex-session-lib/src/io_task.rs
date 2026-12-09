@@ -2050,6 +2050,9 @@ while IFS= read -r line; do
     thread/start)
       printf '{{"id":%s,"result":{{"approvalPolicy":"never","cwd":"/tmp","thread":{{"id":"thread-1"}}}}}}\n' "$id"
       printf '{{"id":"refresh-idle","method":"account/chatgptAuthTokens/refresh","params":{{"reason":"unauthorized","previousAccountId":"acct-secret"}}}}\n'
+      if [ '{mode}' = checkpoint ]; then
+        printf '{{"id":"managed-id","method":"item/commandExecution/requestApproval","params":{{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","command":"test","cwd":"/tmp","kind":"humanCommand","startedAtMs":0}}}}\n'
+      fi
       [ '{mode}' = close ] && exit 0 ;;
     turn/start)
       printf '{{"id":%s,"result":{{"turn":{{"id":"turn-1","status":"inProgress"}}}}}}\n' "$id"
@@ -2095,6 +2098,70 @@ done
         assert_eq!(reply["error"]["code"], -32000, "{reply}");
         assert_eq!(reply["error"]["message"], TOKEN_REFRESH_UNSUPPORTED);
         assert!(reply.get("result").is_none());
+    }
+
+    #[tokio::test]
+    async fn native_checkpoints_negotiate_and_accept_only_one_time_decisions() {
+        use shared::HumanDecision::{Allow, Cancel, Deny};
+        for (decision, expected) in [
+            (None, "cancel"),
+            (Some(Allow), "accept"),
+            (Some(Deny), "decline"),
+            (Some(Cancel), "cancel"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (binary, log) = fake_codex(dir.path(), "checkpoint");
+            let mut cfg = config(dir.path(), binary);
+            cfg.managed_human_checkpoints = decision.is_some();
+            let (tx, rx) = mpsc::unbounded_channel();
+            let (events, mut stream) = mpsc::unbounded_channel();
+            let task = tokio::spawn(codex_io_task(cfg, rx, events));
+            if let Some(choice) = decision {
+                let id = tokio::time::timeout(Duration::from_secs(20), async {
+                    loop {
+                        match stream.recv().await.expect("app-server exited") {
+                            IoEvent::Classified(session_lib::AgentOutput::PermissionRequest {
+                                request_id,
+                                ..
+                            }) => break request_id,
+                            IoEvent::Error(err) => panic!("app-server error: {err}"),
+                            _ => {}
+                        }
+                    }
+                })
+                .await
+                .expect("expected native checkpoint");
+                assert_ne!(id, "managed-id");
+                tx.send(IoCommand::Permission {
+                    request_id: id,
+                    decision: PermissionDecision {
+                        human_decision: Some(choice),
+                        allow: choice == Allow,
+                        ..Default::default()
+                    },
+                })
+                .unwrap();
+            }
+            let reply: serde_json::Value =
+                serde_json::from_str(&reply_to(&log, "managed-id").await).unwrap();
+            assert_eq!(reply["result"], serde_json::json!({"decision":expected}));
+            let lines = std::fs::read_to_string(log).unwrap();
+            let init: serde_json::Value =
+                serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+            let capabilities = &init["params"]["capabilities"];
+            assert_eq!(
+                capabilities["experimentalApi"].as_bool().unwrap_or(false),
+                decision.is_some()
+            );
+            assert_eq!(
+                capabilities["requiredHumanApproval"]
+                    .as_bool()
+                    .unwrap_or(false),
+                decision.is_some()
+            );
+            drop(tx);
+            task.await.unwrap();
+        }
     }
 
     #[tokio::test]
