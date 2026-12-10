@@ -25,13 +25,60 @@ pub use renderers::{live_assistant_label, render_live_assistant, render_live_ass
 /// Takes an already-extracted timestamp rather than raw
 /// message JSON so the renderer only reads the typed sidecar once.
 pub(super) fn local_timestamp(iso: &str) -> Option<String> {
-    let ms = js_sys::Date::parse(iso);
-    if ms.is_nan() {
-        return None;
+    let ms = message_time_millis(iso)?;
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64));
+    let local = date
+        .to_locale_string("default", &js_sys::Object::new())
+        .as_string()?;
+    // JavaScript reports UTC minus local time, for the date being displayed.
+    let offset = utc_offset_label(-date.get_timezone_offset() as i32);
+    Some(format!("{local} ({offset})"))
+}
+
+fn message_time_millis(iso: &str) -> Option<i64> {
+    if let Ok(time) = chrono::DateTime::parse_from_rfc3339(iso) {
+        return Some(time.timestamp_millis());
     }
-    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
-    date.to_locale_string("default", &js_sys::Object::new())
-        .as_string()
+    // The server's replay clock is UTC serialized without a zone suffix.
+    chrono::NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M:%S%.f")
+        .ok()
+        .map(|time| time.and_utc().timestamp_millis())
+}
+
+fn utc_offset_label(minutes_east: i32) -> String {
+    let sign = if minutes_east < 0 { '-' } else { '+' };
+    let minutes = minutes_east.unsigned_abs();
+    format!("UTC{sign}{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+
+    #[test]
+    fn server_and_source_clocks_represent_the_same_instant() {
+        let expected = message_time_millis("2026-12-10T03:04:05.123456Z").unwrap();
+        for clock in [
+            "2026-12-10T03:04:05.123456",
+            "2026-12-09T19:04:05.123456-08:00",
+            "2026-12-10T08:49:05.123456+05:45",
+        ] {
+            assert_eq!(message_time_millis(clock), Some(expected));
+        }
+        assert_eq!(message_time_millis("invalid"), None);
+    }
+
+    #[test]
+    fn signed_offsets_include_minutes() {
+        for (minutes, expected) in [
+            (0, "UTC+00:00"),
+            (-480, "UTC-08:00"),
+            (-210, "UTC-03:30"),
+            (345, "UTC+05:45"),
+        ] {
+            assert_eq!(utc_offset_label(minutes), expected);
+        }
+    }
 }
 
 // --- Components ---
