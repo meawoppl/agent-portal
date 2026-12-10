@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="55" font-size="24" fill="#a9b1d6">PR #2668 · Group member logos</text>
+<text x="55" y="123" font-size="34" fill="#e6e9f5">Each member gets a logo in roster order.</text>
+<path d="M55 162 H1945 M1000 194 V1130" fill="none" stroke="#565f89" stroke-dasharray="8 6"/>
+<text x="55" y="224" font-size="25" fill="#f7768e">BEFORE</text>
+<rect x="55" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="327" font-size="30" fill="#c0caf5">Repeated agents</text>
+<text x="81" y="383" font-size="24" fill="#a9b1d6">Two Claude sessions shared one logo.</text>
+<text x="81" y="428" font-size="24" fill="#a9b1d6">Agent type determined the number of marks.</text>
+<rect x="55" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="605" font-size="30" fill="#c0caf5">Wide pill</text>
+<text x="81" y="661" font-size="24" fill="#a9b1d6">Logos stayed inside a 62px cluster.</text>
+<text x="81" y="706" font-size="24" fill="#a9b1d6">Empty horizontal space went unused.</text>
+<rect x="55" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="883" font-size="30" fill="#c0caf5">Crowded pill</text>
+<text x="81" y="939" font-size="24" fill="#a9b1d6">Distinct marks occupied a two-column grid.</text>
+<text x="81" y="984" font-size="24" fill="#a9b1d6">Repeated members were hidden.</text>
+<text x="1055" y="224" font-size="25" fill="#9ece6a">AFTER</text>
+<rect x="1055" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="327" font-size="30" fill="#c0caf5">Repeated agents</text>
+<text x="1081" y="383" font-size="24" fill="#a9b1d6">Two Claude sessions display two Claude logos.</text>
+<text x="1081" y="428" font-size="24" fill="#a9b1d6">The lead appears first, followed by workers.</text>
+<rect x="1055" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="605" font-size="30" fill="#c0caf5">Wide pill</text>
+<text x="1081" y="661" font-size="24" fill="#a9b1d6">Each logo keeps its normal width.</text>
+<text x="1081" y="706" font-size="24" fill="#a9b1d6">Two Claude logos fit at 64px each in a 180px pill.</text>
+<rect x="1055" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="883" font-size="30" fill="#c0caf5">Crowded pill</text>
+<text x="1081" y="939" font-size="24" fill="#a9b1d6">The marks shrink together when space runs out.</text>
+<text x="1081" y="984" font-size="24" fill="#a9b1d6">Each member remains represented.</text>
+<text x="55" y="1168" font-size="22" fill="#a9b1d6">Verified in Chromium with up to eight members.</text>
+</svg>
