@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="55" font-size="24" fill="#a9b1d6">PR #2671 · Forks keep their working group</text>
+<text x="55" y="123" font-size="34" fill="#e6e9f5">A fork joins its source group as a worker.</text>
+<path d="M55 162 H1945 M1000 194 V1130" fill="none" stroke="#565f89" stroke-dasharray="8 6"/>
+<text x="55" y="224" font-size="25" fill="#f7768e">BEFORE</text>
+<rect x="55" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="327" font-size="30" fill="#c0caf5">Fork a lead</text>
+<text x="81" y="383" font-size="24" fill="#a9b1d6">The source stays lead.</text>
+<text x="81" y="428" font-size="24" fill="#a9b1d6">The fork starts outside its group.</text>
+<rect x="55" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="605" font-size="30" fill="#c0caf5">Fork a worker</text>
+<text x="81" y="661" font-size="24" fill="#a9b1d6">The source stays on its lane.</text>
+<text x="81" y="706" font-size="24" fill="#a9b1d6">The fork starts outside its group.</text>
+<rect x="55" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="883" font-size="30" fill="#c0caf5">Group context</text>
+<text x="81" y="939" font-size="24" fill="#a9b1d6">Membership required a manual edit.</text>
+<text x="81" y="984" font-size="24" fill="#a9b1d6">The child received a fork notice.</text>
+<text x="1055" y="224" font-size="25" fill="#9ece6a">AFTER</text>
+<rect x="1055" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="327" font-size="30" fill="#c0caf5">Fork a lead</text>
+<text x="1081" y="383" font-size="24" fill="#a9b1d6">The source stays lead.</text>
+<text x="1081" y="428" font-size="24" fill="#a9b1d6">The fork receives a new worker lane.</text>
+<rect x="1055" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="605" font-size="30" fill="#c0caf5">Fork a worker</text>
+<text x="1081" y="661" font-size="24" fill="#a9b1d6">Both sessions are workers in the same group.</text>
+<text x="1081" y="706" font-size="24" fill="#a9b1d6">The child&#x27;s first prompt identifies its role.</text>
+<rect x="1055" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="883" font-size="30" fill="#c0caf5">Capacity and consistency</text>
+<text x="1081" y="939" font-size="24" fill="#a9b1d6">Eight-member groups reject additional forks.</text>
+<text x="1081" y="984" font-size="24" fill="#a9b1d6">The new lane and roster notices commit together.</text>
+<text x="55" y="1168" font-size="22" fill="#a9b1d6">Forks of ungrouped sessions continue independently.</text>
+</svg>
