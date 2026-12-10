@@ -406,6 +406,7 @@ pub async fn resume_session(
     crate::db::session_lifecycle::resume(&mut conn, session_id)?;
 
     let launch_msg = shared::ServerToLauncher::LaunchSession {
+        launch_epoch: None,
         plugin_selection: None,
         history_restore: history_restore.map(Box::new),
         request_id,

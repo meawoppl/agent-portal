@@ -1,4 +1,5 @@
 pub mod jsonb;
+pub(crate) mod launch_receipts;
 pub(crate) mod session_lifecycle;
 
 use anyhow::{Context, Result};

@@ -67,6 +67,27 @@ diesel::table! {
 }
 
 diesel::table! {
+    launcher_daemon_epochs (user_id, launcher_id) {
+        user_id -> Uuid,
+        launcher_id -> Uuid,
+        epoch -> Uuid,
+    }
+}
+
+diesel::table! {
+    launcher_launch_receipts (id) {
+        id -> Uuid,
+        user_id -> Uuid,
+        launcher_id -> Uuid,
+        daemon_epoch -> Uuid,
+        request_hash -> Bytea,
+        succeeded -> Nullable<Bool>,
+        session_id -> Nullable<Uuid>,
+        finished_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
     linked_client_enrollments (device_code_hash) {
         #[max_length = 64]
         device_code_hash -> Varchar,
@@ -862,6 +883,8 @@ diesel::joinable!(custom_subdomains -> sessions (session_id));
 diesel::joinable!(custom_subdomains -> users (created_by));
 diesel::joinable!(deleted_session_costs -> users (user_id));
 diesel::joinable!(forward_subdomains -> sessions (session_id));
+diesel::joinable!(launcher_daemon_epochs -> users (user_id));
+diesel::joinable!(launcher_launch_receipts -> users (user_id));
 diesel::joinable!(linked_client_enrollments -> users (user_id));
 diesel::joinable!(linked_client_grants -> users (user_id));
 diesel::joinable!(linked_ws_tickets -> linked_client_grants (grant_id));
@@ -942,6 +965,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     deleted_session_costs,
     federation_policy,
     forward_subdomains,
+    launcher_daemon_epochs,
+    launcher_launch_receipts,
     linked_client_enrollments,
     linked_client_grants,
     linked_ws_tickets,

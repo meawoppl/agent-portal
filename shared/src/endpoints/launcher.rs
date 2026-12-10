@@ -12,6 +12,15 @@ use crate::{
 pub const SCHEDULED_INPUT_SEQUENCE: &str = "portal_scheduled_input_seq";
 pub const CLAUDE_RESULT_WILL_RETRY: &str = "portal_result_will_retry";
 
+/// Terminal application result of a scheduler launch with a durable ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DurableLaunchResult {
+    Spawned { session_id: Uuid },
+    Failed,
+    Retry,
+}
+
 /// Whether a continuation's logical input is durable on the backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -68,6 +77,8 @@ pub enum LauncherToServer {
     /// Register a launcher daemon
     LauncherRegister {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        daemon_epoch: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         protocol_version: Option<u32>,
         launcher_id: Uuid,
         launcher_name: String,
@@ -85,6 +96,8 @@ pub enum LauncherToServer {
 
     /// Result of a launch request
     LaunchSessionResult {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        durable: bool,
         request_id: Uuid,
         success: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -211,6 +224,8 @@ pub enum LauncherToServer {
 
     /// Request the backend to mint a token and launch a session
     RequestLaunch {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        durable: bool,
         request_id: Uuid,
         working_directory: String,
         #[serde(default)]
@@ -364,8 +379,15 @@ pub enum ServerToLauncher {
         reject_reason: Option<LauncherRejectReason>,
     },
 
+    LaunchOperationReceipt {
+        request_id: Uuid,
+        result: DurableLaunchResult,
+    },
+
     /// Request to launch a new proxy instance
     LaunchSession {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch_epoch: Option<Uuid>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plugin_selection: Option<std::collections::BTreeMap<String, bool>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

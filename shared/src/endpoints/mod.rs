@@ -236,6 +236,7 @@ mod tests {
     #[test]
     fn launcher_to_server_register_roundtrip() {
         let msg = LauncherToServer::LauncherRegister {
+            daemon_epoch: None,
             protocol_version: None,
             launcher_id: Uuid::nil(),
             launcher_name: "test-launcher".into(),
@@ -259,6 +260,7 @@ mod tests {
     #[test]
     fn server_to_launcher_launch_roundtrip() {
         let msg = ServerToLauncher::LaunchSession {
+            launch_epoch: None,
             plugin_selection: None,
             history_restore: None,
             request_id: Uuid::nil(),
@@ -312,6 +314,7 @@ mod tests {
     #[test]
     fn launcher_request_launch_roundtrip() {
         let msg = LauncherToServer::RequestLaunch {
+            durable: false,
             request_id: Uuid::nil(),
             working_directory: "/home/user/project".into(),
             session_name: Some("my-project".into()),

@@ -54,6 +54,7 @@ pub const SERVER_CAPABILITY_HUMAN_CHECKPOINTS: &str = "server.managed_human_chec
 /// launcher may report resource usage every few seconds instead of only on
 /// the 30 s heartbeat. Launchers never send the frame without seeing it.
 pub const SERVER_CAPABILITY_SYSTEM_STATS: &str = "server.system_stats";
+pub const SERVER_CAPABILITY_DURABLE_LAUNCH: &str = "server.durable_launch";
 pub const SERVER_CAPABILITY_CONTINUATION_RECEIPTS: &str = "server.continuation_receipts";
 
 /// Default git-worktree branch shape for unnamed worktree launches:

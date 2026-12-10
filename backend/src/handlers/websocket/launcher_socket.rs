@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use super::{EnqueueInput, LauncherConnection};
 use crate::{
+    db::launch_receipts::{self, LauncherEpoch, Receipt},
     handlers::proxy_tokens::{
         issue_proxy_token, verify_and_get_user_with_token, TokenPersist, VerifiedProxyToken,
     },
@@ -23,6 +24,38 @@ fn discard_scheduled_session(
 ) -> bool {
     mode == Some(shared::SessionMode::Fresh)
         && outcome == shared::api::ScheduledRunOutcome::Finished
+}
+
+fn launcher_server_capabilities(managed_human_checkpoints: bool) -> Vec<String> {
+    let mut capabilities = vec![
+        shared::SERVER_CAPABILITY_SYSTEM_STATS.to_string(),
+        shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS.into(),
+        shared::SERVER_CAPABILITY_DURABLE_LAUNCH.into(),
+    ];
+    if managed_human_checkpoints {
+        capabilities.push(shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS.into());
+    }
+    capabilities
+}
+
+#[cfg(test)]
+#[test]
+fn durable_receipts_do_not_depend_on_human_checkpoint_opt_in() {
+    for enabled in [false, true] {
+        let capabilities = launcher_server_capabilities(enabled);
+        for receipt in [
+            shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS,
+            shared::SERVER_CAPABILITY_DURABLE_LAUNCH,
+        ] {
+            assert!(capabilities.iter().any(|cap| cap == receipt));
+        }
+        assert_eq!(
+            capabilities
+                .iter()
+                .any(|cap| cap == shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS),
+            enabled,
+        );
+    }
 }
 
 const LAUNCHER_TOKEN_TTL_DAYS: u32 = 30;
@@ -199,6 +232,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
         version,
         capabilities,
         pending_token_refresh,
+        daemon_epoch,
     ) = loop {
         match ws_receiver.recv().await {
             Some(Ok(LauncherToServer::LauncherRegister {
@@ -210,6 +244,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                 working_directory,
                 version,
                 capabilities,
+                daemon_epoch,
             })) => {
                 if let Err(error) =
                     shared::protocol::check_protocol_version(protocol_version, "launcher")
@@ -393,6 +428,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                     version,
                     capabilities,
                     pending_token_refresh,
+                    daemon_epoch,
                 );
             }
             Some(Ok(_)) => continue,
@@ -506,18 +542,35 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
         None,
     );
 
-    let mut capabilities = vec![
-        shared::SERVER_CAPABILITY_SYSTEM_STATS.to_string(),
-        shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS.into(),
-    ];
-    if app_state.managed_human_checkpoints {
-        capabilities.push(shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS.into());
+    let epoch = daemon_epoch.map(|epoch| LauncherEpoch {
+        user: user_id,
+        launcher: launcher_id,
+        epoch,
+    });
+    if let Some(epoch) = epoch {
+        let reconciled = app_state.conn().and_then(|mut conn| {
+            let failed = launch_receipts::expire_previous_epoch(&mut conn, epoch)?;
+            if failed != 0 {
+                warn!(
+                    failed,
+                    "Previous launcher daemon exited before acknowledging launch results"
+                );
+            }
+            Ok(())
+        });
+        if reconciled.is_err() {
+            app_state
+                .session_manager
+                .unregister_launcher(&launcher_id, Some(connection_gen));
+            return;
+        }
     }
+
     // Send RegisterAck
     let _ = ws_sender
         .send(ServerToLauncher::LauncherRegisterAck {
             protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
-            capabilities,
+            capabilities: launcher_server_capabilities(app_state.managed_human_checkpoints),
             success: true,
             launcher_id,
             error: None,
@@ -585,6 +638,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                                 user_id,
                                 connection_gen,
                                 token_refresh_ack_old_id,
+                                epoch,
                                 &app_state,
                             )
                         });
@@ -670,14 +724,40 @@ fn authorize_launcher_session(
     Ok(session)
 }
 
+fn send_launch_receipt(
+    app: &AppState,
+    launcher_id: Uuid,
+    request_id: Uuid,
+    receipt: Result<Receipt, crate::errors::AppError>,
+) {
+    use shared::DurableLaunchResult;
+    let result = match receipt {
+        Ok(Receipt::Spawned(session_id)) => DurableLaunchResult::Spawned { session_id },
+        Ok(Receipt::Failed | Receipt::Rejected) => DurableLaunchResult::Failed,
+        _ => DurableLaunchResult::Retry,
+    };
+    app.session_manager.send_to_launcher(
+        &launcher_id,
+        ServerToLauncher::LaunchOperationReceipt { request_id, result },
+    );
+}
+
 fn handle_launcher_message(
     msg: LauncherToServer,
     launcher_id: Uuid,
     user_id: Uuid,
     connection_gen: u64,
     token_refresh_old_id: Option<Uuid>,
+    epoch: Option<LauncherEpoch>,
     app_state: &AppState,
 ) {
+    let durable_hash = match &msg {
+        LauncherToServer::RequestLaunch { durable: true, .. } => {
+            use sha2::{Digest, Sha256};
+            serde_json::to_vec(&msg).ok().map(Sha256::digest)
+        }
+        _ => None,
+    };
     match msg {
         LauncherToServer::TokenRefreshAck => {
             if let Some(old_token_id) = token_refresh_old_id {
@@ -690,12 +770,39 @@ fn handle_launcher_message(
             }
         }
         LauncherToServer::LaunchSessionResult {
+            durable,
             request_id,
             success,
             session_id,
             pid,
             ref error,
         } => {
+            if durable {
+                let Some(epoch) = epoch.filter(|_| {
+                    app_state
+                        .session_manager
+                        .launcher_generation_matches(launcher_id, connection_gen)
+                }) else {
+                    return;
+                };
+                let result = app_state.conn().and_then(|mut conn| {
+                    Ok(launch_receipts::finish(
+                        &mut conn,
+                        epoch,
+                        request_id,
+                        session_id.filter(|_| success),
+                    )?)
+                });
+                let confirmed = match &result {
+                    Ok(Receipt::Spawned(stored)) => success && Some(*stored) == session_id,
+                    Ok(Receipt::Failed) => !success,
+                    _ => false,
+                };
+                send_launch_receipt(app_state, launcher_id, request_id, result);
+                if !confirmed {
+                    return;
+                }
+            }
             let desired_session_id = app_state.session_manager.take_launch_session(request_id);
             if success {
                 info!(
@@ -913,6 +1020,7 @@ fn handle_launcher_message(
             );
         }
         LauncherToServer::RequestLaunch {
+            durable,
             request_id,
             working_directory,
             session_name,
@@ -928,6 +1036,37 @@ fn handle_launcher_message(
                 working_directory, session_name
             );
 
+            let operation_epoch = if durable {
+                let Some((epoch, hash)) = epoch.zip(durable_hash) else {
+                    return;
+                };
+                if !app_state
+                    .session_manager
+                    .launcher_generation_matches(launcher_id, connection_gen)
+                {
+                    return;
+                }
+                let state = app_state.conn().and_then(|mut conn| {
+                    Ok(launch_receipts::accept(
+                        &mut conn, epoch, request_id, &hash,
+                    )?)
+                });
+                if !matches!(state, Ok(Receipt::Pending)) {
+                    send_launch_receipt(app_state, launcher_id, request_id, state);
+                    return;
+                }
+                Some(epoch)
+            } else {
+                None
+            };
+            let fail_operation = || {
+                if let Some(epoch) = operation_epoch {
+                    let result = app_state.conn().and_then(|mut conn| {
+                        Ok(launch_receipts::finish(&mut conn, epoch, request_id, None)?)
+                    });
+                    send_launch_receipt(app_state, launcher_id, request_id, result);
+                }
+            };
             if scheduled_task_id.is_none() {
                 if let Some(session_id) = last_session_id {
                     match get_session_paused(app_state, session_id, user_id) {
@@ -946,6 +1085,7 @@ fn handle_launcher_message(
                                     "session was paused before continuation relaunch".to_string(),
                                 );
                             }
+                            fail_operation();
                             return;
                         }
                         Ok(Some(false)) => {}
@@ -964,6 +1104,7 @@ fn handle_launcher_message(
                                     "session was deleted before continuation relaunch".to_string(),
                                 );
                             }
+                            fail_operation();
                             return;
                         }
                         Err(e) => {
@@ -978,6 +1119,7 @@ fn handle_launcher_message(
             match crate::handlers::launchers::mint_launch_token(app_state, user_id) {
                 Ok(auth_token) => {
                     let launch_msg = ServerToLauncher::LaunchSession {
+                        launch_epoch: operation_epoch.map(|owner| owner.epoch),
                         plugin_selection: None,
                         history_restore: None,
                         request_id,
@@ -1011,6 +1153,7 @@ fn handle_launcher_message(
                     }
                 }
                 Err(status) => {
+                    fail_operation();
                     error!(
                         "Failed to mint token for launcher RequestLaunch: {:?}",
                         status
@@ -1530,6 +1673,7 @@ fn reconcile_desired_sessions(app_state: &AppState, launcher_id: Uuid, user_id: 
         );
 
         let launch_msg = ServerToLauncher::LaunchSession {
+            launch_epoch: None,
             plugin_selection: child_recipe.as_ref().and_then(|(r, _)| r.plugins.clone()),
             history_restore: history_restore.map(Box::new),
             request_id,
@@ -1999,6 +2143,7 @@ mod tests {
             owner.id,
             0,
             None,
+            None,
             &app_state,
         );
 
@@ -2138,6 +2283,7 @@ mod owner_relay_tests {
             .register_launch_session(request_id, session.id);
         handle_launcher_message(
             LauncherToServer::LaunchSessionResult {
+                durable: false,
                 request_id,
                 success: false,
                 session_id: None,
@@ -2147,6 +2293,7 @@ mod owner_relay_tests {
             Uuid::new_v4(),
             owner.id,
             0,
+            None,
             None,
             &state,
         );
@@ -2169,6 +2316,7 @@ mod owner_relay_tests {
             Uuid::new_v4(),
             owner.id,
             0,
+            None,
             None,
             &state,
         );
