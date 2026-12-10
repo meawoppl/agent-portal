@@ -19,12 +19,103 @@ pub(super) fn change_group(
     brief_lead: bool,
     change: impl FnOnce(&mut PgConnection) -> Result<(), AppError>,
 ) -> Result<Option<WorkingGroupInfo>, AppError> {
+    edit_roster(
+        state,
+        owner,
+        assigned,
+        brief_lead,
+        |_| Ok(Some(id)),
+        |conn, _| change(conn),
+    )
+}
+
+/// Resolve membership under the same owner lock as group edits, so a fork
+/// cannot inherit a stale roster or race another fork for the last slot.
+pub(crate) fn create_group_aware_fork(
+    state: &AppState,
+    source: Uuid,
+    draft: crate::db::session_lifecycle::DesiredSessionDraft,
+    fork_notice: String,
+) -> Result<(), AppError> {
+    let owner = draft.user_id;
+    let child = draft.session_id;
+    edit_roster(
+        state,
+        owner,
+        &[],
+        false,
+        |conn| {
+            Ok(lanes::table
+                .inner_join(groups::table)
+                .filter(groups::owner_id.eq(owner))
+                .filter(lanes::session_id.eq(source))
+                .select(lanes::group_id)
+                .first(conn)
+                .optional()?)
+        },
+        |conn, group| {
+            crate::db::session_lifecycle::create_desired_session(conn, draft)?;
+            if let Some(group) = group {
+                if group.lanes.len() >= shared::api::MAX_GROUP_LANES {
+                    return Err(AppError::Conflict(
+                        "Working group is full; remove a worker before forking",
+                    ));
+                }
+                let last = lanes::table
+                    .filter(lanes::group_id.eq(group.id))
+                    .select(diesel::dsl::max(lanes::position))
+                    .first::<Option<i32>>(conn)?;
+                diesel::insert_into(lanes::table)
+                    .values((
+                        lanes::group_id.eq(group.id),
+                        lanes::session_id.eq(child),
+                        lanes::role.eq(LaneRole::Worker.as_str()),
+                        lanes::position.eq(last.unwrap_or(-1) + 1),
+                    ))
+                    .execute(conn)?;
+                diesel::update(groups::table.find(group.id))
+                    .set(groups::updated_at.eq(diesel::dsl::now))
+                    .execute(conn)?;
+            }
+            // The new child has no connection yet. Its initial prompt replays
+            // from Postgres along with any roster reminder after registration.
+            state.session_manager.store_input(
+                conn,
+                child,
+                EnqueueInput {
+                    content: serde_json::Value::String(match group {
+                        Some(g) => format!(
+                            "Your role in working group \"{}\" is worker.\n{fork_notice}",
+                            g.name
+                        ),
+                        None => fork_notice,
+                    }),
+                    send_mode: None,
+                    reasoning_effort: None,
+                    client_msg_id: None,
+                },
+                None,
+            )?;
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+fn edit_roster(
+    state: &AppState,
+    owner: Uuid,
+    assigned: &[LaneAssignment],
+    brief_lead: bool,
+    target: impl FnOnce(&mut PgConnection) -> Result<Option<Uuid>, AppError>,
+    change: impl FnOnce(&mut PgConnection, Option<&WorkingGroupInfo>) -> Result<(), AppError>,
+) -> Result<Option<WorkingGroupInfo>, AppError> {
     run_blocking(|| {
         let _guard = EDIT_LOCKS[(owner.as_u128() % EDIT_LOCKS.len() as u128) as usize]
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut conn = state.conn()?;
-        let (group, notices) = conn.transaction::<_, AppError, _>(|conn| {
+        let (id, group, notices) = conn.transaction::<_, AppError, _>(|conn| {
             // Match the lock order of lane status writes before updating lanes.
             crate::secrets::redaction::lock_generation(conn)?;
             // All group membership writes for this owner share a lock. Two edits
@@ -42,9 +133,10 @@ pub(super) fn change_group(
                 .select(lanes::group_id)
                 .distinct()
                 .load(conn)?;
-            ids.push(id);
+            let id = target(conn)?;
+            ids.extend(id);
             let before = load_groups(conn, owner, Some(&ids))?;
-            change(conn)?;
+            change(conn, before.iter().find(|g| Some(g.id) == id))?;
             let mut after = load_groups(conn, owner, Some(&ids))?;
             let bodies = change_notices(&before, &after);
             let targets: Vec<(Uuid, String)> = sessions::table
@@ -58,7 +150,7 @@ pub(super) fn change_group(
                 .load(conn)?;
             let group = after
                 .iter()
-                .position(|g| g.id == id)
+                .position(|g| Some(g.id) == id)
                 .map(|i| after.swap_remove(i));
             let mut notices = Vec::with_capacity(targets.len());
             for (target, key) in targets {
@@ -87,15 +179,17 @@ pub(super) fn change_group(
                 )?;
                 notices.push((key, stored));
             }
-            Ok((group, notices))
+            Ok((id, group, notices))
         })?;
         drop(conn);
         for (key, input) in notices {
             state.session_manager.deliver_stored_input(&key, input);
         }
-        state
-            .session_manager
-            .broadcast_to_user(&owner, shared::ServerToClient::WorkingGroupsChanged);
+        if id.is_some() {
+            state
+                .session_manager
+                .broadcast_to_user(&owner, shared::ServerToClient::WorkingGroupsChanged);
+        }
         Ok(group)
     })
 }
@@ -158,6 +252,91 @@ mod tests {
     use crate::schema::pending_inputs;
     use crate::test_support::{insert_session, insert_user, shared_pool, test_app_state};
     use shared::api::CreateWorkingGroupRequest;
+
+    #[tokio::test]
+    async fn forks_inherit_a_worker_lane_and_respect_capacity() {
+        let Some(pool) = shared_pool() else { return };
+        let state = Arc::new(test_app_state(pool.clone()));
+        let mut conn = pool.get().unwrap();
+        let owner = insert_user(&mut conn, "fork-group").id;
+        let lead = insert_session(&mut conn, owner, "lead").id;
+        let fork = |source, child| {
+            create_group_aware_fork(
+                &state,
+                source,
+                crate::db::session_lifecycle::DesiredSessionDraft {
+                    session_id: child,
+                    user_id: owner,
+                    working_directory: "/tmp".into(),
+                    session_name: "fork".into(),
+                    hostname: "test".into(),
+                    launcher_id: None,
+                    client_version: None,
+                    launcher_version: None,
+                    agent_type: shared::AgentType::Claude,
+                    claude_args: vec![],
+                    forked_from_session_id: Some(source),
+                    fork_point_turn_id: None,
+                    fork_create_worktree: false,
+                },
+                "Fork notice".into(),
+            )
+        };
+        let ungrouped = Uuid::new_v4();
+        fork(lead, ungrouped).unwrap();
+        assert!(!diesel::select(diesel::dsl::exists(
+            lanes::table.filter(lanes::session_id.eq(ungrouped))
+        ))
+        .get_result::<bool>(&mut conn)
+        .unwrap());
+        let group = create_group(
+            State(state.clone()),
+            CurrentUserId(owner),
+            Json(CreateWorkingGroupRequest {
+                name: "Forks".into(),
+                goal: None,
+                lanes: vec![LaneAssignment {
+                    session_id: lead,
+                    role: LaneRole::Lead,
+                }],
+                summarizer_model: None,
+                brief_lead: false,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        let mut parent = lead;
+        for _ in 1..shared::api::MAX_GROUP_LANES {
+            let child = Uuid::new_v4();
+            fork(parent, child).unwrap();
+            let roster = load_groups(&mut conn, owner, Some(&[group.id])).unwrap();
+            assert_eq!(roster[0].lead().unwrap().session_id, lead);
+            let lane = roster[0].lanes.last().unwrap();
+            assert_eq!((lane.session_id, lane.role), (child, LaneRole::Worker));
+            let prompts = pending_inputs::table
+                .filter(pending_inputs::session_id.eq(child))
+                .order(pending_inputs::seq_num)
+                .select(pending_inputs::content)
+                .load::<String>(&mut conn)
+                .unwrap();
+            assert_eq!(prompts.len(), 2);
+            assert!(prompts[0].contains("Fork notice"));
+            assert!(prompts[0].contains("is worker"));
+            assert!(prompts[1].contains("You are a worker"));
+            parent = child;
+        }
+        let overflow = Uuid::new_v4();
+        assert!(matches!(fork(parent, overflow), Err(AppError::Conflict(_))));
+        assert!(
+            !diesel::select(diesel::dsl::exists(sessions::table.find(overflow)))
+                .get_result::<bool>(&mut conn)
+                .unwrap()
+        );
+        diesel::delete(users::table.find(owner))
+            .execute(&mut conn)
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn later_reminder_failure_rolls_back_roster_and_earlier_reminders() {

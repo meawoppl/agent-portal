@@ -335,8 +335,10 @@ pub async fn fork_session(
     let auth_token = mint_launch_token(&app_state, user_id)?;
     let request_id = Uuid::new_v4();
     let session_id = Uuid::new_v4();
-    create_desired_session(
-        &mut conn,
+    drop(conn);
+    super::working_groups::create_group_aware_fork(
+        &app_state,
+        source_id,
         DesiredSessionDraft {
             session_id,
             user_id,
@@ -354,26 +356,15 @@ pub async fn fork_session(
             fork_point_turn_id: req.fork_point_turn_id.clone(),
             fork_create_worktree: create_worktree,
         },
+        fork_child_notice(
+            &source.session_name,
+            source_id,
+            req.divergence_prompt.as_deref(),
+        ),
     )?;
-    let fork_notice = fork_child_notice(
-        &source.session_name,
-        source_id,
-        req.divergence_prompt.as_deref(),
-    );
     app_state
         .session_manager
         .set_last_input_sender(session_id, user_id, "Fork notice".to_string());
-    app_state.session_manager.enqueue_input(
-        &app_state.db_pool,
-        &session_id.to_string(),
-        session_id,
-        crate::handlers::websocket::EnqueueInput {
-            content: serde_json::Value::String(fork_notice),
-            send_mode: None,
-            reasoning_effort: None,
-            client_msg_id: None,
-        },
-    );
     app_state
         .session_manager
         .register_launch_session(request_id, session_id);
@@ -402,10 +393,9 @@ pub async fn fork_session(
         .send_to_launcher(&launcher_id, launch)
     {
         app_state.session_manager.cancel_launch_session(request_id);
-        diesel::delete(sessions::table.find(session_id)).execute(&mut conn)?;
-        return Err(AppError::Internal(
-            "Failed to send fork request to launcher".to_string(),
-        ));
+        // The child and roster notices are committed. Reconciliation retries
+        // the pending fork recipe with this session ID on launcher reconnect.
+        tracing::warn!(%session_id, %launcher_id, "Fork queued for launcher reconnect");
     }
     Ok(Json(ForkSessionResponse {
         request_id,

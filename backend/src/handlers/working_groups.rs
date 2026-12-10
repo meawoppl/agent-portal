@@ -4,6 +4,7 @@
 //! opt-in lead brief asks an agent to start work.
 
 mod reminders;
+pub(crate) use reminders::create_group_aware_fork;
 
 use axum::{
     extract::{Path, State},
