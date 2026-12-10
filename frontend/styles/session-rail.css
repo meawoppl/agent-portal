@@ -269,41 +269,29 @@
     z-index: 0;
 }
 
-/* Keep familiar full-size marks on ordinary pills. A group fits all of its
-   distinct agent marks into one cluster behind the session name. */
 .pill-watermark.muse {
     width: 83.2px;
     height: 83.2px;
     left: -25.6px;
 }
 
+/* Give each member its usual logo size until the row runs out of width. */
 .group-watermark {
     position: absolute;
+    inset: 0;
     pointer-events: none;
-    left: -4px;
-    inset-block: 0;
-    width: 62px;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-auto-rows: minmax(0, 1fr);
+    display: flex;
     align-items: center;
-    justify-items: center;
     z-index: 0;
 }
 
 .group-watermark > .pill-watermark {
     position: static;
     transform: none;
-    width: 115%;
-    height: 115%;
-}
-
-.group-watermark > :only-child {
-    grid-column: 1 / -1;
-}
-
-.group-watermark > :last-child:nth-child(3) {
-    grid-column: 1 / -1;
+    flex: 0 1 auto;
+    min-width: 0;
+    height: auto;
+    aspect-ratio: 1;
 }
 
 /* Model-version watermark — the session's compact model number (e.g. "4.8")
