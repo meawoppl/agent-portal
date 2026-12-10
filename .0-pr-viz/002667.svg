@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="55" font-size="24" fill="#a9b1d6">PR #2667 · Group summarizer model picker</text>
+<text x="55" y="123" font-size="34" fill="#e6e9f5">Choose a worker-card summarizer from the Claude model catalog.</text>
+<path d="M55 162 H1945 M1000 194 V1130" fill="none" stroke="#565f89" stroke-dasharray="8 6"/>
+<text x="55" y="224" font-size="25" fill="#f7768e">BEFORE</text>
+<rect x="55" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="327" font-size="30" fill="#c0caf5">New group</text>
+<text x="81" y="383" font-size="24" fill="#a9b1d6">Haiku appears in a text field.</text>
+<text x="81" y="428" font-size="24" fill="#a9b1d6">Changing it requires typing a model ID.</text>
+<rect x="55" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="605" font-size="30" fill="#c0caf5">Model discovery</text>
+<text x="81" y="661" font-size="24" fill="#a9b1d6">The field offers no choices.</text>
+<text x="81" y="706" font-size="24" fill="#a9b1d6">A typo can be saved as a model ID.</text>
+<rect x="55" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="883" font-size="30" fill="#c0caf5">Existing group</text>
+<text x="81" y="939" font-size="24" fill="#a9b1d6">The editor displays the stored ID.</text>
+<text x="81" y="984" font-size="24" fill="#a9b1d6">Summaries can be switched off.</text>
+<text x="1055" y="224" font-size="25" fill="#9ece6a">AFTER</text>
+<rect x="1055" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="327" font-size="30" fill="#c0caf5">New group</text>
+<text x="1081" y="383" font-size="24" fill="#a9b1d6">Haiku is preselected.</text>
+<text x="1081" y="428" font-size="24" fill="#a9b1d6">Select a model by its display name.</text>
+<rect x="1055" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="605" font-size="30" fill="#c0caf5">Available choices</text>
+<text x="1081" y="661" font-size="24" fill="#a9b1d6">Aliases and pinned releases appear in the picker.</text>
+<text x="1081" y="706" font-size="24" fill="#a9b1d6">Options come from the Claude SDK catalog.</text>
+<rect x="1055" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="883" font-size="30" fill="#c0caf5">Existing group</text>
+<text x="1081" y="939" font-size="24" fill="#a9b1d6">Previously saved model IDs remain selectable.</text>
+<text x="1081" y="984" font-size="24" fill="#a9b1d6">The summary toggle stays independent.</text>
+<text x="55" y="1168" font-size="22" fill="#a9b1d6">Group editor · Desktop session rail</text>
+</svg>

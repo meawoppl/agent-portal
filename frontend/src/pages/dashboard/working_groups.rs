@@ -8,7 +8,7 @@
 
 use super::session_order::{host_group_label, session_display_cmp};
 use super::types::PortalSession;
-use crate::components::{FloatingPane, LaunchDialog};
+use crate::components::{FloatingPane, LaunchDialog, ModelSelect};
 use crate::hooks::use_client_websocket;
 use crate::portal_client::{use_portal, ConnId};
 use crate::utils::{self, On401};
@@ -588,11 +588,13 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
                     <label class="group-editor-check">
                         <input type="checkbox" checked={*summarize} disabled={*busy}
                             onchange={{ let summarize = summarize.clone(); Callback::from(move |e: Event| summarize.set(e.target_unchecked_into::<HtmlInputElement>().checked())) }} />
-                        { "Summarize worker cards with a cheap model" }
+                        { "Summarize worker cards" }
                     </label>
                     if *summarize {
-                        <input id="group-summarizer" aria-label="Summarizer model" value={(*summarizer_model).clone()} disabled={*busy}
-                            oninput={{ let summarizer_model = summarizer_model.clone(); Callback::from(move |e: InputEvent| summarizer_model.set(e.target_unchecked_into::<HtmlInputElement>().value())) }} />
+                        <label for="group-summarizer">{ "Summarizer model" }</label>
+                        <ModelSelect id="group-summarizer" agent_type={shared::AgentType::Claude}
+                            value={(*summarizer_model).clone()} required=true disabled={*busy}
+                            on_change={{ let model = summarizer_model.clone(); Callback::from(move |value| model.set(value)) }} />
                         <p class="setting-description">{ "Runs on each worker's own machine, using that machine's agent login." }</p>
                     }
                 </div>
