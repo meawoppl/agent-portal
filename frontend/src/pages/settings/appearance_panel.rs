@@ -234,7 +234,7 @@ pub fn appearance_panel() -> Html {
             </div>
 
             <div class="appearance-setting">
-                <h3>{ "Working groups (experimental)" }</h3>
+                <h3>{ "Working groups" }</h3>
                 <p class="setting-description">
                     { "Combine group members into one pill in the desktop session rail. \
                        Open the pill to see the lead conversation and worker cards. \

@@ -238,7 +238,7 @@ pub fn dashboard_page() -> Html {
         session_state.clone(),
     );
 
-    // Working groups (opt-in, desktop only). An open group shows its lead's
+    // Working groups (desktop only). An open group shows its lead's
     // already-mounted session view beside a card per worker. Opening a card,
     // or focusing any session other than the lead, leaves the group view.
     let groups_on = *working_groups_enabled && !is_mobile_dashboard;

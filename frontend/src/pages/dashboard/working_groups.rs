@@ -1,4 +1,4 @@
-//! Working groups (opt-in, desktop): the group manager, the worker cards, and
+//! Working groups (desktop): the group manager, the worker cards, and
 //! the dialog that creates and edits a group.
 //!
 //! An open group shows its lead's conversation (the lead's ordinary, already
