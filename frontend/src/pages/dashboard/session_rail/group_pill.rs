@@ -106,11 +106,6 @@ pub(super) fn group_pill(props: &GroupPillProps) -> Html {
         let open = props.on_open.clone();
         Callback::from(move |_: MouseEvent| open.emit(Some(id)))
     };
-    let agents = props
-        .members
-        .iter()
-        .map(|(_, agent)| *agent)
-        .collect::<Vec<_>>();
     let count = props.members.len();
     let count_label = if count == 1 {
         "1 session".to_string()
@@ -129,7 +124,7 @@ pub(super) fn group_pill(props: &GroupPillProps) -> Html {
             data-session-key={props.members.first().map(|(key, _)| key.to_string())}
             {onclick}
         >
-            { pill::group_watermark(&agents) }
+            { pill::group_watermark(props.members.iter().map(|(_, agent)| *agent)) }
             { pill::broadcast_effect() }
             if props.nav_mode && props.display_number < 9 {
                 <span class="pill-number">{ props.display_number + 1 }</span>

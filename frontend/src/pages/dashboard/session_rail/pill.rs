@@ -114,18 +114,11 @@ pub(super) struct SessionPillProps {
     pub on_toggle_menu: Callback<(SessionKey, MouseEvent)>,
 }
 
-/// A group carries one mark for each distinct agent, ordered by its first
-/// appearance in the roster. Repeated members share the same mark.
-pub(super) fn group_watermark(agents: &[shared::AgentType]) -> Html {
-    let mut distinct = Vec::new();
-    for agent in agents {
-        if !distinct.contains(agent) {
-            distinct.push(*agent);
-        }
-    }
+/// Keep one background mark per session, in roster order.
+pub(super) fn group_watermark(agents: impl Iterator<Item = shared::AgentType>) -> Html {
     html! {
         <span class="group-watermark" aria-hidden="true">
-            { for distinct.iter().map(|agent| html! {
+            { for agents.map(|agent| html! {
                 <span class={classes!("pill-watermark", agent.as_str())} />
             }) }
         </span>
