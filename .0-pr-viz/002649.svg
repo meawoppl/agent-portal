@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="52" font-size="24" fill="#565f89">PR #2649 · Measure native target transfers on fresh hosted checkouts</text>
+<text x="55" y="104" font-size="34" fill="#e6e9f5">Dependency-only retention finished fastest in all three restored builds after including transfer costs.</text>
+<path d="M55 165h1890" stroke="#3d4666"/>
+<path d="M1000 190v945" stroke="#3d4666" stroke-dasharray="2 6"/>
+<text x="55" y="215" font-size="22" fill="#f7768e">BEFORE</text>
+<rect x="55" y="285" width="900" height="180" rx="10" fill="#1e202e" stroke="#f7768e"/>
+<text x="85" y="333" font-size="27" fill="#c0caf5">One checkout</text>
+<text x="85" y="379" font-size="23" fill="#a9b1d6">A local target archive is packed, removed and unpacked.</text>
+<text x="85" y="417" font-size="23" fill="#a9b1d6">Source timestamps remain in place.</text>
+<rect x="55" y="550" width="900" height="180" rx="10" fill="#1e202e" stroke="#f7768e"/>
+<text x="85" y="598" font-size="27" fill="#c0caf5">Separate hosted workers</text>
+<text x="85" y="644" font-size="23" fill="#a9b1d6">Profiles and retention policies vary together.</text>
+<text x="85" y="682" font-size="23" fill="#a9b1d6">Their cold and restored timings depend on different CPUs.</text>
+<rect x="55" y="815" width="900" height="180" rx="10" fill="#1e202e" stroke="#f7768e"/>
+<text x="85" y="863" font-size="27" fill="#c0caf5">Local transport costs</text>
+<text x="85" y="909" font-size="23" fill="#a9b1d6">Compressed bytes and pack/unpack time are recorded.</text>
+<text x="85" y="947" font-size="23" fill="#a9b1d6">Network transfer remains unmeasured.</text>
+<text x="1040" y="215" font-size="22" fill="#9ece6a">AFTER</text>
+<rect x="1040" y="285" width="900" height="180" rx="10" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1070" y="333" font-size="27" fill="#c0caf5">Two clean checkouts per control</text>
+<text x="1070" y="379" font-size="23" fill="#a9b1d6">The consumer recreates every tracked source file.</text>
+<text x="1070" y="417" font-size="23" fill="#a9b1d6">Its new commit identity must reach the running backend.</text>
+<rect x="1040" y="550" width="900" height="180" rx="10" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1070" y="598" font-size="27" fill="#c0caf5">Matched controls per scenario</text>
+<text x="1070" y="644" font-size="23" fill="#a9b1d6">One worker measures dependency, workspace and incremental</text>
+<text x="1070" y="682" font-size="23" fill="#a9b1d6">retention for the same source change.</text>
+<rect x="1040" y="815" width="900" height="180" rx="10" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1070" y="863" font-size="27" fill="#c0caf5">Backend edit: 461 s vs 463 s</text>
+<text x="1070" y="909" font-size="23" fill="#a9b1d6">Incremental Cargo saved 23 s. Its successor archive grew</text>
+<text x="1070" y="947" font-size="23" fill="#a9b1d6">to 1,475 MiB, compared with 562 MiB for dependencies.</text>
+<text x="55" y="1172" font-size="22" fill="#565f89">Hosted Linux release builds with a small embedded frontend fixture. Transfer uses temporary workflow artifacts.</text>
+</svg>
