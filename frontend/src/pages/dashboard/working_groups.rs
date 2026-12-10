@@ -19,6 +19,7 @@ use shared::api::{
 };
 use shared::SessionRole;
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use uuid::Uuid;
 use wasm_bindgen_futures::spawn_local;
@@ -276,11 +277,20 @@ fn relative_time(at: &str) -> String {
 pub(super) struct GroupEditorProps {
     /// The group being edited; `None` creates one.
     pub group: Option<WorkingGroupInfo>,
+    pub groups: Rc<Vec<WorkingGroupInfo>>,
     pub sessions: Vec<PortalSession>,
     pub launcher_refresh: u32,
     pub on_close: Callback<()>,
     /// The saved group's id, or `None` once it is deleted.
     pub on_saved: Callback<Option<Uuid>>,
+}
+
+fn assigned_elsewhere(groups: &[WorkingGroupInfo], editing: Option<Uuid>) -> HashSet<Uuid> {
+    groups
+        .iter()
+        .filter(|g| Some(g.id) != editing)
+        .flat_map(|g| g.lanes.iter().map(|lane| lane.session_id))
+        .collect()
 }
 
 #[function_component(GroupEditor)]
@@ -314,6 +324,28 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
     let confirm_delete = use_state(|| false);
     let error = use_state(|| None::<String>);
 
+    let unavailable = use_memo((props.groups.clone(), group_id), |(groups, editing)| {
+        assigned_elsewhere(groups, *editing)
+    });
+    // A live roster update can assign a selected session while this draft is open.
+    {
+        let lead = lead.clone();
+        let workers = workers.clone();
+        use_effect_with(unavailable.clone(), move |taken| {
+            if lead.is_some_and(|id| taken.contains(&id)) {
+                lead.set(None);
+            }
+            if workers.iter().any(|id| taken.contains(id)) {
+                workers.set(
+                    workers
+                        .iter()
+                        .copied()
+                        .filter(|id| !taken.contains(id))
+                        .collect(),
+                );
+            }
+        });
+    }
     // Use the rail's alphabetical ordering even when the rail groups children
     // or hosts together. Scheduled runs are short-lived and aren't candidates.
     let mut candidates: Vec<&PortalSession> = props
@@ -323,6 +355,7 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
             s.key.conn == ConnId::HOME
                 && s.info.my_role == SessionRole::Owner
                 && s.info.scheduled_task_id.is_none()
+                && !unavailable.contains(&s.info.id)
         })
         .collect();
     candidates.sort_by(|a, b| session_display_cmp(a, b));
@@ -610,5 +643,42 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
                 </div>
             </form>
         </FloatingPane>
+    }
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+
+    #[test]
+    fn other_groups_reserve_both_leads_and_workers() {
+        let roster = || WorkingGroupInfo {
+            id: Uuid::new_v4(),
+            name: "group".into(),
+            goal: None,
+            summarizer_model: None,
+            lanes: [LaneRole::Lead, LaneRole::Worker]
+                .into_iter()
+                .map(|role| GroupLane {
+                    session_id: Uuid::new_v4(),
+                    role,
+                    status_line: None,
+                    status_updated_at: None,
+                    summary: None,
+                    summary_updated_at: None,
+                })
+                .collect(),
+        };
+        let groups = [roster(), roster()];
+        let taken = assigned_elsewhere(&groups, Some(groups[0].id));
+        for lane in &groups[0].lanes {
+            assert!(!taken.contains(&lane.session_id));
+        }
+        for lane in &groups[1].lanes {
+            assert!(taken.contains(&lane.session_id));
+        }
+        let new_group = assigned_elsewhere(&groups, None);
+        assert_eq!(new_group.len(), 4);
+        assert!(!new_group.contains(&Uuid::new_v4()));
     }
 }

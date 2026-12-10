@@ -1052,6 +1052,7 @@ pub fn dashboard_page() -> Html {
                 if let Some(group) = editing_group {
                     <GroupEditor
                         group={group.cloned()}
+                        groups={working_groups.groups.clone()}
                         sessions={active_sessions.clone()}
                         launcher_refresh={ws_hook.launcher_event_counter}
                         on_close={{ let dialog = group_dialog.clone(); Callback::from(move |()| dialog.set(Some(GroupDialog::Manage))) }}
