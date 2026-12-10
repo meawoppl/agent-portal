@@ -1540,6 +1540,28 @@ impl Component for SessionView {
                 .iter()
                 .rposition(|group| group.muse_causation_id().as_deref() == Some(id))
         });
+        let session_id = ctx.props().session.id;
+        let masked = self.claude_live_turn.masked;
+        let live_reply_group =
+            super::helpers::live_reply_group(groups, !self.pending_sends.is_empty())
+                .filter(|_| self.claude_live_turn.live_messages().next().is_some());
+        let claude_live_parts = live_reply_group.map(|_| {
+            Rc::new(
+                self.claude_live_turn
+                    .live_messages()
+                    .flat_map(|live| {
+                        crate::components::message_renderer::render_live_assistant_parts(
+                            live, masked, session_id,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let claude_live_label = live_reply_group.and_then(|_| {
+            self.claude_live_turn
+                .live_messages()
+                .find_map(crate::components::message_renderer::live_assistant_label)
+        });
         let unmatched_muse_tree = if ctx.props().session.agent_type == shared::AgentType::Muse
             && !self.muse_live_turn.events.is_empty()
             && live_muse_group.is_none()
@@ -1719,15 +1741,19 @@ impl Component for SessionView {
                                             .cloned();
                                         let muse_live_events = (live_muse_group == Some(i)).then(|| self.muse_live_turn.events.clone());
                                         let animate_thinking = i + 1 == groups.len();
-                                        html! { <MessageGroupRenderer {key} group={group} session_id={ctx.props().session.id} agent_type={ctx.props().session.agent_type} model={ctx.props().session.last_model.clone()} current_user_id={ctx.props().current_user_id.clone()} turn_metrics={metrics} {muse_live_events} {animate_thinking} continuation_statuses={self.continuation_statuses.clone()} on_schedule_continuation={on_schedule_continuation.clone()} on_claude_login={on_claude_login.clone()} /> }
+                                        let claude_live_parts = claude_live_parts.clone().filter(|_| live_reply_group == Some(i));
+                                        let claude_live_label = claude_live_label.clone().filter(|_| live_reply_group == Some(i));
+                                        html! { <MessageGroupRenderer {key} group={group} session_id={ctx.props().session.id} agent_type={ctx.props().session.agent_type} model={ctx.props().session.last_model.clone()} current_user_id={ctx.props().current_user_id.clone()} turn_metrics={metrics} {muse_live_events} {claude_live_parts} {claude_live_label} {animate_thinking} continuation_statuses={self.continuation_statuses.clone()} on_schedule_continuation={on_schedule_continuation.clone()} on_claude_login={on_claude_login.clone()} /> }
                                     }).collect::<Html>()
                                 }
                                 { for self.pending_sends.iter().enumerate().map(|(i, message)| {
                                     html! { <MessageRenderer key={format!("p{}", i)} message={message.clone()} session_id={ctx.props().session.id} agent_type={ctx.props().session.agent_type} current_user_id={ctx.props().current_user_id.clone()} continuation_statuses={self.continuation_statuses.clone()} on_schedule_continuation={on_schedule_continuation.clone()} on_claude_login={on_claude_login.clone()} /> }
                                 })}
-                                { for self.claude_live_turn.live_messages().map(|live| {
-                                    crate::components::message_renderer::render_live_assistant(live, self.claude_live_turn.masked, ctx.props().session.id)
-                                })}
+                                if live_reply_group.is_none() {
+                                    { for self.claude_live_turn.live_messages().map(|live| {
+                                        crate::components::message_renderer::render_live_assistant(live, masked, session_id)
+                                    })}
+                                }
                                 if let Some(tree) = unmatched_muse_tree {
                                     <div class="claude-message assistant-message muse-task-card muse-live-card">
                                         <div class="message-header">

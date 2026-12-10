@@ -45,6 +45,17 @@ pub struct MessageGroupRendererProps {
     /// `None` for every group but the live one, so they allocate nothing.
     #[prop_or_default]
     pub muse_live_events: Option<Rc<Vec<serde_json::Value>>>,
+    /// Streaming Claude blocks for the reply this group holds, drawn after
+    /// its durable parts. The final frame then lands in the same group, so
+    /// it replaces the live part in place instead of a separate card
+    /// vanishing and the content reappearing higher up.
+    #[prop_or_default]
+    pub claude_live_parts: Option<Rc<Vec<Html>>>,
+    /// The streaming message's model label, for a group that has none of its
+    /// own yet (only thinking estimates so far), so the header already reads
+    /// what the durable frame will make it.
+    #[prop_or_default]
+    pub claude_live_label: Option<String>,
 }
 
 /// Whether a portal message is a proxy reconnect notice. These are hidden from
@@ -183,7 +194,7 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
             // (empty assistant/user bodies, empty tool results, etc.) so we
             // never emit an empty `grouped-message-part` — a zero-height flex
             // item that the body's `gap` still spaces into a blank row.
-            let parts: Vec<Html> = visible
+            let mut parts: Vec<Html> = visible
                 .iter()
                 .filter_map(|(i, item_id)| {
                     let i = *i;
@@ -227,6 +238,12 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                     Some(html! { <div {key} class="grouped-message-part">{ content }</div> })
                 })
                 .collect();
+            // Streaming parts go last, exactly where the durable frames that
+            // finalize them will be appended. Claude writes one durable frame
+            // per block, so each counts in `× N` as its final frame will.
+            if let (GroupCategory::Assistant, Some(live)) = (category, &props.claude_live_parts) {
+                parts.extend(live.iter().cloned());
+            }
             // Every member rendered empty → collapse the whole group card
             // rather than show a header over an empty body.
             if parts.is_empty() {
@@ -247,6 +264,9 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
             // `Assistant` category, both carrying the plain `Codex` identity label.
             let header_label = if props.agent_type == shared::AgentType::Codex && label == "Codex" {
                 super::codex_label(props.model.as_deref())
+            } else if let (true, Some(live)) = (label == "Claude", &props.claude_live_label) {
+                // The bare name of a group with no model yet.
+                live.clone()
             } else {
                 label.clone()
             };

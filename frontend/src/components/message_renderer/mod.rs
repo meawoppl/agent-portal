@@ -18,8 +18,8 @@ pub use group_renderer::MessageGroupRenderer;
 pub use grouping::{
     group_is_turn_terminator, group_messages, reuse_unchanged_groups, MessageGroup,
 };
-pub use renderers::render_live_assistant;
 pub(crate) use renderers::CredentialPromptHost;
+pub use renderers::{live_assistant_label, render_live_assistant, render_live_assistant_parts};
 
 /// Format the typed sidecar's display clock as local time.
 /// Takes an already-extracted timestamp rather than raw

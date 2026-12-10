@@ -68,6 +68,17 @@ pub enum MessageGroup {
 }
 
 impl MessageGroup {
+    /// An assistant reply group: the one a streaming Claude message joins.
+    pub fn is_assistant_reply(&self) -> bool {
+        matches!(
+            self,
+            MessageGroup::IdentityGroup {
+                category: GroupCategory::Assistant,
+                ..
+            }
+        )
+    }
+
     pub(crate) fn muse_causation_id(&self) -> Option<String> {
         let MessageGroup::IdentityGroup {
             category: GroupCategory::Muse,

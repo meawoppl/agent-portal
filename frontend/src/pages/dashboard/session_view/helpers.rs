@@ -1174,6 +1174,22 @@ impl ClaudeLiveTurn {
     }
 }
 
+/// The group a streaming Claude reply renders inside: the transcript's last
+/// group, when it is an assistant reply and no sent message waits below it.
+/// That is the group the reply's durable frames join, so streaming there
+/// means finalizing swaps content in place. Otherwise (the turn's first
+/// message) the live reply renders as its own card after everything else.
+pub(crate) fn live_reply_group(
+    groups: &[Rc<crate::components::message_renderer::MessageGroup>],
+    has_pending_sends: bool,
+) -> Option<usize> {
+    if has_pending_sends {
+        return None;
+    }
+    let last = groups.len().checked_sub(1)?;
+    groups[last].is_assistant_reply().then_some(last)
+}
+
 fn muse_task_id(value: &serde_json::Value) -> Option<&str> {
     let payload = value.get("payload")?;
     payload
@@ -1187,6 +1203,86 @@ fn muse_task_id(value: &serde_json::Value) -> Option<&str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn groups_of(
+        frames: &[serde_json::Value],
+    ) -> Vec<Rc<crate::components::message_renderer::MessageGroup>> {
+        let messages: Vec<_> = frames
+            .iter()
+            .map(|frame| RenderedMessage::new(frame.to_string(), None))
+            .collect();
+        crate::components::message_renderer::group_messages(
+            &messages,
+            shared::AgentType::Claude,
+            None,
+        )
+        .into_iter()
+        .map(Rc::new)
+        .collect()
+    }
+
+    fn user(text: &str) -> serde_json::Value {
+        json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":text}]},"session_id":"s"})
+    }
+
+    fn thinking(tokens: u64) -> serde_json::Value {
+        json!({"type":"system","subtype":"thinking_tokens","estimated_tokens":tokens,"estimated_tokens_delta":tokens,"session_id":"s","uuid":format!("u-{tokens}")})
+    }
+
+    fn assistant_text(id: &str, text: &str) -> serde_json::Value {
+        json!({"type":"assistant","message":{"id":id,"type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":text}],"stop_reason":null,"stop_sequence":null,"usage":null},"session_id":"s"})
+    }
+
+    /// The live reply streams inside the group its final frame joins: same
+    /// group, same key, so finalizing swaps content in place.
+    #[test]
+    fn live_reply_streams_in_the_group_its_final_frame_joins() {
+        let streaming = [
+            user("hi"),
+            thinking(50),
+            assistant_text("msg_1", "First part."),
+        ];
+        let before = groups_of(&streaming);
+        let at = live_reply_group(&before, false).expect("the reply group is last");
+
+        let mut finished = streaming.to_vec();
+        finished.push(assistant_text("msg_2", "Second part."));
+        let after = groups_of(&finished);
+        assert_eq!(after.len(), before.len(), "the final frame adds no group");
+        assert_eq!(after[at].key(at), before[at].key(at));
+        let label = |group: &crate::components::message_renderer::MessageGroup| match group {
+            crate::components::message_renderer::MessageGroup::IdentityGroup { label, .. } => {
+                label.clone()
+            }
+            other => panic!("expected the reply group, got {other:?}"),
+        };
+        assert_eq!(label(&after[at]), label(&before[at]));
+        assert_eq!(label(&after[at]), "Claude - Opus 5.5");
+    }
+
+    /// A turn that so far holds only thinking estimates is already the reply
+    /// group; the live label fills its header until a durable frame names it.
+    #[test]
+    fn thinking_only_turn_is_the_live_reply_group() {
+        let groups = groups_of(&[user("hi"), thinking(50)]);
+        assert_eq!(live_reply_group(&groups, false), Some(groups.len() - 1));
+    }
+
+    /// No reply group to join: right after a prompt, below a pending send,
+    /// after a terminated turn, or in an empty transcript.
+    #[test]
+    fn live_reply_without_a_reply_group_renders_on_its_own() {
+        assert_eq!(live_reply_group(&groups_of(&[user("hi")]), false), None);
+        let replied = groups_of(&[user("hi"), assistant_text("msg_1", "Hello.")]);
+        assert_eq!(live_reply_group(&replied, true), None);
+        let ended = groups_of(&[
+            user("hi"),
+            assistant_text("msg_1", "Hello."),
+            json!({"type":"result","subtype":"success","is_error":false,"duration_ms":1,"duration_api_ms":1,"num_turns":1,"session_id":"s","total_cost_usd":0.0,"usage":null,"result":"Hello."}),
+        ]);
+        assert_eq!(live_reply_group(&ended, false), None);
+        assert_eq!(live_reply_group(&[], false), None);
+    }
 
     #[test]
     fn permission_checks_are_keyed_and_cleared_by_completion() {
