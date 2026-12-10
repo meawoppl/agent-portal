@@ -208,6 +208,9 @@ jobs:
       - uses: ./.github/actions/measure-native-transfer
         with:
           policy: incremental
+      - name: Summarize cold and restored wall times
+        if: always()
+        run: python3 scripts/benchmarks/summarize-transfer.py "$RUNNER_TEMP/native-transfer-results" >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@v7
         with:
