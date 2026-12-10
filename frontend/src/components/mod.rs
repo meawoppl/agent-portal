@@ -51,7 +51,8 @@ pub use schedule_dialog::ScheduleDialog;
 pub use service_monitor::ServiceMonitor;
 pub use share_dialog::ShareDialog;
 pub use upload_notice::{
-    build_upload_message, split_upload_notice, uploaded_image_media_type, UploadNotice,
+    build_upload_message, queued_upload_name, split_upload_notice, uploaded_image_media_type,
+    UploadNotice, UploadedFile,
 };
 pub use voice_input::{load_voice_hold_open, save_voice_hold_open, VoiceInput};
 

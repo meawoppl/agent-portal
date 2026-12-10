@@ -316,6 +316,8 @@ pub struct SessionEditStackItem {
 #[derive(Debug, Insertable)]
 #[diesel(table_name = crate::schema::session_edit_stack_items)]
 pub struct NewSessionEditStackItem {
+    /// `None` takes the column default.
+    pub id: Option<Uuid>,
     pub session_id: Uuid,
     pub created_by: Uuid,
     pub title: String,

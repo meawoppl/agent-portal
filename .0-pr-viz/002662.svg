@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="52" font-size="24" fill="#565f89">PR #2662 · Upload work-queue attachments before queueing the item</text>
+<text x="55" y="100" font-size="34" fill="#e6e9f5">Queueing a draft with staged files now uploads them like Send does, then</text>
+<text x="55" y="140" font-size="34" fill="#e6e9f5">adds the item once every file is committed on the agent host.</text>
+<path d="M55 165h1890" stroke="#3d4666"/><path d="M1000 190v945" stroke="#3d4666" stroke-dasharray="2 6"/>
+<text x="55" y="215" font-size="22" fill="#f7768e" font-weight="bold" letter-spacing="4">BEFORE</text>
+<rect x="55" y="285" width="900" height="150" rx="12" fill="#1e202e" stroke="#3d4666"/>
+<text x="89" y="339" font-size="29" fill="#7aa2f7">QueueInput with staged_files</text>
+<text x="89" y="385" font-size="23" fill="#a9b1d6">Work queue picked with a file attached.</text>
+<path d="M505 435v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="55" y="529" width="900" height="150" rx="12" fill="#1e202e" stroke="#f7768e"/>
+<text x="89" y="583" font-size="29" fill="#f7768e">Draft refused</text>
+<text x="89" y="629" font-size="23" fill="#a9b1d6">"Attachments go out with Send. Remove them..."</text>
+<path d="M505 679v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="55" y="773" width="900" height="150" rx="12" fill="#1e202e" stroke="#f7768e"/>
+<text x="89" y="827" font-size="29" fill="#f7768e">Nothing is queued</text>
+<text x="89" y="873" font-size="23" fill="#a9b1d6">Remove the files or send now; no deferring.</text>
+<text x="1040" y="215" font-size="22" fill="#9ece6a" font-weight="bold" letter-spacing="4">AFTER</text>
+<rect x="1040" y="285" width="900" height="150" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1074" y="339" font-size="29" fill="#9ece6a">start_upload(UploadDestination::WorkQueue)</text>
+<text x="1074" y="385" font-size="23" fill="#a9b1d6">Same chunked pipeline as Send; size checked first.</text>
+<path d="M1490 435v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="1040" y="529" width="900" height="150" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1074" y="583" font-size="29" fill="#9ece6a">release_upload sends QueueUpload back</text>
+<text x="1074" y="629" font-size="23" fill="#a9b1d6">Every file committed; the bar posts the edit-stack item.</text>
+<path d="M1490 679v78m-9-9 9 9 9-9" fill="none" stroke="#565f89" stroke-width="2"/>
+<rect x="1040" y="773" width="900" height="150" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1074" y="827" font-size="29" fill="#9ece6a">Queue panel shows the file chips</text>
+<text x="1074" y="873" font-size="23" fill="#a9b1d6">edit_stack_body splits the upload notice.</text>
+<text x="55" y="1172" font-size="22" fill="#565f89">A failed upload or rejected queue post restores the draft text and files, as a failed send does.</text>
+</svg>

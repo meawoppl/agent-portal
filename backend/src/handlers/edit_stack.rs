@@ -194,12 +194,40 @@ pub(crate) fn create_edit_stack_items_for_user(
         ));
     }
 
-    diesel::insert_into(session_edit_stack_items::table)
-        .values(&inserts)
-        .execute(&mut conn)?;
+    insert_edit_stack_items(&mut conn, session_id, &inserts)?;
 
     Ok(EditStackResponse {
         items: load_edit_stack_items(&mut conn, session_id)?,
+    })
+}
+
+/// Insert items, skipping any whose client-chosen id is already queued so a
+/// retried submission adds nothing.
+fn insert_edit_stack_items(
+    conn: &mut PgConnection,
+    session_id: Uuid,
+    inserts: &[NewSessionEditStackItem],
+) -> Result<(), AppError> {
+    let client_ids: Vec<Uuid> = inserts.iter().filter_map(|item| item.id).collect();
+    conn.transaction::<_, AppError, _>(|conn| {
+        diesel::insert_into(session_edit_stack_items::table)
+            .values(inserts)
+            .on_conflict(session_edit_stack_items::id)
+            .do_nothing()
+            .execute(conn)?;
+        // A skipped id must be this session's own earlier submission of the
+        // item, not a collision with another session's row.
+        if !client_ids.is_empty() {
+            let owned: i64 = session_edit_stack_items::table
+                .filter(session_edit_stack_items::id.eq_any(&client_ids))
+                .filter(session_edit_stack_items::session_id.eq(session_id))
+                .count()
+                .get_result(conn)?;
+            if owned != client_ids.len() as i64 {
+                return Err(AppError::Conflict("edit stack item id is already in use"));
+            }
+        }
+        Ok(())
     })
 }
 
@@ -546,6 +574,7 @@ fn normalize_item(
     }
 
     Ok(NewSessionEditStackItem {
+        id: item.id,
         session_id,
         created_by,
         title,
@@ -834,6 +863,7 @@ mod image_tests {
                 crate::test_support::insert_session(&mut *conn, user.id, "edit-stack-images");
             let image = "data:image/png;base64,aGVsbG8=";
             let item = |title: &str, with_image: bool| NewSessionEditStackItem {
+                id: None,
                 session_id: session.id,
                 created_by: user.id,
                 title: title.into(),
@@ -885,6 +915,50 @@ mod image_tests {
                 (mime.as_str(), bytes.as_slice()),
                 ("image/png", &b"hello"[..])
             );
+            Ok(())
+        });
+    }
+
+    /// A retry after a lost response resubmits the same client id: it adds
+    /// nothing. Reusing another session's id is refused.
+    #[test]
+    fn resubmitted_client_ids_add_no_duplicate() {
+        let Some(pool) = crate::test_support::shared_pool() else {
+            return;
+        };
+        let mut conn = pool.get().expect("conn");
+        conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
+            let user = crate::test_support::insert_user(&mut *conn, "edit-stack-retry");
+            let session =
+                crate::test_support::insert_session(&mut *conn, user.id, "edit-stack-retry");
+            let other =
+                crate::test_support::insert_session(&mut *conn, user.id, "edit-stack-retry-2");
+            let id = Uuid::new_v4();
+            let item = |session_id: Uuid, id: Option<Uuid>| NewSessionEditStackItem {
+                id,
+                session_id,
+                created_by: user.id,
+                title: "queued".into(),
+                body: "note".into(),
+                source: None,
+                context: None,
+                image_data_url: None,
+            };
+
+            insert_edit_stack_items(&mut *conn, session.id, &[item(session.id, Some(id))]).unwrap();
+            insert_edit_stack_items(&mut *conn, session.id, &[item(session.id, Some(id))]).unwrap();
+            insert_edit_stack_items(&mut *conn, session.id, &[item(session.id, None)]).unwrap();
+            let items = load_edit_stack_items(&mut *conn, session.id).unwrap();
+            assert_eq!(items.len(), 2);
+            assert_eq!(items.iter().filter(|i| i.id == id).count(), 1);
+
+            assert!(matches!(
+                insert_edit_stack_items(&mut *conn, other.id, &[item(other.id, Some(id))]),
+                Err(AppError::Conflict(_))
+            ));
+            assert!(load_edit_stack_items(&mut *conn, other.id)
+                .unwrap()
+                .is_empty());
             Ok(())
         });
     }
