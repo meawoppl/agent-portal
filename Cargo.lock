@@ -1540,9 +1540,9 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
 name = "claude-codes"
-version = "2.1.341"
+version = "2.1.342"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7885ef5550fce30e330ec13022ee9d6aa144838052e4f6e624cd226e1f9153f3"
+checksum = "7ad7cbe0d4ec46aa4de299fa8a344842c77467febc2a81c44e86d4270d99f3db"
 dependencies = [
  "base64 0.22.1",
  "chrono",
