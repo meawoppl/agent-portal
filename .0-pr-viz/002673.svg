@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="55" font-size="24" fill="#a9b1d6">PR #2673 · Message heading timestamps</text>
+<text x="55" y="123" font-size="34" fill="#e6e9f5">Hovering a message heading shows local time and its UTC offset.</text>
+<path d="M55 162 H1945 M1000 194 V1130" fill="none" stroke="#565f89" stroke-dasharray="8 6"/>
+<text x="55" y="224" font-size="25" fill="#f7768e">BEFORE</text>
+<rect x="55" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="327" font-size="30" fill="#c0caf5">Server timestamp</text>
+<text x="81" y="383" font-size="24" fill="#a9b1d6">The replay clock is UTC without a zone suffix.</text>
+<text x="81" y="428" font-size="24" fill="#a9b1d6">Browsers interpreted its digits as local time.</text>
+<rect x="55" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="605" font-size="30" fill="#c0caf5">Source timestamp</text>
+<text x="81" y="661" font-size="24" fill="#a9b1d6">An explicit offset identifies the instant.</text>
+<text x="81" y="706" font-size="24" fill="#a9b1d6">The tooltip displayed only the local clock.</text>
+<rect x="55" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="883" font-size="30" fill="#c0caf5">Fall clock change</text>
+<text x="81" y="939" font-size="24" fill="#a9b1d6">Two messages can show the same clock time.</text>
+<text x="81" y="984" font-size="24" fill="#a9b1d6">The tooltip omitted their different UTC offsets.</text>
+<text x="1055" y="224" font-size="25" fill="#9ece6a">AFTER</text>
+<rect x="1055" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="327" font-size="30" fill="#c0caf5">Server timestamp</text>
+<text x="1081" y="383" font-size="24" fill="#a9b1d6">Read the stored clock as UTC.</text>
+<text x="1081" y="428" font-size="24" fill="#a9b1d6">Convert that instant into the browser&#x27;s local zone.</text>
+<rect x="1055" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="605" font-size="30" fill="#c0caf5">Source timestamp</text>
+<text x="1081" y="661" font-size="24" fill="#a9b1d6">Honor the timestamp&#x27;s explicit offset.</text>
+<text x="1081" y="706" font-size="24" fill="#a9b1d6">Show the browser&#x27;s offset for the message date.</text>
+<rect x="1055" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="883" font-size="30" fill="#c0caf5">Fall clock change</text>
+<text x="1081" y="939" font-size="24" fill="#a9b1d6">1:30 AM (UTC-07:00)</text>
+<text x="1081" y="984" font-size="24" fill="#a9b1d6">1:30 AM (UTC-08:00)</text>
+<text x="55" y="1168" font-size="22" fill="#a9b1d6">Desktop and mobile browsers use their own local time zone.</text>
+</svg>
