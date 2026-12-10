@@ -316,6 +316,12 @@ pub(super) async fn handle_message(
             scheduler.retire_durable_launch(request_id);
             info!(%request_id, ?result, "Received durable launch result");
         }
+        ServerToLauncher::ScheduledInputReceipt {
+            operation_id,
+            receipt,
+        } => {
+            info!(%operation_id, ?receipt, "Received scheduled input receipt");
+        }
         ServerToLauncher::ContinuationReceipt {
             continuation_id,
             receipt,

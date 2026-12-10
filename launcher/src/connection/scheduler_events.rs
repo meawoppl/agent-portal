@@ -45,7 +45,7 @@ pub(super) fn due_tasks(scheduler: &mut Scheduler) -> Vec<Delivery> {
     deliveries
 }
 
-pub(super) fn due_prompts(scheduler: &mut Scheduler) -> Vec<Delivery> {
+pub(super) fn due_prompts(scheduler: &mut Scheduler, durable: bool) -> Vec<Delivery> {
     let mut deliveries = Vec::new();
 
     for prompt in scheduler.ready_prompts() {
@@ -66,10 +66,19 @@ pub(super) fn due_prompts(scheduler: &mut Scheduler) -> Vec<Delivery> {
         };
         frames.push(started);
 
-        let inject = LauncherToServer::InjectInput {
-            session_id,
-            content,
-            scheduled_run_id: scheduler.run_id(&session_id),
+        let run_id = scheduler.run_id(&session_id);
+        let inject = match run_id.filter(|_| durable) {
+            Some(run_id) => LauncherToServer::ApplyScheduledInput {
+                operation_id: Uuid::new_v4(),
+                run_id,
+                session_id,
+                content,
+            },
+            None => LauncherToServer::InjectInput {
+                session_id,
+                content,
+                scheduled_run_id: run_id,
+            },
         };
         frames.push(inject);
         deliveries.push(Delivery {

@@ -31,6 +31,7 @@ fn launcher_server_capabilities(managed_human_checkpoints: bool) -> Vec<String> 
         shared::SERVER_CAPABILITY_SYSTEM_STATS.to_string(),
         shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS.into(),
         shared::SERVER_CAPABILITY_DURABLE_LAUNCH.into(),
+        shared::SERVER_CAPABILITY_SCHEDULED_INPUT_RECEIPTS.into(),
     ];
     if managed_human_checkpoints {
         capabilities.push(shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS.into());
@@ -46,6 +47,7 @@ fn durable_receipts_do_not_depend_on_human_checkpoint_opt_in() {
         for receipt in [
             shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS,
             shared::SERVER_CAPABILITY_DURABLE_LAUNCH,
+            shared::SERVER_CAPABILITY_SCHEDULED_INPUT_RECEIPTS,
         ] {
             assert!(capabilities.iter().any(|cap| cap == receipt));
         }
@@ -742,6 +744,85 @@ fn send_launch_receipt(
     );
 }
 
+fn apply_scheduled_firing(
+    app: &AppState,
+    firing: crate::scheduled_runs::ScheduledInputOperation,
+    connection_gen: u64,
+    content: String,
+) -> Result<i64, crate::errors::AppError> {
+    use crate::{
+        errors::AppError,
+        schema::{scheduled_task_runs, scheduled_tasks},
+    };
+
+    let mut conn = app.conn()?;
+    if let Some(seq) = firing.receipt(&mut conn)? {
+        return Ok(seq);
+    }
+    let session =
+        authorize_launcher_session(&mut conn, firing.launcher, firing.user, firing.session)
+            .map_err(|()| AppError::Forbidden)?;
+    let task_id = session.scheduled_task_id.ok_or(AppError::Forbidden)?;
+    let Some((report_required, closed)) = scheduled_task_runs::table
+        .find(firing.run_id)
+        .filter(scheduled_task_runs::session_id.eq(firing.session))
+        .filter(scheduled_task_runs::user_id.eq(firing.user))
+        .filter(scheduled_task_runs::task_id.eq(task_id))
+        .select((
+            scheduled_task_runs::report_required,
+            scheduled_task_runs::ended_at.is_not_null(),
+        ))
+        .first::<(bool, bool)>(&mut conn)
+        .optional()?
+    else {
+        return Err(AppError::ServiceUnavailable(
+            "Scheduled run start is not recorded yet",
+        ));
+    };
+    if closed {
+        return Err(AppError::Forbidden);
+    }
+    let continues = scheduled_tasks::table
+        .find(task_id)
+        .select(scheduled_tasks::session_mode)
+        .first::<String>(&mut conn)?
+        .parse()
+        == Ok(shared::SessionMode::Continue);
+    drop(conn);
+
+    let run = super::session_manager::ScheduledInputRun {
+        launcher: firing.launcher,
+        generation: connection_gen,
+        id: firing.run_id,
+        continues,
+        report_required,
+    };
+    let content = if report_required {
+        format!(
+            "{content}
+
+{}",
+            shared::api::scheduled_report_instructions(run.id)
+        )
+    } else {
+        content
+    };
+    app.session_manager
+        .set_last_input_sender(firing.session, firing.user, "Scheduler".into());
+    let outcome = app.session_manager.enqueue_scheduled_firing(
+        &app.db_pool,
+        EnqueueInput {
+            content: shared::PortalMessage::automated_prompt(content).to_json(),
+            send_mode: None,
+            reasoning_effort: None,
+            client_msg_id: None,
+        },
+        run,
+        firing,
+    )?;
+    Ok(outcome.seq)
+}
+
 fn handle_launcher_message(
     msg: LauncherToServer,
     launcher_id: Uuid,
@@ -1245,12 +1326,47 @@ fn handle_launcher_message(
                 scheduled_run,
             );
         }
+        LauncherToServer::ApplyScheduledInput {
+            operation_id,
+            run_id,
+            session_id,
+            content,
+        } => {
+            use crate::errors::AppError;
+            use shared::LauncherInputReceipt;
+
+            let receipt = match apply_scheduled_firing(
+                app_state,
+                crate::scheduled_runs::ScheduledInputOperation {
+                    id: operation_id,
+                    run_id,
+                    launcher: launcher_id,
+                    user: user_id,
+                    session: session_id,
+                },
+                connection_gen,
+                content,
+            ) {
+                Ok(seq) => LauncherInputReceipt::Applied { input_seq: seq },
+                Err(AppError::Forbidden | AppError::NotFound(_) | AppError::Conflict(_)) => {
+                    LauncherInputReceipt::Rejected
+                }
+                Err(_) => LauncherInputReceipt::Retry,
+            };
+            app_state.session_manager.send_to_launcher(
+                &launcher_id,
+                ServerToLauncher::ScheduledInputReceipt {
+                    operation_id,
+                    receipt,
+                },
+            );
+        }
         LauncherToServer::ApplyContinuation {
             continuation_id,
             session_id,
         } => {
             use crate::errors::AppError;
-            use shared::ContinuationReceipt;
+            use shared::LauncherInputReceipt;
 
             let receipt = match app_state.session_manager.enqueue_continuation(
                 &app_state.db_pool,
@@ -1261,11 +1377,11 @@ fn handle_launcher_message(
                     user_id,
                 },
             ) {
-                Ok(result) => ContinuationReceipt::Applied {
+                Ok(result) => LauncherInputReceipt::Applied {
                     input_seq: result.seq,
                 },
-                Err(AppError::Forbidden | AppError::NotFound(_)) => ContinuationReceipt::Rejected,
-                Err(_) => ContinuationReceipt::Retry,
+                Err(AppError::Forbidden | AppError::NotFound(_)) => LauncherInputReceipt::Rejected,
+                Err(_) => LauncherInputReceipt::Retry,
             };
             app_state.session_manager.send_to_launcher(
                 &launcher_id,

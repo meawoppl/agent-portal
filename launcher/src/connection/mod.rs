@@ -288,8 +288,12 @@ pub async fn run_launcher_loop(
                         .iter()
                         .any(|cap| cap == shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS),
                 );
+                let scheduled_input_receipts = server_capabilities
+                    .iter()
+                    .any(|cap| cap == shared::SERVER_CAPABILITY_SCHEDULED_INPUT_RECEIPTS);
                 supervisor.reconnect();
                 supervisor.replay_durable_launches(durable_launch);
+                supervisor.replay_scheduled_inputs(scheduled_input_receipts);
 
                 // Background native reads return through this connection-owned
                 // queue so history copying never blocks heartbeats or controls.
@@ -375,7 +379,9 @@ pub async fn run_launcher_loop(
                                     if matches!(&msg, ServerToLauncher::LaunchOperationReceipt {
                                         result: shared::DurableLaunchResult::Retry, ..
                                     } | ServerToLauncher::ContinuationReceipt {
-                                        receipt: shared::ContinuationReceipt::Retry, ..
+                                        receipt: shared::LauncherInputReceipt::Retry, ..
+                                    } | ServerToLauncher::ScheduledInputReceipt {
+                                        receipt: shared::LauncherInputReceipt::Retry, ..
                                     }) {
                                         warn!("Launcher operation receipt unavailable; reconciling after reconnect");
                                         break;
@@ -468,7 +474,7 @@ pub async fn run_launcher_loop(
 
                         // Scheduler: send pending prompts after delay
                         _ = &mut prompt_sleep, if supervisor.schedule_ready() => {
-                            supervisor.extend(scheduler_events::due_prompts(&mut scheduler));
+                            supervisor.extend(scheduler_events::due_prompts(&mut scheduler, scheduled_input_receipts));
                             if !supervisor.flush(async |frame| ws_sender.send(frame).await).await { break; }
                         }
 

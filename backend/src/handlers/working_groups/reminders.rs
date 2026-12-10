@@ -160,6 +160,87 @@ mod tests {
     use shared::api::CreateWorkingGroupRequest;
 
     #[tokio::test]
+    async fn later_reminder_failure_rolls_back_roster_and_earlier_reminders() {
+        let Some(pool) = shared_pool() else { return };
+        let state = Arc::new(test_app_state(pool.clone()));
+        let mut conn = pool.get().unwrap();
+        let owner = insert_user(&mut conn, "group-reminder-rollback").id;
+        let mut recipients = [
+            insert_session(&mut conn, owner, "rollbacks-first").id,
+            insert_session(&mut conn, owner, "rollbacks-last").id,
+        ];
+        recipients.sort();
+        let [first, last] = recipients;
+        diesel::update(sessions::table.find(last))
+            .set(sessions::input_seq.eq(i64::MAX))
+            .execute(&mut conn)
+            .unwrap();
+        let (sender, mut receiver) = crate::handlers::websocket::conn_channel(8);
+        state.session_manager.register_session(
+            first.to_string().into(),
+            sender,
+            Default::default(),
+        );
+
+        // The UUID order stages the first reminder before the second
+        // recipient's sequence increment overflows. No roster or staged
+        // input may survive and no live delivery may escape the transaction.
+        let result = create_group(
+            State(state.clone()),
+            CurrentUserId(owner),
+            Json(CreateWorkingGroupRequest {
+                name: "Rolled back".into(),
+                goal: None,
+                lanes: vec![
+                    LaneAssignment {
+                        session_id: first,
+                        role: LaneRole::Lead,
+                    },
+                    LaneAssignment {
+                        session_id: last,
+                        role: LaneRole::Worker,
+                    },
+                ],
+                summarizer_model: None,
+                brief_lead: false,
+            }),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(
+            groups::table
+                .filter(groups::owner_id.eq(owner))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            pending_inputs::table
+                .filter(pending_inputs::session_id.eq_any(recipients))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sessions::table
+                .find(first)
+                .select(sessions::input_seq)
+                .first::<i64>(&mut conn)
+                .unwrap(),
+            0
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        diesel::delete(users::table.find(owner))
+            .execute(&mut conn)
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn durable_notices_follow_both_rosters_and_skip_display_only_edits() {
         let Some(pool) = shared_pool() else { return };
         let state = Arc::new(test_app_state(pool.clone()));
