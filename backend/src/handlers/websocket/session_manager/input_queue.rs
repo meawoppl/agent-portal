@@ -21,13 +21,14 @@ use crate::markers::{INPUT_SEQ_BUMP_FAILED, PENDING_INPUT_PERSIST_FAILED};
 
 use crate::db::DbPool;
 use crate::models::NewPendingInput;
+use crate::scheduled_runs::ScheduledInputOperation;
 
 use super::SessionManager;
 use crate::handlers::websocket::continuations::{self, ContinuationClaim, ContinuationInput};
 
 #[derive(Clone, Copy)]
 enum InputOperation {
-    Scheduled(super::ScheduledInputRun),
+    Scheduled(super::ScheduledInputRun, Option<ScheduledInputOperation>),
     Continuation(ContinuationInput),
 }
 
@@ -60,6 +61,7 @@ pub(crate) struct StoredInput {
     session_id: Uuid,
     seq: i64,
     input: EnqueueInput,
+    track_run: Option<super::ScheduledInputRun>,
 }
 
 const RUN_CLOSING: &str = "Scheduled run is closing";
@@ -91,7 +93,7 @@ impl SessionManager {
             session_key,
             session_id,
             input,
-            scheduled_run.map(InputOperation::Scheduled),
+            scheduled_run.map(|run| InputOperation::Scheduled(run, None)),
         )
         .unwrap_or(EnqueueOutcome {
             seq: 0,
@@ -116,9 +118,26 @@ impl SessionManager {
                 content: serde_json::Value::Null,
                 send_mode: None,
                 reasoning_effort: None,
-                client_msg_id: None,
+                client_msg_id: Some(continuation.id),
             },
             Some(InputOperation::Continuation(continuation)),
+        )
+    }
+
+    pub(in crate::handlers::websocket) fn enqueue_scheduled_firing(
+        &self,
+        db_pool: &DbPool,
+        mut input: EnqueueInput,
+        run: super::ScheduledInputRun,
+        operation: ScheduledInputOperation,
+    ) -> Result<EnqueueOutcome, crate::errors::AppError> {
+        input.client_msg_id = Some(operation.id);
+        self.enqueue_operation(
+            db_pool,
+            &operation.session.to_string(),
+            operation.session,
+            input,
+            Some(InputOperation::Scheduled(run, Some(operation))),
         )
     }
 
@@ -138,6 +157,7 @@ impl SessionManager {
                 let mut input = input;
                 let mut scheduled = None;
                 let mut continuation = None;
+                let mut firing = None;
                 match operation {
                     Some(InputOperation::Continuation(request)) => {
                         crate::secrets::redaction::lock_generation(conn)?;
@@ -163,10 +183,42 @@ impl SessionManager {
                         }
                         continuation = Some(request);
                     }
-                    Some(InputOperation::Scheduled(run)) => scheduled = Some(run),
+                    Some(InputOperation::Scheduled(run, request)) => {
+                        if let Some(request) = request {
+                            crate::secrets::redaction::lock_generation(conn)?;
+                            let (owner, launcher, paused) = sessions::table
+                                .find(session_id)
+                                .select((
+                                    sessions::user_id,
+                                    sessions::launcher_id,
+                                    sessions::paused,
+                                ))
+                                .for_update()
+                                .first::<(Uuid, Option<Uuid>, bool)>(conn)
+                                .optional()?
+                                .ok_or(crate::errors::AppError::NotFound("scheduled session"))?;
+                            if owner != request.user || launcher != Some(request.launcher) || paused
+                            {
+                                return Err(crate::errors::AppError::Forbidden);
+                            }
+                            if let Some(seq) = request.receipt(conn)? {
+                                return Ok((seq, None));
+                            }
+                            if !request.lock_open_run(conn)? {
+                                return Err(crate::errors::AppError::Conflict(RUN_REPLACED));
+                            }
+                            firing = Some(request);
+                        }
+                        scheduled = Some(run);
+                    }
                     None => {}
                 }
                 let stored = self.store_input(conn, session_id, input, scheduled)?;
+                if let Some(request) = firing {
+                    if !request.commit(conn, stored.seq)? {
+                        return Err(crate::errors::AppError::Forbidden);
+                    }
+                }
                 if let Some(request) = continuation {
                     continuations::commit_input(conn, request, stored.seq)?;
                 }
@@ -272,13 +324,11 @@ impl SessionManager {
         diesel::insert_into(pending_inputs::table)
             .values(row)
             .execute(conn)?;
-        if let Some(run) = track_run {
-            self.track_scheduled_input(session_id, run, seq);
-        }
         Ok(StoredInput {
             session_id,
             seq,
             input,
+            track_run,
         })
     }
 
@@ -292,7 +342,11 @@ impl SessionManager {
             session_id,
             seq,
             input,
+            track_run,
         } = stored;
+        if let Some(run) = track_run {
+            self.track_scheduled_input(session_id, run, seq);
+        }
         let EnqueueInput {
             content,
             send_mode,

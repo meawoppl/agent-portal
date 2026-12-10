@@ -912,14 +912,22 @@ async fn scheduled_run_report_workflow(use_fallback: bool) {
         })
         .await
         .unwrap();
-    launcher
-        .send(LauncherToServer::InjectInput {
+    let operation_id = Uuid::new_v4();
+    let input = if use_fallback {
+        LauncherToServer::ApplyScheduledInput {
+            operation_id,
+            run_id,
+            session_id,
+            content: "Reply OK".into(),
+        }
+    } else {
+        LauncherToServer::InjectInput {
             session_id,
             content: "Reply OK".into(),
             scheduled_run_id: Some(run_id),
-        })
-        .await
-        .unwrap();
+        }
+    };
+    launcher.send(input.clone()).await.unwrap();
     let ServerToProxy::SequencedInput { seq, content, .. } =
         receive::<SessionEndpoint>(&mut proxy, |frame| {
             matches!(frame, ServerToProxy::SequencedInput { .. })
@@ -932,6 +940,27 @@ async fn scheduled_run_report_workflow(use_fallback: bool) {
         .as_str()
         .unwrap()
         .contains(&format!("agent-portal schedule report --run {run_id}")));
+    if use_fallback {
+        let matching_receipt = |frame: &ServerToLauncher| {
+            matches!(frame, ServerToLauncher::ScheduledInputReceipt {
+                operation_id: id,
+                receipt: shared::LauncherInputReceipt::Applied { input_seq },
+            } if *id == operation_id && *input_seq == seq)
+        };
+        receive::<LauncherEndpoint>(&mut launcher, matching_receipt).await;
+        launcher.send(input).await.unwrap();
+        receive::<LauncherEndpoint>(&mut launcher, matching_receipt).await;
+        use backend::schema::pending_inputs;
+        assert_eq!(
+            pending_inputs::table
+                .filter(pending_inputs::session_id.eq(session_id))
+                .select(pending_inputs::seq_num)
+                .load::<i64>(&mut pool.get().unwrap())
+                .unwrap(),
+            [seq],
+            "replayed operation did not allocate a second sequence",
+        );
+    }
     let mut echo = shared::PortalMessage::automated_prompt("Reply OK".into()).to_json();
     echo[shared::SCHEDULED_INPUT_SEQUENCE] = seq.into();
     for (seq, content) in [
@@ -1215,7 +1244,7 @@ async fn durable_launch_receipt_resolves_lost_response_and_a_replaced_daemon() {
 async fn continuation_receipt_replays_after_lost_ack_without_requeueing_input() {
     use backend::schema::{pending_inputs, session_continuations, sessions};
     use diesel::prelude::*;
-    use shared::{ContinuationReceipt, LauncherEndpoint, LauncherToServer, ServerToLauncher};
+    use shared::{LauncherEndpoint, LauncherInputReceipt, LauncherToServer, ServerToLauncher};
     use uuid::Uuid;
 
     if std::env::var("DATABASE_URL").is_err() {
@@ -1263,7 +1292,10 @@ async fn continuation_receipt_replays_after_lost_ack_without_requeueing_input() 
     fields.launcher_id = Some(launcher_id);
     let session_id = fields.session_id;
     let mut proxy = connect::<SessionEndpoint>(&url).await.unwrap();
-    proxy.send(ProxyToServer::Register(fields)).await.unwrap();
+    proxy
+        .send(ProxyToServer::Register(fields.clone()))
+        .await
+        .unwrap();
     receive::<SessionEndpoint>(&mut proxy, |frame| {
         matches!(frame, ServerToProxy::RegisterAck { success: true, .. })
     })
@@ -1296,7 +1328,7 @@ async fn continuation_receipt_replays_after_lost_ack_without_requeueing_input() 
         .unwrap();
     receive::<LauncherEndpoint>(&mut launcher, |frame| {
         matches!(frame, ServerToLauncher::ContinuationReceipt {
-            continuation_id, receipt: ContinuationReceipt::Rejected,
+            continuation_id, receipt: LauncherInputReceipt::Rejected,
         } if *continuation_id == cancelled)
     })
     .await;
@@ -1327,7 +1359,7 @@ async fn continuation_receipt_replays_after_lost_ack_without_requeueing_input() 
     retry.send(apply.clone()).await.unwrap();
     receive::<LauncherEndpoint>(&mut retry, |frame| {
         matches!(frame, ServerToLauncher::ContinuationReceipt {
-            continuation_id: seen, receipt: ContinuationReceipt::Applied { input_seq },
+            continuation_id: seen, receipt: LauncherInputReceipt::Applied { input_seq },
         } if *seen == continuation_id && *input_seq == seq)
     })
     .await;
@@ -1343,11 +1375,12 @@ async fn continuation_receipt_replays_after_lost_ack_without_requeueing_input() 
     assert!(!matches!(duplicate, Ok(true)), "duplicate live agent input");
     retry.close().await.unwrap();
 
-    let mut replacement = register(format!("ws://{}", spawn_test_app().await)).await;
+    let replacement_url = format!("ws://{}", spawn_test_app().await);
+    let mut replacement = register(replacement_url.clone()).await;
     replacement.send(apply).await.unwrap();
     receive::<LauncherEndpoint>(&mut replacement, |frame| {
         matches!(frame, ServerToLauncher::ContinuationReceipt {
-            continuation_id: seen, receipt: ContinuationReceipt::Applied { input_seq },
+            continuation_id: seen, receipt: LauncherInputReceipt::Applied { input_seq },
         } if *seen == continuation_id && *input_seq == seq)
     })
     .await;
@@ -1369,7 +1402,58 @@ async fn continuation_receipt_replays_after_lost_ack_without_requeueing_input() 
             .unwrap(),
         seq,
     );
+    drop(conn);
+
+    let offline_id = add_continuation("scheduled");
+    replacement
+        .send(LauncherToServer::ApplyContinuation {
+            continuation_id: offline_id,
+            session_id,
+        })
+        .await
+        .unwrap();
+    receive::<LauncherEndpoint>(&mut replacement, |frame| {
+        matches!(frame, ServerToLauncher::ContinuationReceipt {
+            continuation_id, receipt: LauncherInputReceipt::Applied { input_seq },
+        } if *continuation_id == offline_id && *input_seq == seq + 1)
+    })
+    .await;
+
+    fields.resuming = true;
+    let mut resumed = connect::<SessionEndpoint>(&replacement_url).await.unwrap();
+    resumed.send(ProxyToServer::Register(fields)).await.unwrap();
+    let mut seen = Vec::new();
+    while seen.len() < 2 {
+        let frame = receive::<SessionEndpoint>(&mut resumed, |frame| {
+            matches!(frame, ServerToProxy::SequencedInput { .. })
+        })
+        .await;
+        if let ServerToProxy::SequencedInput {
+            seq, client_msg_id, ..
+        } = frame
+        {
+            seen.push((seq, client_msg_id));
+        }
+    }
+    assert_eq!(
+        seen,
+        [(seq, Some(continuation_id)), (seq + 1, Some(offline_id))]
+    );
+    let extra = tokio::time::timeout(Duration::from_millis(150), async {
+        while let Some(frame) = resumed.recv().await {
+            if matches!(frame, Ok(ServerToProxy::SequencedInput { .. })) {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert!(
+        !matches!(extra, Ok(true)),
+        "offline input must replay only from Postgres"
+    );
+
     diesel::delete(sessions::table.find(session_id))
-        .execute(&mut conn)
+        .execute(&mut test_pool().get().unwrap())
         .unwrap();
 }

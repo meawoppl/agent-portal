@@ -56,6 +56,7 @@ pub const SERVER_CAPABILITY_HUMAN_CHECKPOINTS: &str = "server.managed_human_chec
 pub const SERVER_CAPABILITY_SYSTEM_STATS: &str = "server.system_stats";
 pub const SERVER_CAPABILITY_DURABLE_LAUNCH: &str = "server.durable_launch";
 pub const SERVER_CAPABILITY_CONTINUATION_RECEIPTS: &str = "server.continuation_receipts";
+pub const SERVER_CAPABILITY_SCHEDULED_INPUT_RECEIPTS: &str = "server.scheduled_input_receipts";
 
 /// Default git-worktree branch shape for unnamed worktree launches:
 /// `session-<YYYYMMDD-HHMMSS>`. Single source of truth shared by the backend

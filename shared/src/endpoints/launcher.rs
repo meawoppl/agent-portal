@@ -24,7 +24,7 @@ pub enum DurableLaunchResult {
 /// Whether a continuation's logical input is durable on the backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-pub enum ContinuationReceipt {
+pub enum LauncherInputReceipt {
     Applied { input_seq: i64 },
     Rejected,
     Retry,
@@ -258,6 +258,14 @@ pub enum LauncherToServer {
         /// injected into an existing continue-mode run.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scheduled_run_id: Option<Uuid>,
+    },
+
+    /// Queue one specific firing within a scheduled process.
+    ApplyScheduledInput {
+        operation_id: Uuid,
+        run_id: Uuid,
+        session_id: Uuid,
+        content: String,
     },
 
     /// Apply one scheduled continuation using its stored prompt and identity.
@@ -547,10 +555,16 @@ pub enum ServerToLauncher {
     /// Request one extra firing without changing the recurring schedule.
     RunScheduledTask { task_id: Uuid },
 
+    /// The queue commit for a scheduled firing, independent of process exit.
+    ScheduledInputReceipt {
+        operation_id: Uuid,
+        receipt: LauncherInputReceipt,
+    },
+
     /// Application receipt for the durable continuation input.
     ContinuationReceipt {
         continuation_id: Uuid,
-        receipt: ContinuationReceipt,
+        receipt: LauncherInputReceipt,
     },
 
     /// Sync one-shot hard-limit continuations to the launcher.

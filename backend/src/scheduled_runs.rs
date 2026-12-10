@@ -147,6 +147,60 @@ pub fn record_started(
     })
 }
 
+/// A single task firing. Overlapping firings may share a process and run ID.
+#[derive(Clone, Copy)]
+pub(crate) struct ScheduledInputOperation {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub launcher: Uuid,
+    pub user: Uuid,
+    pub session: Uuid,
+}
+
+impl ScheduledInputOperation {
+    pub(crate) fn receipt(self, conn: &mut PgConnection) -> QueryResult<Option<i64>> {
+        use crate::schema::scheduled_input_receipts as r;
+        r::table
+            .find(self.id)
+            .filter(r::run_id.eq(self.run_id))
+            .filter(r::user_id.eq(self.user))
+            .filter(r::launcher_id.eq(self.launcher))
+            .filter(r::session_id.eq(self.session))
+            .select(r::input_seq)
+            .first(conn)
+            .optional()
+    }
+
+    pub(crate) fn lock_open_run(self, conn: &mut PgConnection) -> QueryResult<bool> {
+        Ok(scheduled_task_runs::table
+            .find(self.run_id)
+            .filter(scheduled_task_runs::session_id.eq(self.session))
+            .filter(scheduled_task_runs::user_id.eq(self.user))
+            .filter(scheduled_task_runs::ended_at.is_null())
+            .select(scheduled_task_runs::id)
+            .for_update()
+            .first::<Uuid>(conn)
+            .optional()?
+            .is_some())
+    }
+
+    pub(crate) fn commit(self, conn: &mut PgConnection, seq: i64) -> QueryResult<bool> {
+        use crate::schema::scheduled_input_receipts as r;
+        Ok(diesel::insert_into(r::table)
+            .values((
+                r::id.eq(self.id),
+                r::run_id.eq(self.run_id),
+                r::user_id.eq(self.user),
+                r::launcher_id.eq(self.launcher),
+                r::session_id.eq(self.session),
+                r::input_seq.eq(seq),
+            ))
+            .on_conflict_do_nothing()
+            .execute(conn)?
+            == 1)
+    }
+}
+
 /// A stored run, as the runs list reads it.
 #[derive(Debug, Queryable, Selectable)]
 #[diesel(table_name = scheduled_task_runs)]
