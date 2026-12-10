@@ -329,12 +329,12 @@ pub fn save_group_by_host(enabled: bool) {
     save_bool_pref(SESSION_RAIL_GROUP_BY_HOST_STORAGE_KEY, enabled);
 }
 
-/// Storage key for the opt-in working-groups pane.
+/// Storage key for the desktop working groups preference.
 const WORKING_GROUPS_STORAGE_KEY: &str = "claude-portal-working-groups";
 
-/// Load whether the working-groups pane is enabled (default: off).
+/// Load whether the desktop session rail shows working groups (default: on).
 pub fn load_working_groups_enabled() -> bool {
-    load_bool_pref(WORKING_GROUPS_STORAGE_KEY)
+    storage_get(WORKING_GROUPS_STORAGE_KEY).as_deref() != Some("false")
 }
 
 /// Save the working-groups pane preference to localStorage.
