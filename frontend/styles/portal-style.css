@@ -90,13 +90,6 @@ body {
     box-shadow: none;
 }
 
-/* A session with a reply waiting keeps its red outline. The quiet pill rule
-   above loads after session-rail.css at the same specificity, so without this
-   it would hide the outline. A focused pill keeps its focus style. */
-.session-rail .session-pill.awaiting:not(.focused) {
-    border-color: var(--error);
-}
-
 .session-rail .pill-watermark {
     opacity: 0.2;
 }

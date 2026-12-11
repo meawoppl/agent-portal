@@ -11,6 +11,7 @@ use yew::prelude::*;
 #[derive(Properties, PartialEq)]
 pub(super) struct Props {
     pub sessions: Vec<PortalSession>,
+    pub working_sessions: HashSet<SessionKey>,
     pub rows: HashMap<SessionKey, SessionAttention>,
     pub hidden: HashSet<SessionKey>,
     pub focused: Option<SessionKey>,
@@ -180,6 +181,17 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
         .groups
         .iter()
         .find(|group| Some(group.id) == props.open_group);
+    let group_working = |group: &WorkingGroupInfo| {
+        group.lanes.iter().any(|lane| {
+            props
+                .working_sessions
+                .contains(&SessionKey::home(lane.session_id))
+        })
+    };
+    let current_working = current_group.map_or_else(
+        || selected.is_some_and(|s| props.working_sessions.contains(&s.key)),
+        group_working,
+    );
     let search_label = if props.groups.is_empty() {
         "Find a session"
     } else {
@@ -238,7 +250,7 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
                 }
             }
             <nav class="mobile-ready-bar" aria-label="Session navigation">
-                <button class="ready-current" ref={trigger} onclick={open_all} aria-haspopup="dialog" aria-expanded={open.to_string()}>
+                <button class={classes!("ready-current", current_working.then_some("session-working"))} ref={trigger} onclick={open_all} aria-haspopup="dialog" aria-expanded={open.to_string()}>
                     <span>{current_group.map(|group| group.name.as_str()).or_else(|| selected.map(|s| s.info.session_name.as_str())).unwrap_or("Choose a session")}</span><span aria-hidden="true">{"⌃"}</span>
                 </button>
                 <button class={classes!("ready-count",(count>0).then_some("has-ready"))} onclick={open_ready} aria-label={format!("Ready sessions: {count}")}>{format!("Ready · {count}")}</button>
@@ -269,7 +281,7 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
                                 let count = group.lanes.len();
                                 html! {
                                     <article class="ready-row" key={format!("group-{id}")}>
-                                        <button type="button" class="ready-open ready-group-pill"
+                                        <button type="button" class={classes!("ready-open", "ready-group-pill", group_working(group).then_some("session-working"))}
                                             aria-current={(props.open_group == Some(id)).then_some("true")}
                                             onclick={Callback::from(move |_| { on_open.emit(Some(id)); close.emit(()); })}>
                                             <span class="ready-row-heading">
@@ -289,7 +301,7 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
                                 let muted=status.is_some_and(|s|s.muted);
                                 let select=props.on_select.clone();let close=close.clone();
                                 html!{<article class={classes!("ready-row",is_ready(session).then_some("needs-attention"))} key={session.key.to_string()}>
-                                    <button class="ready-open" onclick={Callback::from(move |_|{select.emit(index);close.emit(());})}>
+                                    <button class={classes!("ready-open", props.working_sessions.contains(&session.key).then_some("session-working"))} onclick={Callback::from(move |_|{select.emit(index);close.emit(());})}>
                                         <span class="ready-row-heading"><strong>{&session.info.session_name}</strong><span class="ready-label">{label}</span></span>
                                         <span class="ready-location">{&session.info.hostname}{if session.portal.is_linked(){format!(" · {}",session.portal.origin())}else{String::new()}}</span>
                                         if let Some(row)=status {

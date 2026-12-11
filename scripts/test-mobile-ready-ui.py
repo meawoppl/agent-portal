@@ -47,6 +47,7 @@ async def exercise(browser, base, device, name, groups_only):
     rows = {id: dict(session_id=id, reply_id=None, reply_at=None, preview='', unread=False,
                     needs_approval=False, working=False, connected=True, muted=False)
             for id in (A, B, C)}
+    rows[A]['working'] = groups_only
     rows[B].update(working=not groups_only, needs_approval=groups_only)
     rows[C].update(needs_approval=True)
     async def api(route):
@@ -128,6 +129,9 @@ async def exercise(browser, base, device, name, groups_only):
         sheet = page.get_by_role('dialog', name='Sessions')
         pills = sheet.locator('.ready-group-pill')
         await expect(pills).to_have_count(2)
+        await expect(sheet.locator('.ready-group-pill.session-working')).to_contain_text('alpha team')
+        assert await pills.first.evaluate("el => getComputedStyle(el, '::after').animationName") == 'session-working-pulse'
+        assert await pills.last.evaluate("el => getComputedStyle(el, '::after').animationName") == 'none'
         await expect(sheet.locator('.ready-open').nth(0)).to_contain_text('alpha team')
         await expect(sheet.locator('.ready-open').nth(1)).to_contain_text('Zeta team')
         await expect(sheet.locator('.ready-open')).to_have_count(3)

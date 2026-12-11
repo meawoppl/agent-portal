@@ -126,6 +126,7 @@ pub fn dashboard_page() -> Html {
     // DOM order of the session-view wrappers from the previous render; see
     // `session_order::stable_view_order`.
     let view_dom_order = use_mut_ref(Vec::<SessionKey>::new);
+    let working_pulse = use_state(super::load_working_pulse);
     let pill_width = use_state(load_pill_width);
     let side_rail_width = use_state(load_side_rail_width);
     let reading_width = use_state(load_reading_width);
@@ -536,6 +537,7 @@ pub fn dashboard_page() -> Html {
 
     let close_settings = {
         let ui_state = ui_state.clone();
+        let working_pulse = working_pulse.clone();
         let pill_width = pill_width.clone();
         let side_rail_width = side_rail_width.clone();
         let reading_width = reading_width.clone();
@@ -546,6 +548,7 @@ pub fn dashboard_page() -> Html {
             // the user navigates back.
             ui_state.dispatch(DashboardUiAction::SetRailPosition(load_rail_position()));
             ui_state.dispatch(DashboardUiAction::SetGroupByHost(load_group_by_host()));
+            working_pulse.set(super::load_working_pulse());
             pill_width.set(load_pill_width());
             side_rail_width.set(load_side_rail_width());
             reading_width.set(load_reading_width());
@@ -810,6 +813,17 @@ pub fn dashboard_page() -> Html {
         })
         .map(|session| session.key)
         .collect();
+    let working_sessions: HashSet<_> = active_sessions
+        .iter()
+        .filter(|session| {
+            !session.info.paused
+                && attention
+                    .rows
+                    .get(&session.key)
+                    .is_some_and(|row| row.connected && row.working && !row.needs_approval)
+        })
+        .map(|session| session.key)
+        .collect();
     let waiting_count = effective_awaiting
         .iter()
         .filter(|id| !effective_hidden_sessions.contains(id))
@@ -895,7 +909,7 @@ pub fn dashboard_page() -> Html {
     };
 
     html! {
-        <div class="focus-flow-container" onkeydown={keyboard_nav.on_keydown.clone()} tabindex="0">
+        <div class="focus-flow-container" style={super::working_pulse_style(*working_pulse)} onkeydown={keyboard_nav.on_keydown.clone()} tabindex="0">
             if let Some(registry) = &federation {
                 if !registry.rows.is_empty() {
                     <aside class="linked-connections" aria-label="Linked portal connections">
@@ -1094,7 +1108,7 @@ pub fn dashboard_page() -> Html {
                         on_renamed={sessions_hook.refresh.clone()}
                         sessions={active_sessions.clone()}
                         focused_index={focus.focused_index}
-                        awaiting_sessions={effective_awaiting.clone()}
+                        awaiting_sessions={effective_awaiting.clone()} working_sessions={working_sessions.clone()}
                         hidden_sessions={effective_hidden_sessions.clone()}
                         inactive_hidden={ui_state.inactive_hidden}
                         group_by_host={ui_state.group_by_host}
@@ -1204,7 +1218,7 @@ pub fn dashboard_page() -> Html {
                     </div>
 
                     if is_mobile_dashboard {
-                        <super::mobile_ready::MobileReady sessions={active_sessions.clone()} rows={attention.rows.clone()}
+                        <super::mobile_ready::MobileReady working_sessions={working_sessions} sessions={active_sessions.clone()} rows={attention.rows.clone()}
                             groups={working_groups.groups.clone()} open_group={open_group.as_ref().map(|g| g.id)}
                             on_open_group={on_open_group.clone()}
                             hidden={effective_hidden_sessions.clone()} focused={session_state.focused_id}
