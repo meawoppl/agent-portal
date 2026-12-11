@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="55" font-size="24" fill="#a9b1d6">PR #2675 · Group editor roster fixes</text>
+<text x="55" y="123" font-size="34" fill="#e6e9f5">Three small improvements for full groups and unavailable sessions.</text>
+<path d="M55 162 H1945 M1000 194 V1130" fill="none" stroke="#565f89" stroke-dasharray="8 6"/>
+<text x="55" y="224" font-size="25" fill="#f7768e">BEFORE</text>
+<rect x="55" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="327" font-size="30" fill="#c0caf5">Full group</text>
+<text x="81" y="383" font-size="24" fill="#a9b1d6">A ninth session could be chosen as lead.</text>
+<text x="81" y="428" font-size="24" fill="#a9b1d6">Launching a new lead also consumed a session.</text>
+<rect x="55" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="605" font-size="30" fill="#c0caf5">Unavailable worker</text>
+<text x="81" y="661" font-size="24" fill="#a9b1d6">An absent session still counted as a member.</text>
+<text x="81" y="706" font-size="24" fill="#a9b1d6">Its roster control disappeared.</text>
+<rect x="55" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="883" font-size="30" fill="#c0caf5">Unavailable lead</text>
+<text x="81" y="939" font-size="24" fill="#a9b1d6">An existing missing lead looked newly launched.</text>
+<text x="81" y="984" font-size="24" fill="#a9b1d6">The picker displayed a starting-session label.</text>
+<text x="1055" y="224" font-size="25" fill="#9ece6a">AFTER</text>
+<rect x="1055" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="327" font-size="30" fill="#c0caf5">Full group</text>
+<text x="1081" y="383" font-size="24" fill="#a9b1d6">Promote an existing worker at capacity.</text>
+<text x="1081" y="428" font-size="24" fill="#a9b1d6">Remove a worker before launching another lead.</text>
+<rect x="1055" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="605" font-size="30" fill="#c0caf5">Unavailable worker</text>
+<text x="1081" y="661" font-size="24" fill="#a9b1d6">The editor offers an explicit removal control.</text>
+<text x="1081" y="706" font-size="24" fill="#a9b1d6">The label identifies the session.</text>
+<rect x="1055" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="883" font-size="30" fill="#c0caf5">Unavailable lead</text>
+<text x="1081" y="939" font-size="24" fill="#a9b1d6">An existing missing lead shows its ID.</text>
+<text x="1081" y="984" font-size="24" fill="#a9b1d6">A freshly launched lead keeps the starting label.</text>
+<text x="55" y="1168" font-size="22" fill="#a9b1d6">Desktop group editor</text>
+</svg>
