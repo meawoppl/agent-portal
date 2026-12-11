@@ -255,15 +255,19 @@ mod tests {
     }
 
     #[test]
-    fn gpt61_sol_is_selectable_and_round_trips_schedule_args() {
-        let model = "gpt-6.1-sol";
-        assert!(model_catalog(AgentType::Codex).contains(&(model, "GPT-6.1-Sol", false)));
-        let mut input = model_cli_args(AgentType::Codex, model);
-        assert_eq!(input, args(&["-c", "model=gpt-6.1-sol"]));
-        input.extend(args(&["-c", "model_reasoning_effort=high"]));
-        let (found, rest) = extract_model_arg(&input, AgentType::Codex);
-        assert_eq!(found.as_deref(), Some(model));
-        assert_eq!(rest, args(&["-c", "model_reasoning_effort=high"]));
+    fn codex_models_are_selectable_and_round_trip_schedule_args() {
+        for (model, label) in [
+            ("gpt-6.1-sol", "GPT-6.1-Sol"),
+            ("gpt-6.3-astra", "GPT-6.3-Astra"),
+        ] {
+            assert!(model_catalog(AgentType::Codex).contains(&(model, label, false)));
+            let mut input = model_cli_args(AgentType::Codex, model);
+            assert_eq!(input, args(&["-c", &format!("model={model}")]));
+            input.extend(args(&["-c", "model_reasoning_effort=high"]));
+            let (found, rest) = extract_model_arg(&input, AgentType::Codex);
+            assert_eq!(found.as_deref(), Some(model));
+            assert_eq!(rest, args(&["-c", "model_reasoning_effort=high"]));
+        }
     }
 
     #[test]
