@@ -172,66 +172,55 @@ impl ArchiveStore {
         }
     }
 
-    /// Read one decompressed record at a time. Object downloads spool to disk,
+    /// Read one decompressed record at a time. The decoder pulls compressed bytes on demand,
     /// so neither compressed nor parsed lifetime transcripts occupy the heap.
     pub fn transcript_reader(
         &self,
         user_id: Uuid,
         session_id: Uuid,
     ) -> std::io::Result<Box<dyn std::io::BufRead>> {
-        use std::io::{Seek, Write};
+        const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
         let key = transcript_key(user_id, session_id);
-        let mut file = tempfile::tempfile()?;
-        match self {
+        let source: Box<dyn std::io::Read> = match self {
             Self::Local(store) => match std::fs::File::open(store.object_path(&key)) {
-                Ok(mut source) => {
-                    if source.metadata()?.len() > 8 * 1024 * 1024 * 1024 {
-                        return Err(std::io::Error::other("Archive exceeds disk-spool quota"));
-                    }
-                    std::io::copy(&mut source, &mut file)?;
-                }
+                Ok(file) if file.metadata()?.len() <= MAX_BYTES => Box::new(file),
+                Ok(_) => return Err(std::io::Error::other("Archive exceeds read quota")),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    return Ok(Box::new(std::io::Cursor::new(Vec::<u8>::new())))
+                    return Ok(Box::new(std::io::empty()));
                 }
                 Err(e) => return Err(e),
             },
             Self::Object(store) => {
                 use futures_util::TryStreamExt;
-                let result = store
+                use tokio_util::io::{StreamReader, SyncIoBridge};
+                match store
                     .handle
-                    .block_on(store.store.get(&store.object_path(&key)));
-                match result {
-                    Ok(result) => store.handle.block_on(async {
-                        let mut chunks = result.into_stream();
-                        let mut total = 0u64;
-                        while let Some(chunk) =
-                            chunks.try_next().await.map_err(std::io::Error::from)?
-                        {
-                            total = total.saturating_add(chunk.len() as u64);
-                            if total > 8 * 1024 * 1024 * 1024 {
-                                return Err(std::io::Error::other(
-                                    "Archive exceeds disk-spool quota",
-                                ));
-                            }
-                            file.write_all(&chunk)?;
-                        }
-                        Ok::<_, std::io::Error>(())
-                    })?,
+                    .block_on(store.store.get(&store.object_path(&key)))
+                {
+                    Ok(result) if result.range.end - result.range.start <= MAX_BYTES => {
+                        let chunks = result.into_stream().map_err(std::io::Error::from);
+                        Box::new(SyncIoBridge::new_with_handle(
+                            StreamReader::new(chunks),
+                            store.handle.clone(),
+                        ))
+                    }
+                    Ok(_) => return Err(std::io::Error::other("Archive exceeds read quota")),
                     Err(object_store::Error::NotFound { .. }) => {
-                        return Ok(Box::new(std::io::Cursor::new(Vec::<u8>::new())))
+                        return Ok(Box::new(std::io::empty()));
                     }
                     Err(e) => return Err(e.into()),
                 }
             }
-        }
-        file.rewind()?;
+        };
         let compression = self
             .get_session_manifest(user_id, session_id)?
             .and_then(|m| m.transcript)
             .map(|t| t.compression)
             .unwrap_or_else(|| TRANSCRIPT_COMPRESSION.to_string());
         match compression.as_str() {
-            "zstd" => Ok(Box::new(std::io::BufReader::new(zstd::Decoder::new(file)?))),
+            "zstd" => Ok(Box::new(std::io::BufReader::new(zstd::Decoder::new(
+                source,
+            )?))),
             other => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("unsupported transcript compression `{other}`"),
