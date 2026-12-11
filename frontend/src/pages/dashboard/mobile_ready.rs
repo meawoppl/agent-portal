@@ -1,8 +1,10 @@
 use super::PortalSession;
 use crate::portal_client::SessionKey;
 use gloo::{events::EventListener, timers::callback::Timeout};
-use shared::api::SessionAttention;
+use shared::api::{SessionAttention, WorkingGroupInfo};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use uuid::Uuid;
 use wasm_bindgen::JsCast;
 use yew::prelude::*;
 
@@ -12,6 +14,9 @@ pub(super) struct Props {
     pub rows: HashMap<SessionKey, SessionAttention>,
     pub hidden: HashSet<SessionKey>,
     pub focused: Option<SessionKey>,
+    pub groups: Rc<Vec<WorkingGroupInfo>>,
+    pub open_group: Option<Uuid>,
+    pub on_open_group: Callback<Option<Uuid>>,
     pub unavailable: bool,
     pub mutation_failed: bool,
     pub toast: Option<SessionKey>,
@@ -171,7 +176,36 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
             open.set(true);
         })
     };
+    let current_group = props
+        .groups
+        .iter()
+        .find(|group| Some(group.id) == props.open_group);
+    let search_label = if props.groups.is_empty() {
+        "Find a session"
+    } else {
+        "Find a group or session"
+    };
     let query = search.to_lowercase();
+    let mut groups: Vec<_> = props
+        .groups
+        .iter()
+        .filter(|group| *open && !*ready_only && group.name.to_lowercase().contains(&query))
+        .collect();
+    groups.sort_by_cached_key(|group| (group.name.to_lowercase(), group.id));
+    let grouped_members: HashSet<_> = if *open && !*ready_only && query.is_empty() {
+        props
+            .groups
+            .iter()
+            .flat_map(|group| {
+                group
+                    .lanes
+                    .iter()
+                    .map(|lane| SessionKey::home(lane.session_id))
+            })
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let mut rows: Vec<_> = props
         .sessions
         .iter()
@@ -179,6 +213,7 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
         .filter(|(_, s)| s.info.scheduled_task_id.is_none())
         .filter(|(_, s)| {
             (!*ready_only || is_ready(s))
+                && !grouped_members.contains(&s.key)
                 && format!("{} {}", s.info.session_name, s.info.hostname)
                     .to_lowercase()
                     .contains(&query)
@@ -204,7 +239,7 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
             }
             <nav class="mobile-ready-bar" aria-label="Session navigation">
                 <button class="ready-current" ref={trigger} onclick={open_all} aria-haspopup="dialog" aria-expanded={open.to_string()}>
-                    <span>{selected.map_or("Choose a session",|s|s.info.session_name.as_str())}</span><span aria-hidden="true">{"⌃"}</span>
+                    <span>{current_group.map(|group| group.name.as_str()).or_else(|| selected.map(|s| s.info.session_name.as_str())).unwrap_or("Choose a session")}</span><span aria-hidden="true">{"⌃"}</span>
                 </button>
                 <button class={classes!("ready-count",(count>0).then_some("has-ready"))} onclick={open_ready} aria-label={format!("Ready sessions: {count}")}>{format!("Ready · {count}")}</button>
                 <button class="ready-next" disabled={next.is_none()} aria-label="Next ready session" onclick={{let select=props.on_select.clone();Callback::from(move |_|{if let Some(i)=next{select.emit(i);}})}}>{"Next"}</button>
@@ -221,12 +256,33 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
                         <div class="ready-filters">
                             <button aria-pressed={(!*ready_only).to_string()} onclick={{let ready=ready_only.clone();Callback::from(move |_|ready.set(false))}}>{"All"}</button>
                             <button aria-pressed={ready_only.to_string()} onclick={{let ready=ready_only.clone();Callback::from(move |_|ready.set(true))}}>{format!("Ready · {count}")}</button>
-                            <input aria-label="Find a session" placeholder="Find a session" value={(*search).clone()} oninput={{let search=search.clone();Callback::from(move |e:InputEvent|search.set(e.target_unchecked_into::<web_sys::HtmlInputElement>().value()))}} />
+                            <input aria-label={search_label} placeholder={search_label} value={(*search).clone()} oninput={{let search=search.clone();Callback::from(move |e:InputEvent|search.set(e.target_unchecked_into::<web_sys::HtmlInputElement>().value()))}} />
                         </div>
                         if props.unavailable {<p class="ready-status" role="status">{"Reconnecting… statuses may be out of date."}</p>}
                         if props.mutation_failed {<p class="ready-status" role="alert">{"Could not save this session update. Try again."}</p>}
                         <div class="ready-list">
-                            if rows.is_empty() {<p class="ready-empty">{if *ready_only {"You're caught up. New responses will appear here."} else {"No matching sessions."}}</p>}
+                            if rows.is_empty() && groups.is_empty() {<p class="ready-empty">{if *ready_only {"You're caught up. New responses will appear here."} else {"No matching sessions."}}</p>}
+                            { for groups.into_iter().map(|group| {
+                                let id = group.id;
+                                let on_open = props.on_open_group.clone();
+                                let close = close.clone();
+                                let count = group.lanes.len();
+                                html! {
+                                    <article class="ready-row" key={format!("group-{id}")}>
+                                        <button type="button" class="ready-open ready-group-pill"
+                                            aria-current={(props.open_group == Some(id)).then_some("true")}
+                                            onclick={Callback::from(move |_| { on_open.emit(Some(id)); close.emit(()); })}>
+                                            <span class="ready-row-heading">
+                                                <strong>{ &group.name }</strong>
+                                                <span class="ready-label">{ "Working group" }</span>
+                                            </span>
+                                            <span class="ready-location">
+                                                { if count == 1 { "1 session".into() } else { format!("{count} sessions") } }
+                                            </span>
+                                        </button>
+                                    </article>
+                                }
+                            }) }
                             {for rows.into_iter().map(|(index,session)|{
                                 let status=props.rows.get(&session.key);
                                 let label=if session.info.paused {"Paused"} else if props.hidden.contains(&session.key){"Hidden"} else {status.map_or("Checking…",SessionAttention::label)};

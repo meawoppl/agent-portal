@@ -238,10 +238,10 @@ pub fn dashboard_page() -> Html {
         session_state.clone(),
     );
 
-    // Working groups (desktop only). An open group shows its lead's
+    // Working groups. An open group shows its lead's
     // already-mounted session view beside a card per worker. Opening a card,
     // or focusing any session other than the lead, leaves the group view.
-    let groups_on = *working_groups_enabled && !is_mobile_dashboard;
+    let groups_on = *working_groups_enabled;
     let working_groups = use_working_groups(groups_on);
     let open_group_id = use_state(|| None::<Uuid>);
     let group_dialog = use_state(|| None::<GroupDialog>);
@@ -879,7 +879,7 @@ pub fn dashboard_page() -> Html {
     let on_mobile_select = {
         let sessions = active_sessions.clone();
         let hidden = session_state.hidden_sessions.clone();
-        let select = focus.on_select_session.clone();
+        let select = on_select_rail_session.clone();
         let pause = on_toggle_pause.clone();
         let toggle = on_toggle_hidden.clone();
         Callback::from(move |index: usize| {
@@ -990,7 +990,7 @@ pub fn dashboard_page() -> Html {
                             }
                         }
                     </button>
-                    if groups_on {
+                    if groups_on && !is_mobile_dashboard {
                         <button type="button" class="header-button" aria-haspopup="dialog"
                             onclick={{ let group_dialog = group_dialog.clone(); Callback::from(move |_| group_dialog.set(Some(GroupDialog::Manage))) }}>
                             { "Edit groups" }
@@ -1124,7 +1124,7 @@ pub fn dashboard_page() -> Html {
                     <div class={classes!(
                         "session-views-container",
                         if keyboard_nav.nav_mode { Some("nav-mode") } else { None },
-                        if is_mobile_dashboard && session_state.focused_id.is_none() {
+                        if is_mobile_dashboard && !group_view && session_state.focused_id.is_none() {
                             Some("mobile-empty")
                         } else {
                             None
@@ -1205,6 +1205,8 @@ pub fn dashboard_page() -> Html {
 
                     if is_mobile_dashboard {
                         <super::mobile_ready::MobileReady sessions={active_sessions.clone()} rows={attention.rows.clone()}
+                            groups={working_groups.groups.clone()} open_group={open_group.as_ref().map(|g| g.id)}
+                            on_open_group={on_open_group.clone()}
                             hidden={effective_hidden_sessions.clone()} focused={session_state.focused_id}
                             unavailable={attention.unavailable}
                             mutation_failed={attention.mutation_failed} toast={attention.toast} on_dismiss={attention.dismiss.clone()}

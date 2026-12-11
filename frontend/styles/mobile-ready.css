@@ -242,3 +242,7 @@
 @media (max-width: 360px) { .ready-next {
     display: none;
 } }
+
+.ready-group-pill[aria-current="true"] .ready-row-heading strong {
+    color: var(--accent);
+}
