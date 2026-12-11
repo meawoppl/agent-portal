@@ -259,7 +259,7 @@ fn resolve_binary_path(dev_mode: bool) -> Result<std::path::PathBuf, AppError> {
 async fn binary_checksum(file: &mut tokio::fs::File) -> Result<(String, u64), AppError> {
     let mut hasher = Sha256::new();
     let mut length = 0;
-    let mut buffer = [0; 16 * 1024];
+    let mut buffer = vec![0; 256 * 1024];
     loop {
         let read = file
             .read(&mut buffer)
@@ -291,7 +291,7 @@ async fn binary_response(
     mut file: tokio::fs::File,
 ) -> Result<Response<Body>, AppError> {
     // Keep the same handle for hashing and streaming, even if a deployment
-    // replaces the path while the request is in flight.
+    // atomically replaces the path while the request is in flight.
     let (sha256_hash, length) = binary_checksum(&mut file).await?;
     let response = Response::builder()
         .status(StatusCode::OK)
@@ -322,7 +322,7 @@ mod tests {
     async fn get_and_head_report_checksum_and_length_of_open_binary() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("claude-portal");
-        let binary = vec![42; 40_000];
+        let binary = vec![42; 600_000];
         tokio::fs::write(&path, &binary).await.unwrap();
 
         let get = tokio::fs::File::open(&path).await.unwrap();
@@ -336,7 +336,7 @@ mod tests {
         for (method, file) in [(Method::GET, get), (Method::HEAD, head)] {
             let response = binary_response(method.clone(), file).await.unwrap();
             assert_eq!(response.headers()["X-Binary-SHA256"], checksum);
-            assert_eq!(response.headers()[header::CONTENT_LENGTH], "40000");
+            assert_eq!(response.headers()[header::CONTENT_LENGTH], "600000");
             let body = axum::body::to_bytes(response.into_body(), binary.len())
                 .await
                 .unwrap();

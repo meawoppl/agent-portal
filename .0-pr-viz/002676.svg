@@ -19,7 +19,7 @@
 <text x="1055" y="224" font-size="25" fill="#9ece6a">AFTER</text>
 <rect x="1055" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
 <text x="1081" y="327" font-size="30" fill="#c0caf5">Checksum memory</text>
-<text x="1081" y="383" font-size="24" fill="#a9b1d6">binary_checksum reads fixed 16 KiB chunks.</text>
+<text x="1081" y="383" font-size="24" fill="#a9b1d6">binary_checksum reads fixed 256 KiB chunks.</text>
 <text x="1081" y="428" font-size="24" fill="#a9b1d6">Memory usage stays bounded as binary size grows.</text>
 <rect x="1055" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
 <text x="1081" y="605" font-size="30" fill="#c0caf5">File identity</text>
