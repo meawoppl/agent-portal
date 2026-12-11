@@ -336,7 +336,6 @@ The root contains the Cargo workspace and shared build/deployment configuration.
 | `scripts/`, `build-support/`, `.github/` | Development tools, build identity, and CI |
 | `deploy/`, `Dockerfile`, `docker-compose*.yml` | Deployment and local services |
 | `vendor/` | Patched third-party sources, with their licenses |
-| `.0-pr-viz/` | Versioned PR summaries required by CI |
 
 Put local screenshots, generated reports, and uploaded attachments in `reports/`
 (ignored by Git). Durable documentation media belongs in `docs/media/`; app assets

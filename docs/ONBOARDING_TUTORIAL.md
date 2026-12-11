@@ -262,9 +262,7 @@ Use a mix of:
 - Generated or captured screenshots for OS-specific terminal flows.
 - Existing `docs/media/*` WebP demos where they match the current UI.
 
-For repo SVGs, follow the existing visual style: opaque `#16161e` background for
-Visual PR assets, and explicit dark backgrounds for transcript-friendly docs
-assets.
+Give documentation SVGs an explicit dark background so they render clearly in transcripts.
 
 ### Command Cards
 
@@ -598,7 +596,6 @@ frontend decides how it looks and which buttons are available.
 - Replace the empty dashboard with the richer onboarding component.
 - Reuse `ProxyTokenSetup`.
 - Add GitHub and feature-tour panels.
-- Add the visual PR artifact.
 
 This is PR #2002.
 
