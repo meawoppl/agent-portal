@@ -95,6 +95,7 @@ impl CodexErrorDetails {
             ModelNotFound => Some("This model is unavailable for your account. Choose another model in the session settings."),
             UsageLimitExceeded | RateLimitExceeded | ServerOverloaded | PolicyCapacityUnavailable | FlexUnavailable => Some("Try again later or choose another model in the session settings."),
             ContextWindowExceeded => Some("Compact the conversation or fork into a new session."),
+            GatewaySpendLimitExceeded => Some("Check the spend limit on your Codex gateway before retrying."),
             SessionBudgetExceeded => Some("Increase the session budget or start a new session."),
             Unauthorized => Some("Sign in to Codex again, then retry."),
             _ => None,
@@ -132,6 +133,23 @@ mod tests {
         );
         assert_eq!(error.activity(), Idle);
         assert!(!error.will_retry);
+    }
+
+    #[test]
+    fn gateway_spend_limit_has_its_own_hint() {
+        let error: CodexErrorDetails = serde_json::from_str(
+            r#"{"message":"gateway budget exhausted","codexErrorInfo":"gatewaySpendLimitExceeded"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            error.codex_error_info,
+            Some(CodexErrorInfo::GatewaySpendLimitExceeded)
+        );
+        assert_eq!(error.activity(), Idle);
+        assert_eq!(
+            error.action_hint(),
+            Some("Check the spend limit on your Codex gateway before retrying.")
+        );
     }
 
     #[test]
