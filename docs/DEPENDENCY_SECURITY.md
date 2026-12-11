@@ -14,8 +14,7 @@ as OpenSSL need updates even when they are not direct manifest dependencies.
 Dependabot opens at most five version-update PRs at a time, changes only the
 lockfile within the existing manifest requirements, and does not edit SDK
 manifest requirements.
-The dependency-only PRs use the existing `no-visual` exemption; all build, test,
-and security checks still apply. Review and merge these proposals promptly.
+Review build, test, and security checks before merging these proposals.
 
 The schedule starts when the configuration reaches the default branch.
 Alert-triggered **Dependabot security updates** are a separate repository

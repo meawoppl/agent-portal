@@ -1199,20 +1199,6 @@ use uuid::Uuid;
 - **Titles**: describe the change, not the ticket. Don't reference issue/PR numbers — they're noise in the title.
 - **Bodies**: focus on *what* the change does and *why*. Keep it concise — no commit-by-commit play-by-play.
 - **No attribution footer**: don't add "Generated with Claude Code" (or similar) to PR titles or bodies.
-- **Visual PR summary (required)**: every PR commits a before/after summary
-  SVG of itself at `.0-pr-viz/<six-digit-pr-number>.svg` (for example, PR 412
-  uses `.0-pr-viz/000412.svg`) and opens its PR body with an image of that SVG.
-  The tooling lives upstream in
-  [meawoppl/visual-pr](https://github.com/meawoppl/visual-pr): read its
-  `SPEC.md` for the authoring rules, ground every identifier in the actual
-  diff, and verify with its `check_svg.py` (this repo's style artifact is
-  `.github/visual-pr/style.json`) before pushing — the `Visual PR attached`
-  check runs exactly that validator, and its failure output contains the full
-  spec and fetch/run commands if you need them. The check also looks the
-  body's permalink up on GitHub: the SHA must be pushed and carry the same
-  SVG bytes as the PR head, so re-pin after any push that changes the SVG. Label a PR `no-visual` only
-  when a diagram is genuinely noise (dependency bumps, typo fixes). Also show
-  the SVG inline in your session via `agent-portal show`.
 
 ## SHIP Workflow
 
