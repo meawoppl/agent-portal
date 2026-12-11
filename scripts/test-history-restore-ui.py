@@ -68,8 +68,10 @@ async def main():
 
     async def api(route):
         path = urlparse(route.request.url).path
-        if path == "/api/auth/me":
-            data = dict(id=USER, email="history-test@example.invalid")
+        if path == "/api/config":
+            data = dict(app_title="Portal", server_version="99.0.0", protocol_version=1)
+        elif path == "/api/auth/me":
+            data = dict(id=USER, email="history-test@example.invalid", name="Test", is_admin=False)
         elif path == "/api/portal-connections":
             data = dict(connections=[])
         elif path == "/api/history/sessions":
@@ -88,17 +90,27 @@ async def main():
                 data = dict(session_id=RESTORED)
             else:
                 data = dict(can_restore=fixture["owner"], existing_session_id=fixture["existing"], transcript_available=True)
-        elif path == "/api/launchers":
-            data = [dict(launcher_id=HOST, launcher_name="Test computer", hostname="test-host", connected=True, running_sessions=0, version="test", capabilities=["session.history_restore_v1"] if fixture["capable"] else [])] if fixture["hosts"] else []
         else:
             data = {}
         await route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
+
+    def ws(route):
+        def receive(raw):
+            msg = json.loads(raw)
+            if msg["type"] == "Hello":
+                route.send(json.dumps(dict(type="HelloAck", protocol_version=1, success=True)))
+            elif msg["type"] == "Dashboard" and msg["request"]["operation"] == "list_launchers":
+                hosts = [dict(launcher_id=HOST, launcher_name="Test computer", hostname="test-host", connected=True, running_sessions=0, version="test", capabilities=["session.history_restore_v1"] if fixture["capable"] else [])] if fixture["hosts"] else []
+                route.send(json.dumps(dict(type="DashboardResult", request_id=msg["request_id"],
+                                           result=dict(Ok=dict(operation="launchers", data=hosts)))))
+        route.on_message(receive)
 
     try:
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(headless=True)
             page = await browser.new_page(viewport=dict(width=1280, height=1000))
             await page.route("**/api/**", api)
+            await page.route_web_socket("**/ws/client**", ws)
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             await page.goto(f"{base}/history")
