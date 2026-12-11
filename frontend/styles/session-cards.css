@@ -125,35 +125,6 @@
     font-size: 0.8rem;
 }
 
-/* Awaiting Input Glow Effect */
-.session-portal.awaiting-input {
-    box-shadow:
-        0 0 10px rgba(247, 118, 142, 0.3),
-        0 0 20px rgba(247, 118, 142, 0.2),
-        0 0 30px rgba(247, 118, 142, 0.1);
-    border-color: var(--error);
-    animation: awaitingGlow 2s ease-in-out infinite;
-}
-
-@keyframes awaitingGlow {
-    0%, 100% {
-        box-shadow:
-            0 0 10px rgba(247, 118, 142, 0.3),
-            0 0 20px rgba(247, 118, 142, 0.2),
-            0 0 30px rgba(247, 118, 142, 0.1);
-    }
-    50% {
-        box-shadow:
-            0 0 15px rgba(247, 118, 142, 0.5),
-            0 0 30px rgba(247, 118, 142, 0.3),
-            0 0 45px rgba(247, 118, 142, 0.15);
-    }
-}
-
-.session-portal.awaiting-input:hover {
-    border-color: var(--error);
-}
-
 /* Blink animation for cursor */
 .blink {
     animation: blink 1s step-end infinite;
@@ -189,14 +160,6 @@
 
 .session-card.inactive:hover {
     opacity: 1;
-}
-
-.session-card.awaiting-input {
-    border-color: var(--error);
-    box-shadow:
-        0 0 10px rgba(247, 118, 142, 0.3),
-        0 0 20px rgba(247, 118, 142, 0.2);
-    animation: awaitingGlow 2s ease-in-out infinite;
 }
 
 .session-card-header {

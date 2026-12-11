@@ -324,17 +324,6 @@
     box-shadow: 0 0 0 2px rgba(122, 162, 247, 0.5);
 }
 
-.session-pill.awaiting {
-    border-color: var(--error);
-}
-
-.session-pill.focused.awaiting {
-    /* Focus state dominates — keep the blue ring/background; the indicator
-       glyph alone signals "still waiting". */
-    border-color: var(--accent);
-    background: rgba(122, 162, 247, 0.18);
-}
-
 .pill-broadcast-effect {
     position: absolute;
     inset: 3px 6px;
@@ -1016,10 +1005,6 @@
     color: var(--text-secondary);
 }
 
-.session-pill.awaiting .pill-indicator {
-    color: var(--error);
-}
-
 .pill-name {
     display: flex;
     flex-direction: column;
@@ -1275,18 +1260,6 @@
 .session-pill.hidden.focused {
     opacity: 0.5;
     filter: grayscale(40%);
-}
-
-/* Hidden sessions should NOT show awaiting (red) highlighting */
-.session-pill.hidden.awaiting {
-    border-color: var(--border);
-    animation: none;
-    box-shadow: none;
-}
-
-.session-pill.hidden.focused.awaiting {
-    border-color: var(--text-secondary);
-    background: rgba(127, 132, 156, 0.15);
 }
 
 .pill-hidden-badge {
@@ -1631,4 +1604,26 @@ a.pill-menu-option.pr-link:hover {
 .working-group-pill {
     font: inherit;
     text-align: left;
+}
+
+/* Keep labels, sparklines and the keyboard focus ring steady while working. */
+.session-working {
+    position: relative;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .session-working::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        pointer-events: none;
+        background: var(--accent);
+        opacity: 0;
+        animation: var(--working-pulse-animation, none) 4s ease-in-out infinite;
+    }
+}
+
+@keyframes session-working-pulse {
+    50% { opacity: var(--working-pulse-opacity); }
 }

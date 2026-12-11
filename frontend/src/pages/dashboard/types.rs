@@ -365,6 +365,32 @@ pub fn save_pill_width(width: u16) {
     );
 }
 
+const WORKING_PULSE_KEY: &str = "claude-portal-working-pulse";
+
+pub fn load_working_pulse() -> u8 {
+    storage_get(WORKING_PULSE_KEY)
+        .and_then(|value| value.parse::<u8>().ok())
+        .unwrap_or(25)
+        .min(100)
+}
+
+pub fn save_working_pulse(value: u8) {
+    storage_set(WORKING_PULSE_KEY, &value.min(100).to_string());
+}
+
+// Animate a translucent overlay independently of the pill's text and focus ring.
+pub fn working_pulse_style(value: u8) -> String {
+    let animation = if value == 0 {
+        "none"
+    } else {
+        "session-working-pulse"
+    };
+    format!(
+        "--working-pulse-opacity: {}; --working-pulse-animation: {animation}",
+        f32::from(value) * 0.003
+    )
+}
+
 /// Width of the session rail when it runs down the left or right side.
 pub const MIN_SIDE_RAIL_WIDTH: u16 = 160;
 pub const DEFAULT_SIDE_RAIL_WIDTH: u16 = 200;

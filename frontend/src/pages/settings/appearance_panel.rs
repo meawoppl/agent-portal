@@ -18,6 +18,17 @@ const ALL_POSITIONS: &[(RailPosition, &str)] = &[
 
 #[function_component(AppearancePanel)]
 pub fn appearance_panel() -> Html {
+    let pulse = use_state(crate::pages::dashboard::load_working_pulse);
+    let on_pulse = {
+        let pulse = pulse.clone();
+        Callback::from(move |event: InputEvent| {
+            let input: web_sys::HtmlInputElement = event.target_unchecked_into();
+            if let Ok(value) = input.value().parse::<u8>() {
+                crate::pages::dashboard::save_working_pulse(value);
+                pulse.set(value);
+            }
+        })
+    };
     let position = use_state(load_rail_position);
     let pill_width = use_state(load_pill_width);
     let on_pill_width = {
@@ -174,6 +185,16 @@ pub fn appearance_panel() -> Html {
                     <div class="pill-size-preview" aria-hidden="true">
                         <span style={format!("width: {}px", *pill_width)}>{ "My session" }</span>
                     </div>
+                </div>
+            </div>
+
+            <div class="appearance-setting">
+                <h3><label for="working-pulse">{ "Working session pulse" }</label></h3>
+                <p class="setting-description" id="working-pulse-help">{ "Pulse a session or group while an agent is working. Set to zero to turn it off." }</p>
+                <div class="pill-size-control">
+                    <input type="range" id="working-pulse" min="0" max="100" step="1" value={pulse.to_string()} oninput={on_pulse} aria-describedby="working-pulse-help"/>
+                    <div class="pill-size-labels"><span>{"Off"}</span><output for="working-pulse">{format!("{}%", *pulse)}</output><span>{"Strong"}</span></div>
+                    <div class="pill-size-preview" aria-hidden="true" style={crate::pages::dashboard::working_pulse_style(*pulse)}><span class="session-working">{"Working session"}</span></div>
                 </div>
             </div>
 

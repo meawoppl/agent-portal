@@ -90,6 +90,7 @@ pub(super) struct GroupPillProps {
     pub focused: bool,
     pub hidden: bool,
     pub awaiting: bool,
+    pub working: bool,
     pub broadcast_sender: bool,
     pub broadcast_receiver: bool,
     pub nav_mode: bool,
@@ -115,7 +116,7 @@ pub(super) fn group_pill(props: &GroupPillProps) -> Html {
     html! {
         <button type="button"
             class={classes!("session-pill", "working-group-pill", props.focused.then_some("focused"),
-                props.hidden.then_some("hidden"), props.awaiting.then_some("awaiting"),
+                props.hidden.then_some("hidden"), props.awaiting.then_some("awaiting"), props.working.then_some("session-working"),
                 props.nav_mode.then_some("nav-mode"), props.broadcast_sender.then_some("broadcast-sender"),
                 props.broadcast_receiver.then_some("broadcast-receiver"))}
             title={format!("{} · {count_label}", props.name)}

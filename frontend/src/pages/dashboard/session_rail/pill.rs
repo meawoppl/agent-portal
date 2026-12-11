@@ -93,6 +93,7 @@ pub(super) struct SessionPillProps {
     pub parent_name: Option<String>,
     pub is_focused: bool,
     pub is_awaiting: bool,
+    pub is_working: bool,
     pub is_hidden: bool,
     pub is_connected: bool,
     pub nav_mode: bool,
@@ -250,6 +251,9 @@ impl PillViewModel {
         let mut pill_classes = vec!["session-pill"];
         if props.is_focused {
             pill_classes.push("focused");
+        }
+        if props.is_working {
+            pill_classes.push("session-working");
         }
         if props.is_awaiting {
             pill_classes.push("awaiting");

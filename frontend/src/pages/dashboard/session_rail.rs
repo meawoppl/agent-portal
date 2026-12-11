@@ -166,6 +166,9 @@ fn render_pill_section(
                     |ids: &[SessionKey]| member_keys.iter().any(|(key, _)| ids.contains(key));
                 let sender = contains_any(broadcast_senders);
                 let receiver = contains_any(broadcast_receivers);
+                let working = member_keys
+                    .iter()
+                    .any(|(key, _)| props.working_sessions.contains(key));
                 let awaiting = member_keys
                     .iter()
                     .any(|(key, _)| props.awaiting_sessions.contains(key));
@@ -173,7 +176,7 @@ fn render_pill_section(
                     <GroupPill key={group.id.to_string()} id={group.id} name={group.name.clone()}
                         members={member_keys}
                         focused={props.open_group == Some(group.id) || (props.open_group.is_none() && members.contains(&props.focused_index))}
-                        hidden={section_key == "hidden"} {awaiting}
+                        hidden={section_key == "hidden"} {awaiting} {working}
                         broadcast_sender={sender} broadcast_receiver={receiver}
                         nav_mode={props.nav_mode} display_number={number_offset + display_idx}
                         activity={props.activity_timestamps.clone()} {render_time}
@@ -193,6 +196,7 @@ fn render_pill_section(
                     .map(|parent| parent.info.session_name.clone()).unwrap_or_else(|| id.to_string()))}
                 session={session.clone()}
                 is_focused={props.open_group.is_none() && index == props.focused_index}
+                is_working={props.working_sessions.contains(&key)}
                 is_awaiting={props.awaiting_sessions.contains(&key)}
                 is_hidden={props.hidden_sessions.contains(&key)}
                 is_connected={props.connected_sessions.contains(&key)}
@@ -288,6 +292,8 @@ pub struct SessionRailProps {
     pub sessions: Vec<PortalSession>,
     pub focused_index: usize,
     pub awaiting_sessions: HashSet<SessionKey>,
+    #[prop_or_default]
+    pub working_sessions: HashSet<SessionKey>,
     pub hidden_sessions: HashSet<SessionKey>,
     pub inactive_hidden: bool,
     /// Opt-in: render per-host section headers between pill groups. The order
