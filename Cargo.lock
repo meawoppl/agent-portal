@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "agent-portal"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "antigravity-session-lib",
  "anyhow",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "agent-portal-mobile"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "agent-portal-mobile-status-notification",
  "plist",
@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "antigravity-session-lib"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "antigravity-codes",
  "chrono",
@@ -283,7 +283,7 @@ checksum = "d301b3b94cb4b2f23d7917810addbbaff90738e0ca2be692bd027e70d7e0330c"
 
 [[package]]
 name = "aperture-frontend"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "gloo 0.11.0",
  "js-sys",
@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "archive-format"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "chrono",
  "futures-util",
@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "backend"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "claude-portal"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1590,7 +1590,7 @@ dependencies = [
 
 [[package]]
 name = "claude-session-lib"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1643,9 +1643,9 @@ dependencies = [
 
 [[package]]
 name = "codex-codes"
-version = "0.169.30"
+version = "0.169.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a193e3e86c27ed5468759a3d64e7f0e6a87dae6fab11b5eeda997641fbbaf41"
+checksum = "c99667d84925a47e9200f91aac0eeb5ed476c54f4bb84930196914d50a6eb60e"
 dependencies = [
  "log",
  "serde",
@@ -1657,7 +1657,7 @@ dependencies = [
 
 [[package]]
 name = "codex-session-lib"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2884,7 +2884,7 @@ dependencies = [
 
 [[package]]
 name = "frontend"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "antigravity-codes",
  "base64 0.22.1",
@@ -4953,7 +4953,7 @@ dependencies = [
 
 [[package]]
 name = "muse-session-lib"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "chrono",
  "claude-codes",
@@ -5957,7 +5957,7 @@ dependencies = [
 
 [[package]]
 name = "portal-auth"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "anyhow",
  "colored",
@@ -5972,7 +5972,7 @@ dependencies = [
 
 [[package]]
 name = "portal-stt"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "anyhow",
  "aws-credential-types",
@@ -6001,7 +6001,7 @@ dependencies = [
 
 [[package]]
 name = "portal-update"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "anyhow",
  "hex",
@@ -7184,7 +7184,7 @@ dependencies = [
 
 [[package]]
 name = "session-lib"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -7293,7 +7293,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "2.15.18"
+version = "2.15.20"
 dependencies = [
  "base64 0.22.1",
  "chrono",
