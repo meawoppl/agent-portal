@@ -110,6 +110,7 @@ async def exercise(browser, base, name):
     await expect(page.locator(f'[data-rendered-reply="{READ_REPLY}"]')).to_have_count(1, timeout=15000)
     await expect(pill(B)).not_to_have_class(AWAITING)
     await expect(pill(C)).to_have_class(AWAITING)
+    assert await pill(B).evaluate('el => getComputedStyle(el).borderColor') == await pill(C).evaluate('el => getComputedStyle(el).borderColor')
     await expect(page).to_have_title('(1) Agent Portal')
     assert not any(req.get('seen_reply_id') for _, req in updates), 'background hydration must not read replies'
 
@@ -151,7 +152,6 @@ async def exercise(browser, base, name):
     pulse = lambda: pill(A).evaluate("(el) => getComputedStyle(el, '::after').animationName")
     await expect(pill(A)).to_have_class(re.compile(r'\bsession-working\b'))
     assert await pulse() == 'session-working-pulse'
-    assert await pill(B).evaluate('el => getComputedStyle(el).borderColor') == await pill(C).evaluate('el => getComputedStyle(el).borderColor')
     await page.emulate_media(reduced_motion='reduce')
     assert await pulse() == 'none'
     await page.emulate_media(reduced_motion='no-preference')
