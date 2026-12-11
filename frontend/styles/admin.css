@@ -45,10 +45,10 @@
     color: var(--text-secondary);
 }
 
-/* Admin Tabs — matches settings tab style */
+/* Admin tabs */
 
 /* Scrolls horizontally on narrow viewports instead of shedding tabs off the
-   right edge (same treatment as .settings-tabs). */
+   right edge. */
 .admin-tabs {
     display: flex;
     gap: 0;
