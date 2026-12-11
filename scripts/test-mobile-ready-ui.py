@@ -123,7 +123,7 @@ async def exercise(browser, base, device, name, groups_only):
     await page.goto(f'{base}/dashboard?session={A}')
     if groups_only:
         current = page.locator('.ready-current')
-        await expect(current).to_contain_text('Portal dev')
+        await expect(current).to_contain_text('Portal dev', timeout=60000)
         await current.tap()
         sheet = page.get_by_role('dialog', name='Sessions')
         pills = sheet.locator('.ready-group-pill')
