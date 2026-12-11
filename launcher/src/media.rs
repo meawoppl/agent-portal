@@ -52,9 +52,14 @@ pub(crate) fn detect_content_type(path: &Path, bytes: &[u8]) -> Result<&'static 
         Some("aac") if has_mp4_magic(bytes) => ("audio/mp4", true),
         Some("aac") => ("audio/aac", has_adts_magic(bytes)),
         Some("flac") => ("audio/flac", has_flac_magic(bytes)),
-        _ => {
+        other => {
+            let what = match other {
+                Some(ext) => format!("`.{ext}` files"),
+                None => "files without an extension".to_string(),
+            };
             return Err(format!(
-                "unsupported file type; supported formats: {SUPPORTED_FORMATS_HINT}"
+                "unsupported file type: {what} can't be shown; supported formats: \
+                 {SUPPORTED_FORMATS_HINT}"
             ));
         }
     };
@@ -395,6 +400,7 @@ mod tests {
     fn rejects_unsupported_extension() {
         let err = detect_content_type(Path::new("doc.pdf"), b"%PDF-1.7").unwrap_err();
         assert!(err.contains("unsupported file type"), "{err}");
+        assert!(err.contains("`.pdf` files"), "{err}");
         let err = detect_content_type(Path::new("plot.riz"), b"RZFG\x01\0\0\0").unwrap_err();
         assert!(err.contains("unsupported file type"), "{err}");
     }
@@ -403,6 +409,7 @@ mod tests {
     fn rejects_no_extension() {
         let err = detect_content_type(Path::new("noext"), &png_bytes()).unwrap_err();
         assert!(err.contains("unsupported file type"), "{err}");
+        assert!(err.contains("without an extension"), "{err}");
     }
 
     #[test]

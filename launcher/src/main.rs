@@ -153,7 +153,7 @@ enum Command {
         #[command(subcommand)]
         action: WorkQueueAction,
     },
-    /// Display an image, video, or Markdown document in this session's transcript.
+    /// Display an image, video, audio file, or Markdown document in this session's transcript.
     ///
     /// A Markdown file (.md, .markdown) is rendered as a document card. The
     /// file goes straight to the portal; only a one-line confirmation is
@@ -365,20 +365,21 @@ enum MessageAction {
     List,
     /// Send a message into another session's agent
     Send {
-        /// Target session id
+        /// Target session: id, unique id prefix, or exact session name
         agent_id: String,
         /// Message text
         message: String,
     },
     /// Follow peer activity with resumable cursors (read-only)
     Follow {
+        /// Target session: id, unique id prefix, or exact session name
         agent_id: String,
         #[command(flatten)]
         options: message::follow::Options,
     },
     /// Peek at a session's recent activity (read-only, one line per message)
     Peek {
-        /// Target session id (a unique prefix works)
+        /// Target session: id, unique id prefix, or exact session name
         agent_id: String,
         /// Number of recent messages to show (1–50)
         #[arg(short = 'n', long = "count", default_value_t = 10)]
@@ -415,7 +416,7 @@ enum MessageAction {
 enum WorkQueueAction {
     /// List queued work. With no target, shows a summary across sessions.
     List {
-        /// Target session id (a unique prefix works)
+        /// Target session: id, unique id prefix, or exact session name
         agent_id: Option<String>,
         /// Include sent and dismissed items, not just pending work
         #[arg(long)]
@@ -426,7 +427,7 @@ enum WorkQueueAction {
     },
     /// Add a text work item to another session's queue
     Add {
-        /// Target session id (a unique prefix works)
+        /// Target session: id, unique id prefix, or exact session name
         agent_id: String,
         /// Work item body
         message: String,
