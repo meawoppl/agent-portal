@@ -333,3 +333,30 @@
     background: rgba(247, 118, 142, 0.2);
     font-weight: 600;
 }
+
+@media (max-width: 768px) {
+    .mobile-session-mode .session-views-container.group-mode {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) auto;
+    }
+
+    .mobile-session-mode .group-cards {
+        grid-row: 2;
+        grid-column: 1;
+        max-height: 32dvh;
+        border-left: 0;
+        border-top: 1px solid var(--border);
+    }
+
+    .mobile-session-mode .group-cards-heading button,
+    .mobile-session-mode .worker-card {
+        min-height: 44px;
+    }
+
+    .mobile-session-mode .group-leadless .group-cards {
+        grid-row: 1;
+        display: flex;
+        max-height: none;
+        border-top: 0;
+    }
+}
