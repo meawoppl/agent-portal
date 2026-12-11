@@ -109,25 +109,6 @@ pub fn settings_page(props: &SettingsPageProps) -> Html {
     let overlay_tab = use_state(|| "account".to_owned());
     let (active_tab, active_slug, _) =
         destination(props.route_tab.as_deref().unwrap_or(&overlay_tab));
-    let content = use_node_ref();
-    let focus_after_select = use_mut_ref(|| false);
-    {
-        let content = content.clone();
-        let focus_after_select = focus_after_select.clone();
-        use_effect_with(active_tab, move |_| {
-            if std::mem::take(&mut *focus_after_select.borrow_mut()) {
-                if let Some(main) = content.cast::<web_sys::HtmlElement>() {
-                    let heading = main.query_selector("h2").ok().flatten().and_then(|h| {
-                        wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(h).ok()
-                    });
-                    let target = heading.unwrap_or(main);
-                    let _ = target.set_attribute("tabindex", "-1");
-                    let _ = target.focus();
-                }
-            }
-        });
-    }
-
     // Counts for tab badges (updated when panels load their data)
     let session_count = use_state(|| None::<usize>);
     let expiring_token_count = use_state(|| 0usize);
@@ -161,7 +142,6 @@ pub fn settings_page(props: &SettingsPageProps) -> Html {
     let on_mobile_select = {
         let select = select.clone();
         Callback::from(move |event: Event| {
-            *focus_after_select.borrow_mut() = true;
             select.emit(
                 event
                     .target_unchecked_into::<web_sys::HtmlSelectElement>()
@@ -201,12 +181,23 @@ pub fn settings_page(props: &SettingsPageProps) -> Html {
                         <section aria-label={*section}>
                             <h2>{ *section }</h2>
                             { for tabs.iter().copied().map(|(tab, slug, label)| {
-                                let onclick = select.reform(move |_| slug.to_owned());
-                                html! {
-                                    <button type="button" {onclick} aria-current={(tab == active_tab).then_some("page")}>
-                                        { label }
-                                        if let Some((class, count)) = badge(tab) { <span {class}>{ count }</span> }
-                                    </button>
+                                let current = (tab == active_tab).then_some("page");
+                                let text = html! { <>
+                                    { label }
+                                    if let Some((class, count)) = badge(tab) { <span {class}>{ count }</span> }
+                                </> };
+                                if props.on_route_tab.is_some() {
+                                    let select = select.clone();
+                                    let onclick = Callback::from(move |e: MouseEvent| {
+                                        if !e.ctrl_key() && !e.meta_key() && !e.shift_key() && !e.alt_key() {
+                                            e.prevent_default();
+                                            select.emit(slug.to_owned());
+                                        }
+                                    });
+                                    html! { <a href={format!("?tab={slug}")} {onclick} aria-current={current}>{text}</a> }
+                                } else {
+                                    let onclick = select.reform(move |_| slug.to_owned());
+                                    html! { <button type="button" {onclick} aria-current={current}>{text}</button> }
                                 }
                             }) }
                         </section>
@@ -224,7 +215,7 @@ pub fn settings_page(props: &SettingsPageProps) -> Html {
                     }) }
                 </select>
             </nav>
-            <main ref={content} class="settings-content" tabindex="-1">
+            <main class="settings-content">
                 if active_tab == SettingsTab::LinkedPortals { <linked_portals::LinkedPortals /> }
                 if active_tab == SettingsTab::Account {
                     <AccountPanel />

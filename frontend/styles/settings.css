@@ -55,7 +55,7 @@
     padding-inline: 0.75rem;
 }
 
-.settings-sidebar button {
+.settings-sidebar :is(button, a) {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -68,16 +68,18 @@
     background: transparent;
     color: var(--text-primary);
     font: inherit;
+    box-sizing: border-box;
+    text-decoration: none;
     text-align: start;
     cursor: pointer;
 }
 
-.settings-sidebar button:hover,
-.settings-sidebar button[aria-current="page"] {
+.settings-sidebar :is(button, a):hover,
+.settings-sidebar :is(button, a)[aria-current="page"] {
     background: var(--bg-darker);
 }
 
-.settings-sidebar button[aria-current="page"] {
+.settings-sidebar :is(button, a)[aria-current="page"] {
     border-inline-start-color: var(--accent);
     color: var(--accent);
     font-weight: 600;
