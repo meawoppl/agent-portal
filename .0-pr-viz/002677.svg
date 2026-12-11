@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="52" font-size="24" fill="#565f89">PR #2677 · Polish launcher CLI targets, show errors and help</text>
+<text x="55" y="100" font-size="34" fill="#e6e9f5">Three small agent-portal CLI fixes: name a session as a target, say</text>
+<text x="55" y="140" font-size="34" fill="#e6e9f5">which file type show rejected, and mention audio in show's help.</text>
+<path d="M55 165h1890" stroke="#3d4666"/><path d="M1000 190v945" stroke="#3d4666" stroke-dasharray="2 6"/>
+<text x="55" y="215" font-size="22" fill="#f7768e" font-weight="bold" letter-spacing="4">BEFORE</text>
+<rect x="55" y="285" width="900" height="150" rx="12" fill="#1e202e" stroke="#f7768e"/>
+<text x="89" y="339" font-size="29" fill="#f7768e">message peek ap-codex</text>
+<text x="89" y="385" font-size="23" fill="#a9b1d6">prefix `ap-codex` must contain only hex digits</text>
+<rect x="55" y="529" width="900" height="150" rx="12" fill="#1e202e" stroke="#f7768e"/>
+<text x="89" y="583" font-size="29" fill="#f7768e">show report.pdf</text>
+<text x="89" y="629" font-size="23" fill="#a9b1d6">unsupported file type; supported formats: ...</text>
+<rect x="55" y="773" width="900" height="150" rx="12" fill="#1e202e" stroke="#f7768e"/>
+<text x="89" y="827" font-size="29" fill="#f7768e">show --help</text>
+<text x="89" y="873" font-size="23" fill="#a9b1d6">image, video, or Markdown document</text>
+<text x="1040" y="215" font-size="22" fill="#9ece6a" font-weight="bold" letter-spacing="4">AFTER</text>
+<rect x="1040" y="285" width="900" height="150" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1074" y="339" font-size="29" fill="#9ece6a">resolve_session_id falls back to the name</text>
+<text x="1074" y="385" font-size="23" fill="#a9b1d6">Exact, case-insensitive; a miss points at message list.</text>
+<rect x="1040" y="529" width="900" height="150" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1074" y="583" font-size="29" fill="#9ece6a">detect_content_type names the extension</text>
+<text x="1074" y="629" font-size="23" fill="#a9b1d6">`.pdf` files can't be shown; supported formats: ...</text>
+<rect x="1040" y="773" width="900" height="150" rx="12" fill="#1e202e" stroke="#9ece6a"/>
+<text x="1074" y="827" font-size="29" fill="#9ece6a">show --help</text>
+<text x="1074" y="873" font-size="23" fill="#a9b1d6">image, video, audio file, or Markdown document</text>
+<text x="55" y="1172" font-size="22" fill="#565f89">Id prefixes still win over names; message history stays id-only because it also searches archives.</text>
+</svg>
