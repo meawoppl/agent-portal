@@ -209,6 +209,7 @@ struct PatternSet {
     matcher: Option<AhoCorasick>,
     rule_ids: Vec<Vec<Uuid>>,
     stream_prefixes: Option<AhoCorasick>,
+    sorted_prefixes: Zeroizing<Vec<Vec<u8>>>,
 }
 impl PatternSet {
     fn build(patterns: BTreeMap<String, BTreeSet<Uuid>>) -> Result<Self, AppError> {
@@ -226,24 +227,33 @@ impl PatternSet {
                 .map(Some)
                 .map_err(|_| AppError::ServiceUnavailable("Cannot build secret redaction rules"))
         };
-        let stream_prefixes = if strings.is_empty() {
-            Ok(None)
-        } else {
-            let prefixes: BTreeSet<_> = strings
+        // Sorted prefixes also support bounded suffix lookups without storing
+        // every shorter prefix of every rule.
+        let sorted_prefixes = Zeroizing::new(
+            strings
                 .iter()
-                .map(|value| &value.as_bytes()[..value.len().min(STREAM_PREFIX_BYTES)])
-                .collect();
-            AhoCorasickBuilder::new()
-                .kind(Some(AhoCorasickKind::ContiguousNFA))
-                .build(prefixes)
-                .map(Some)
-                .map_err(|_| unavailable())
+                .map(|s| &s.as_bytes()[..s.len().min(STREAM_PREFIX_BYTES)])
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(<[u8]>::to_vec)
+                .collect::<Vec<_>>(),
+        );
+        let stream_prefixes = if sorted_prefixes.is_empty() {
+            None
+        } else {
+            Some(
+                AhoCorasickBuilder::new()
+                    .kind(Some(AhoCorasickKind::ContiguousNFA))
+                    .build(sorted_prefixes.iter())
+                    .map_err(|_| unavailable())?,
+            )
         };
         strings.zeroize();
         Ok(Self {
             matcher: built?,
             rule_ids: ids,
-            stream_prefixes: stream_prefixes?,
+            stream_prefixes,
+            sorted_prefixes,
         })
     }
 }
@@ -374,6 +384,24 @@ impl Redactor {
                         .is_some_and(|bytes| matcher.is_match(bytes.as_slice()))
             })
         })
+    }
+
+    /// Bytes at the end of plain text that could still begin a protected
+    /// representation. Complete prefixes are handled by matches_stream_prefix.
+    pub(crate) fn stream_suffix_len(&self, input: &[u8]) -> usize {
+        let groups = self.groups();
+        for len in (1..=input.len().min(STREAM_PREFIX_BYTES - 1)).rev() {
+            let suffix = &input[input.len() - len..];
+            if groups.iter().any(|g| {
+                let i = g.sorted_prefixes.partition_point(|p| p.as_slice() < suffix);
+                g.sorted_prefixes
+                    .get(i)
+                    .is_some_and(|p| p.starts_with(suffix))
+            }) {
+                return len;
+            }
+        }
+        0
     }
 
     pub fn contains_bytes(&self, input: &[u8]) -> bool {
