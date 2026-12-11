@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1200" viewBox="0 0 2000 1200" font-family="sans-serif">
+<rect width="2000" height="1200" fill="#1a1b26"/>
+<text x="55" y="55" font-size="24" fill="#a9b1d6">PR #2674 · Live Claude text</text>
+<text x="55" y="123" font-size="34" fill="#e6e9f5">Show checked prose as it arrives, including after a thinking block.</text>
+<path d="M55 162 H1945 M1000 194 V1130" fill="none" stroke="#565f89" stroke-dasharray="8 6"/>
+<text x="55" y="224" font-size="25" fill="#f7768e">BEFORE</text>
+<rect x="55" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="327" font-size="30" fill="#c0caf5">Ordinary prose</text>
+<text x="81" y="383" font-size="24" fill="#a9b1d6">The last 48 bytes stayed buffered.</text>
+<text x="81" y="428" font-size="24" fill="#a9b1d6">Short replies could appear all at once.</text>
+<rect x="55" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="605" font-size="30" fill="#c0caf5">Thinking completes</text>
+<text x="81" y="661" font-size="24" fill="#a9b1d6">A durable thinking frame cleared stream state.</text>
+<text x="81" y="706" font-size="24" fill="#a9b1d6">Following text could remain hidden until completion.</text>
+<rect x="55" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="81" y="883" font-size="30" fill="#c0caf5">Paths and Markdown</text>
+<text x="81" y="939" font-size="24" fill="#a9b1d6">A backslash stopped live text for the block.</text>
+<text x="81" y="984" font-size="24" fill="#a9b1d6">A leading bracket could stop a Markdown link.</text>
+<text x="1055" y="224" font-size="25" fill="#9ece6a">AFTER</text>
+<rect x="1055" y="275" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="327" font-size="30" fill="#c0caf5">Ordinary prose</text>
+<text x="1081" y="383" font-size="24" fill="#a9b1d6">Release text as soon as its suffix is clear.</text>
+<text x="1081" y="428" font-size="24" fill="#a9b1d6">A possible secret prefix waits for more input.</text>
+<rect x="1055" y="553" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="605" font-size="30" fill="#c0caf5">Thinking completes</text>
+<text x="1081" y="661" font-size="24" fill="#a9b1d6">Keep tracking the same message through thinking.</text>
+<text x="1081" y="706" font-size="24" fill="#a9b1d6">Its first text block can stream immediately.</text>
+<rect x="1055" y="831" width="885" height="205" rx="14" fill="#1e202e" stroke="#3d4666"/>
+<text x="1081" y="883" font-size="30" fill="#c0caf5">Paths and Markdown</text>
+<text x="1081" y="939" font-size="24" fill="#a9b1d6">Stream literal paths in prose and clear link text.</text>
+<text x="1081" y="984" font-size="24" fill="#a9b1d6">Ambiguous JSON and secret matches stay protected.</text>
+<text x="55" y="1168" font-size="22" fill="#a9b1d6">The completed message still goes through full redaction.</text>
+</svg>
