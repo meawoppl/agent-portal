@@ -10,6 +10,7 @@ import functools
 import http.server
 import json
 from pathlib import Path
+import sys
 import threading
 from urllib.parse import urlparse
 
@@ -23,7 +24,27 @@ RESTORED = "00000000-0000-5000-8000-000000000004"
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
+    release_transcript = threading.Event()
+
+    def serve_messages(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.end_headers()
+        def record(text):
+            return json.dumps(dict(id=text, role="assistant", created_at="2026-01-01T00:00:00Z",
+                                   agent_type="codex", content=dict(type="item.completed",
+                                   item=dict(type="agent_message", id=text, text=text))), ensure_ascii=False).encode()
+        last = record("Last café message")
+        cut = last.index("é".encode()) + 1
+        self.wfile.write(record("First archived message") + b"\n" + last[:cut])
+        self.wfile.flush()
+        self.release_transcript.wait(timeout=20)
+        self.wfile.write(last[cut:])
+
+
     def do_GET(self):
+        if self.path.endswith("/messages"):
+            return self.serve_messages()
         if urlparse(self.path).path in ("/history", "/dashboard") or urlparse(self.path).path.startswith("/history/"):
             self.path = "/index.html"
         super().do_GET()
@@ -56,7 +77,7 @@ async def main():
         elif path.endswith("/manifest"):
             data = manifest
         elif path.endswith("/messages"):
-            await route.fulfill(status=200, content_type="application/x-ndjson", body="")
+            await route.continue_()
             return
         elif path.endswith("/recovery"):
             if route.request.method == "POST":
@@ -87,6 +108,16 @@ async def main():
                 print("Page errors:", errors, flush=True)
                 print("Page text:", await page.locator("body").inner_text(), flush=True)
                 raise
+            await expect(page.get_by_text("First archived message", exact=True)).to_be_visible()
+            await expect(page.get_by_text("Loading remaining messages…")).to_be_visible()
+            Handler.release_transcript.set()
+            await expect(page.get_by_text("Last café message", exact=True)).to_be_visible()
+            await expect(page.get_by_text("Loading remaining messages…")).to_have_count(0)
+            if "--stream-only" in sys.argv:
+                assert not errors, errors
+                await browser.close()
+                print("History stream: first message visible before EOF, split UTF-8 final record rendered")
+                return
             await page.get_by_role("button", name="Restore from History", exact=True).click()
             await expect(page.get_by_label("Recovery method")).to_have_value("native")
             assert await page.locator(".history-restore").evaluate("el => parseFloat(getComputedStyle(el).paddingLeft) > 0"), "History stylesheet must load"

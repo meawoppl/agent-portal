@@ -25,6 +25,7 @@ tempfile = "3"
 futures-util = "0.3"
 object_store = { version = "0.14.0", features = ["aws"] }
 tokio = { workspace = true }
+tokio-util = { workspace = true, features = ["io-util"] }
 
 [lints]
 workspace = true

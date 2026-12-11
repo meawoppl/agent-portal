@@ -316,6 +316,7 @@ dependencies = [
  "shared",
  "tempfile",
  "tokio",
+ "tokio-util",
  "uuid",
  "zstd",
 ]
