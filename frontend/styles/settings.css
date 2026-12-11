@@ -26,51 +26,65 @@
 
 /* Header buttons - use shared .header-button class from dashboard.css */
 
-/* Settings Tabs. The strip holds many tabs and must never shed them off the
-   right edge on narrow viewports (the iPad hit this: wider than the phone
-   breakpoint, narrower than the tab row) — it scrolls horizontally instead,
-   with the global thin scrollbar as the affordance. */
-.settings-tabs {
-    display: flex;
-    gap: 0;
-    padding: 0 2rem;
-    background: var(--bg-darker);
-    border-bottom: 1px solid var(--border);
-    overflow-x: auto;
+.settings-layout {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 13.5rem minmax(0, 1fr);
+    align-items: start;
 }
 
-.tab-button {
-    background: transparent;
-    border: none;
+.settings-nav {
+    position: sticky;
+    top: 0;
+    min-width: 0;
+    max-height: 100dvh;
+    overflow-y: auto;
+    padding: 1.25rem 0.75rem;
+    border-inline-end: 1px solid var(--border);
+    box-sizing: border-box;
+}
+
+.settings-sidebar section + section {
+    margin-top: 1.25rem;
+}
+
+.settings-sidebar h2 {
     color: var(--text-secondary);
-    padding: 1rem 1.5rem;
-    font-size: 1rem;
-    cursor: pointer;
-    position: relative;
+    font-size: 0.8rem;
+    margin: 0 0 0.3rem;
+    padding-inline: 0.75rem;
+}
+
+.settings-sidebar button {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 0.5rem;
-    transition: color 0.2s;
-    white-space: nowrap;
-    flex-shrink: 0;
-}
-
-.tab-button:hover {
+    width: 100%;
+    padding: 0.5rem 0.75rem;
+    border: 0;
+    border-inline-start: 3px solid transparent;
+    border-radius: 4px;
+    background: transparent;
     color: var(--text-primary);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
 }
 
-.tab-button.active {
+.settings-sidebar button:hover,
+.settings-sidebar button[aria-current="page"] {
+    background: var(--bg-darker);
+}
+
+.settings-sidebar button[aria-current="page"] {
+    border-inline-start-color: var(--accent);
     color: var(--accent);
+    font-weight: 600;
 }
 
-.tab-button.active::after {
-    content: '';
-    position: absolute;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    height: 2px;
-    background: var(--accent);
+.settings-picker {
+    display: none;
 }
 
 .expiring-badge {
@@ -935,9 +949,31 @@
         text-align: center;
     }
 
-    .settings-tabs {
-        padding: 0 1rem;
-        overflow-x: auto;
+    .settings-layout {
+        display: block;
+    }
+
+    .settings-nav {
+        position: static;
+        border-inline-end: 0;
+        border-bottom: 1px solid var(--border);
+        padding: 0.65rem 1rem;
+    }
+
+    .settings-sidebar {
+        display: none;
+    }
+
+    .settings-picker {
+        display: block;
+        width: 100%;
+        min-height: 44px;
+        padding-inline: 0.75rem;
+        font: inherit;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg-darker);
+        color: var(--text-primary);
     }
 
     .settings-content {

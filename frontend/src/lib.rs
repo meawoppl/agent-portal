@@ -94,15 +94,27 @@ fn settings_route() -> Html {
     let Some(navigator) = use_navigator() else {
         return html! {};
     };
-    let job_id = use_location()
+    let query = use_location()
         .and_then(|location| {
             location
                 .query::<std::collections::HashMap<String, String>>()
                 .ok()
         })
-        .and_then(|query| query.get("secret_job").cloned());
+        .unwrap_or_default();
+    let route_tab = query
+        .get("tab")
+        .cloned()
+        .unwrap_or_else(|| "account".into());
+    let job_id = query.get("secret_job").cloned();
+    let tab_nav = navigator.clone();
+    let on_route_tab = Callback::from(move |tab: String| {
+        let mut next = query.clone();
+        next.remove("secret_job");
+        next.insert("tab".into(), tab);
+        let _ = tab_nav.push_with_query(&Route::Settings, &next);
+    });
     let on_close = Callback::from(move |_| navigator.push(&Route::Dashboard));
-    html! { <SettingsPage on_close={on_close} secret_job_id={job_id} /> }
+    html! { <SettingsPage {on_close} {route_tab} {on_route_tab} secret_job_id={job_id} /> }
 }
 
 #[derive(Properties, PartialEq)]

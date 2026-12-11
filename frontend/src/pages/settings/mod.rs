@@ -43,48 +43,99 @@ enum SettingsTab {
     Appearance,
 }
 
-/// `/settings?tab=plugins` and `?tab=secrets` open their matching panels, so other surfaces can link
-/// straight to it.
-fn initial_tab() -> SettingsTab {
-    let search = web_sys::window()
-        .and_then(|w| w.location().search().ok())
-        .unwrap_or_default();
-    if search
-        .trim_start_matches('?')
-        .split('&')
-        .any(|p| p == "tab=secrets")
-    {
-        SettingsTab::Secrets
-    } else if search
-        .trim_start_matches('?')
-        .split('&')
-        .any(|p| p == "tab=plugins")
-    {
-        SettingsTab::Plugins
-    } else {
-        SettingsTab::Account
-    }
+// Both navigation layouts and routed deep links use the same destinations.
+type Destination = (SettingsTab, &'static str, &'static str);
+const SECTIONS: &[(&str, &[Destination])] = &[
+    (
+        "Personal",
+        &[
+            (SettingsTab::Account, "account", "Account"),
+            (SettingsTab::Appearance, "appearance", "Appearance"),
+            (SettingsTab::Notifications, "notifications", "Notifications"),
+        ],
+    ),
+    (
+        "Workspace",
+        &[
+            (SettingsTab::Sessions, "sessions", "Sessions"),
+            (SettingsTab::Schedule, "schedule", "Schedule"),
+            (SettingsTab::Performance, "performance", "Performance"),
+        ],
+    ),
+    (
+        "Connections",
+        &[
+            (SettingsTab::Computers, "computers", "Computers"),
+            (SettingsTab::Plugins, "plugins", "Plugins"),
+            (
+                SettingsTab::LinkedPortals,
+                "linked-portals",
+                "Linked portals",
+            ),
+        ],
+    ),
+    (
+        "Access",
+        &[
+            (SettingsTab::Tokens, "credentials", "Proxy credentials"),
+            (SettingsTab::Secrets, "secrets", "Secrets"),
+        ],
+    ),
+];
+
+fn destination(slug: &str) -> Destination {
+    SECTIONS
+        .iter()
+        .flat_map(|(_, entries)| entries.iter())
+        .find(|(_, key, _)| *key == slug)
+        .copied()
+        .unwrap_or(SECTIONS[0].1[0])
 }
 
 #[derive(Properties, PartialEq)]
 pub struct SettingsPageProps {
     #[prop_or_default]
     pub secret_job_id: Option<String>,
+    /// Only the standalone route participates in browser navigation.
+    #[prop_or_default]
+    pub route_tab: Option<String>,
+    #[prop_or_default]
+    pub on_route_tab: Option<Callback<String>>,
     pub on_close: Callback<()>,
 }
 
 #[function_component(SettingsPage)]
 pub fn settings_page(props: &SettingsPageProps) -> Html {
-    let active_tab = use_state(initial_tab);
+    let overlay_tab = use_state(|| "account".to_owned());
+    let (active_tab, active_slug, _) =
+        destination(props.route_tab.as_deref().unwrap_or(&overlay_tab));
+    let content = use_node_ref();
+    let focus_after_select = use_mut_ref(|| false);
+    {
+        let content = content.clone();
+        let focus_after_select = focus_after_select.clone();
+        use_effect_with(active_tab, move |_| {
+            if std::mem::take(&mut *focus_after_select.borrow_mut()) {
+                if let Some(main) = content.cast::<web_sys::HtmlElement>() {
+                    let heading = main.query_selector("h2").ok().flatten().and_then(|h| {
+                        wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(h).ok()
+                    });
+                    let target = heading.unwrap_or(main);
+                    let _ = target.set_attribute("tabindex", "-1");
+                    let _ = target.focus();
+                }
+            }
+        });
+    }
 
     // Counts for tab badges (updated when panels load their data)
-    let session_count = use_state(|| 0usize);
+    let session_count = use_state(|| None::<usize>);
     let expiring_token_count = use_state(|| 0usize);
 
     let on_sessions_loaded = {
         let session_count = session_count.clone();
         Callback::from(move |sessions: Vec<SessionInfo>| {
-            session_count.set(sessions.len());
+            session_count.set(Some(sessions.len()));
         })
     };
 
@@ -95,23 +146,36 @@ pub fn settings_page(props: &SettingsPageProps) -> Html {
         })
     };
 
-    // Tab click handlers — one-line closure factory, see `make_sort_handler`
-    // in `admin/users_tab.rs` for the pattern.
-    let make_tab_handler = |tab: SettingsTab| {
-        let active_tab = active_tab.clone();
-        Callback::from(move |_: MouseEvent| active_tab.set(tab))
+    let select = {
+        let route = props.on_route_tab.clone();
+        Callback::from(move |slug: String| {
+            if slug != active_slug {
+                if let Some(route) = &route {
+                    route.emit(slug);
+                } else {
+                    overlay_tab.set(slug);
+                }
+            }
+        })
     };
-    let on_account_tab = make_tab_handler(SettingsTab::Account);
-    let on_linked_tab = make_tab_handler(SettingsTab::LinkedPortals);
-    let on_computers_tab = make_tab_handler(SettingsTab::Computers);
-    let on_plugins_tab = make_tab_handler(SettingsTab::Plugins);
-    let on_sessions_tab = make_tab_handler(SettingsTab::Sessions);
-    let on_tokens_tab = make_tab_handler(SettingsTab::Tokens);
-    let on_secrets_tab = make_tab_handler(SettingsTab::Secrets);
-    let on_notifications_tab = make_tab_handler(SettingsTab::Notifications);
-    let on_schedule_tab = make_tab_handler(SettingsTab::Schedule);
-    let on_performance_tab = make_tab_handler(SettingsTab::Performance);
-    let on_appearance_tab = make_tab_handler(SettingsTab::Appearance);
+    let on_mobile_select = {
+        let select = select.clone();
+        Callback::from(move |event: Event| {
+            *focus_after_select.borrow_mut() = true;
+            select.emit(
+                event
+                    .target_unchecked_into::<web_sys::HtmlSelectElement>()
+                    .value(),
+            );
+        })
+    };
+    let badge = |tab| match tab {
+        SettingsTab::Sessions => (*session_count).map(|n| ("count-badge", n)),
+        SettingsTab::Tokens if *expiring_token_count > 0 => {
+            Some(("expiring-badge", *expiring_token_count))
+        }
+        _ => None,
+    };
 
     let go_back = {
         let on_close = props.on_close.clone();
@@ -130,102 +194,70 @@ pub fn settings_page(props: &SettingsPageProps) -> Html {
                 </button>
             </header>
 
-            <nav class="settings-tabs">
-                <button class={classes!("tab-button", (*active_tab == SettingsTab::LinkedPortals).then_some("active"))} onclick={on_linked_tab}>{"Linked portals"}</button>
-                <button
-                    class={classes!("tab-button", (*active_tab == SettingsTab::Account).then_some("active"))}
-                    onclick={on_account_tab}
-                >
-                    { "Account" }
-                </button>
-                <button
-                    class={classes!("tab-button", (*active_tab == SettingsTab::Computers).then_some("active"))}
-                    onclick={on_computers_tab}
-                >
-                    { "Computers" }
-                </button>
-                <button
-                    class={classes!("tab-button", (*active_tab == SettingsTab::Plugins).then_some("active"))}
-                    onclick={on_plugins_tab}
-                >
-                    { "Plugins" }
-                </button>
-                <button
-                    class={classes!("tab-button", (*active_tab == SettingsTab::Sessions).then_some("active"))}
-                    onclick={on_sessions_tab}
-                >
-                    { "Sessions" }
-                    <span class="count-badge">{ *session_count }</span>
-                </button>
-                <button
-                    class={classes!("tab-button", (*active_tab == SettingsTab::Tokens).then_some("active"))}
-                    onclick={on_tokens_tab}
-                >
-                    { "Credentials" }
-                    if *expiring_token_count > 0 {
-                        <span class="expiring-badge">{ *expiring_token_count }</span>
-                    }
-                </button>
-                <button class={classes!("tab-button", (*active_tab == SettingsTab::Secrets).then_some("active"))} onclick={on_secrets_tab}>{"Secrets"}</button>
-                <button
-                    class={classes!("tab-button", (*active_tab == SettingsTab::Notifications).then_some("active"))}
-                    onclick={on_notifications_tab}
-                >
-                    { "Notifications" }
-                </button>
-                <button
-                    class={classes!("tab-button", (*active_tab == SettingsTab::Schedule).then_some("active"))}
-                    onclick={on_schedule_tab}
-                >
-                    { "Schedule" }
-                </button>
-                <button
-                    class={classes!("tab-button", (*active_tab == SettingsTab::Performance).then_some("active"))}
-                    onclick={on_performance_tab}
-                >
-                    { "Performance" }
-                </button>
-                <button
-                    class={classes!("tab-button", (*active_tab == SettingsTab::Appearance).then_some("active"))}
-                    onclick={on_appearance_tab}
-                >
-                    { "Appearance" }
-                </button>
+            <div class="settings-layout">
+            <nav class="settings-nav" aria-label="Settings">
+                <div class="settings-sidebar">
+                    { for SECTIONS.iter().map(|(section, tabs)| html! {
+                        <section aria-label={*section}>
+                            <h2>{ *section }</h2>
+                            { for tabs.iter().copied().map(|(tab, slug, label)| {
+                                let onclick = select.reform(move |_| slug.to_owned());
+                                html! {
+                                    <button type="button" {onclick} aria-current={(tab == active_tab).then_some("page")}>
+                                        { label }
+                                        if let Some((class, count)) = badge(tab) { <span {class}>{ count }</span> }
+                                    </button>
+                                }
+                            }) }
+                        </section>
+                    }) }
+                </div>
+                <select class="settings-picker" aria-label="Settings section" onchange={on_mobile_select}>
+                    { for SECTIONS.iter().map(|(section, tabs)| html! {
+                        <optgroup label={*section}>
+                            { for tabs.iter().copied().map(|(tab, slug, label)| html! {
+                                <option value={slug} selected={tab == active_tab}>
+                                    { badge(tab).map_or_else(|| label.to_owned(), |(_, count)| format!("{label} ({count})")) }
+                                </option>
+                            }) }
+                        </optgroup>
+                    }) }
+                </select>
             </nav>
-
-            <main class="settings-content">
-                if *active_tab == SettingsTab::LinkedPortals { <linked_portals::LinkedPortals /> }
-                if *active_tab == SettingsTab::Account {
+            <main ref={content} class="settings-content" tabindex="-1">
+                if active_tab == SettingsTab::LinkedPortals { <linked_portals::LinkedPortals /> }
+                if active_tab == SettingsTab::Account {
                     <AccountPanel />
                 }
-                if *active_tab == SettingsTab::Computers {
+                if active_tab == SettingsTab::Computers {
                     <LaunchersPanel />
                 }
-                if *active_tab == SettingsTab::Plugins {
+                if active_tab == SettingsTab::Plugins {
                     <PluginsPanel />
                 }
-                if *active_tab == SettingsTab::Tokens {
+                if active_tab == SettingsTab::Tokens {
                     <TokensPanel on_tokens_loaded={on_tokens_loaded} />
                 }
-                if *active_tab == SettingsTab::Secrets {
+                if active_tab == SettingsTab::Secrets {
                     <crate::pages::secrets::SecretsPage embedded={true} job_id={props.secret_job_id.clone()} />
                 }
-                if *active_tab == SettingsTab::Notifications {
+                if active_tab == SettingsTab::Notifications {
                     <NotificationsPanel />
                 }
-                if *active_tab == SettingsTab::Schedule {
+                if active_tab == SettingsTab::Schedule {
                     <SchedulePanel />
                 }
-                if *active_tab == SettingsTab::Sessions {
+                if active_tab == SettingsTab::Sessions {
                     <SessionsPanel on_sessions_loaded={on_sessions_loaded} />
                 }
-                if *active_tab == SettingsTab::Performance {
+                if active_tab == SettingsTab::Performance {
                     <PerformancePanel />
                 }
-                if *active_tab == SettingsTab::Appearance {
+                if active_tab == SettingsTab::Appearance {
                     <AppearancePanel />
                 }
             </main>
+            </div>
         </div>
     }
 }
