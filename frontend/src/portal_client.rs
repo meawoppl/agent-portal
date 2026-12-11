@@ -23,8 +23,8 @@ use yew::prelude::*;
 use crate::utils::{self, FetchError, On401};
 
 /// Cancel a fetch stream even if its consuming view disappears mid-read.
-struct MediaReader(web_sys::ReadableStreamDefaultReader);
-impl Drop for MediaReader {
+pub(crate) struct ResponseReader(pub(crate) web_sys::ReadableStreamDefaultReader);
+impl Drop for ResponseReader {
     fn drop(&mut self) {
         let cancelled = self.0.cancel();
         wasm_bindgen_futures::spawn_local(async move {
@@ -197,7 +197,7 @@ impl PortalClient {
         // Enforce the cap while reading, including chunked responses. Do
         // not buffer an unbounded body before checking its size.
         let body = response.body().ok_or("Media response has no body")?;
-        let reader = MediaReader(body.get_reader().unchecked_into());
+        let reader = ResponseReader(body.get_reader().unchecked_into());
         let parts = js_sys::Array::new();
         let mut total = 0usize;
         loop {

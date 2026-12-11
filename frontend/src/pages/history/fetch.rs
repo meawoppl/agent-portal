@@ -1,7 +1,8 @@
 //! Fetch helpers for the `/api/history` endpoints (cookie-authenticated,
 //! same-origin).
 
-use shared::api::{parse_history_ndjson, HistoryMessageLine};
+use shared::api::HistoryMessageLine;
+use wasm_bindgen::JsCast;
 
 /// Error surfaced by every fetch, rendered inline by the calling component.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,18 +52,49 @@ pub async fn fetch_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T,
         .map_err(|e| FetchError::Decode(e.to_string()))
 }
 
-/// GET the NDJSON transcript and parse each non-empty line. The whole body is
-/// buffered then split; malformed lines are skipped rather than failing the
-/// whole transcript.
+/// Publish the first complete records immediately. Double the preview interval
+/// as the transcript grows to bound the cost of regrouping prior messages.
 pub async fn fetch_messages(
     user: &str,
     session: &str,
+    mut preview: impl FnMut(&[HistoryMessageLine]),
 ) -> Result<Vec<HistoryMessageLine>, FetchError> {
     let path = format!("/api/history/sessions/{user}/{session}/messages");
-    let body = get(&path)
-        .await?
-        .text()
-        .await
-        .map_err(|e| FetchError::Decode(e.to_string()))?;
-    Ok(parse_history_ndjson(&body))
+    let response = get(&path).await?;
+    let stream = response
+        .body()
+        .ok_or_else(|| FetchError::Decode("Missing response body".into()))?;
+    let reader = crate::portal_client::ResponseReader(stream.get_reader().unchecked_into());
+    let mut lines = Vec::new();
+    let mut partial = Vec::new();
+    let mut next_preview = 1;
+    loop {
+        let item = wasm_bindgen_futures::JsFuture::from(reader.0.read())
+            .await
+            .map_err(|_| FetchError::Network("Transcript stream interrupted".into()))?;
+        let field = |name: &str| {
+            js_sys::Reflect::get(&item, &name.into())
+                .map_err(|_| FetchError::Decode("Invalid stream chunk".into()))
+        };
+        if field("done")?.as_bool() == Some(true) {
+            if let Ok(line) = serde_json::from_slice(&partial) {
+                lines.push(line);
+            }
+            return Ok(lines);
+        }
+        let bytes = js_sys::Uint8Array::new(&field("value")?).to_vec();
+        for fragment in bytes.split_inclusive(|b| *b == b'\n') {
+            partial.extend_from_slice(fragment);
+            if fragment.ends_with(b"\n") {
+                if let Ok(line) = serde_json::from_slice(&partial) {
+                    lines.push(line);
+                }
+                partial.clear();
+            }
+        }
+        if lines.len() >= next_preview {
+            preview(&lines);
+            next_preview = lines.len().saturating_mul(2);
+        }
+    }
 }
