@@ -68,6 +68,17 @@ pub enum MessageGroup {
 }
 
 impl MessageGroup {
+    /// An assistant reply group: the one a streaming Claude message joins.
+    pub fn is_assistant_reply(&self) -> bool {
+        matches!(
+            self,
+            MessageGroup::IdentityGroup {
+                category: GroupCategory::Assistant,
+                ..
+            }
+        )
+    }
+
     pub(crate) fn muse_causation_id(&self) -> Option<String> {
         let MessageGroup::IdentityGroup {
             category: GroupCategory::Muse,
@@ -299,11 +310,10 @@ pub(super) struct FrameFacts {
     pub(crate) assistant_label: Option<String>,
     /// `estimated_tokens` of a `thinking_tokens` marker.
     pub(crate) thinking_tokens: Option<i64>,
-    /// A Claude assistant frame that would show nothing but an omitted
-    /// thinking box (see [`super::renderers::bare_omitted_thinking`]):
-    /// `Some(thinking_duration_ms)`. It renders as one line, joined to the
-    /// token chip before it when there is one.
-    pub(crate) omitted_thinking: Option<Option<u64>>,
+    /// A Claude assistant frame that would show nothing but its thinking
+    /// block (see [`super::renderers::bare_thinking`]). Consecutive thinking
+    /// frames render as one line with the token estimates around them.
+    pub(crate) bare_thinking: Option<super::renderers::BareThinking>,
     /// Codex item id, for collapsing an item's lifecycle frames.
     pub(crate) codex_item_id: Option<String>,
     /// Muse `causation_id`, which joins live records to a turn.
@@ -374,9 +384,9 @@ impl FrameFacts {
                 _ => None,
             },
             thinking_tokens,
-            omitted_thinking: match &frame {
+            bare_thinking: match &frame {
                 AgentFrame::Claude(ClaudeMessage::Assistant(msg)) => {
-                    super::renderers::bare_omitted_thinking(msg)
+                    super::renderers::bare_thinking(msg)
                 }
                 _ => None,
             },

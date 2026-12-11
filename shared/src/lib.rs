@@ -47,11 +47,16 @@ pub const LAUNCHER_CAPABILITY_HEARTBEAT_ACK: &str = "launcher.heartbeat_ack";
 /// Launcher capability advertised by versions that answer
 /// `ServerToLauncher::Summarize` with a one-shot cheap-model call.
 pub const LAUNCHER_CAPABILITY_SUMMARIZE: &str = "launcher.summarize_v1";
+/// Backend supports fresh human checkpoint decisions and has enabled them.
+pub const SERVER_CAPABILITY_HUMAN_CHECKPOINTS: &str = "server.managed_human_checkpoints_v1";
 /// Backend capability advertised in `LauncherRegisterAck`: the backend
 /// accepts `LauncherToServer::SystemStats` frames between heartbeats, so a
 /// launcher may report resource usage every few seconds instead of only on
 /// the 30 s heartbeat. Launchers never send the frame without seeing it.
 pub const SERVER_CAPABILITY_SYSTEM_STATS: &str = "server.system_stats";
+pub const SERVER_CAPABILITY_DURABLE_LAUNCH: &str = "server.durable_launch";
+pub const SERVER_CAPABILITY_CONTINUATION_RECEIPTS: &str = "server.continuation_receipts";
+pub const SERVER_CAPABILITY_SCHEDULED_INPUT_RECEIPTS: &str = "server.scheduled_input_receipts";
 
 /// Default git-worktree branch shape for unnamed worktree launches:
 /// `session-<YYYYMMDD-HHMMSS>`. Single source of truth shared by the backend
@@ -976,11 +981,35 @@ impl PortalMessage {
         }])
     }
 
+    /// Build an audio message whose bytes are served at `url`.
+    pub fn audio_with_info(
+        media_type: String,
+        url: String,
+        file_path: Option<String>,
+        file_size: Option<u64>,
+    ) -> Self {
+        Self::with_content(vec![PortalContent::Audio {
+            media_type,
+            data: url,
+            file_path,
+            file_size,
+        }])
+    }
+
     /// Build a collapsible "portal features reminder" message — same envelope
     /// as text/image portal messages, rendered with a header bar and a
     /// click-to-expand body on the frontend.
     pub fn reminder(title: String, body: String) -> Self {
         Self::with_content(vec![PortalContent::Reminder { title, body }])
+    }
+
+    /// Store the original notice so secret redaction runs before its body is
+    /// wrapped for agent delivery, including when replaying an offline input.
+    pub fn automated_reminder(title: String, body: String) -> Self {
+        Self {
+            automated: true,
+            ..Self::reminder(title, body)
+        }
     }
 
     pub fn continuation_prompt(
@@ -1015,6 +1044,12 @@ impl PortalMessage {
     pub fn agent_facing_text(&self) -> Option<String> {
         match self.content.as_slice() {
             [PortalContent::Text { text }] if self.automated => Some(text.clone()),
+            [PortalContent::Reminder { body, .. }] if self.automated => {
+                // A user-supplied group goal may quote the closing tag. Keep
+                // the entire notice collapsed without changing CLI examples.
+                let body = body.replace("</system-reminder>", "&lt;/system-reminder&gt;");
+                Some(format!("<system-reminder>\n{body}\n</system-reminder>"))
+            }
             [PortalContent::AgentMessage {
                 from_agent_type,
                 from_session_id,
@@ -1142,6 +1177,17 @@ pub enum PortalContent {
         file_size: Option<u64>,
         #[serde(default)]
         source_type: Option<String>,
+    },
+    /// Audio displayed inline via `agent-portal show <file>`. Served from the
+    /// same on-disk store as video (`data` is `/api/media/{id}`), rendered as
+    /// an `<audio controls>` player with the same "media expired" fallback.
+    Audio {
+        media_type: String,
+        data: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_size: Option<u64>,
     },
     /// A legacy portable figure. Local active figure playback has been removed;
     /// the frontend renders the embedded poster as an inert transcript fallback.
@@ -1301,6 +1347,18 @@ impl std::fmt::Debug for PortalContent {
                 .field("file_path", file_path)
                 .field("file_size", file_size)
                 .field("source_type", source_type)
+                .finish(),
+            Self::Audio {
+                media_type,
+                data,
+                file_path,
+                file_size,
+            } => f
+                .debug_struct("Audio")
+                .field("media_type", media_type)
+                .field("data", data)
+                .field("file_path", file_path)
+                .field("file_size", file_size)
                 .finish(),
             Self::Figure {
                 data,

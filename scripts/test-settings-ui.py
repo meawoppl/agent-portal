@@ -74,7 +74,7 @@ async def main():
     try:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
-            for width in (1440, 390):
+            for width in (1440, 820, 390):
                 forward["public"] = False
                 state.update(fail_patch=False, fail_fetch=False)
                 page = await browser.new_page(viewport=dict(width=width, height=1000))
@@ -82,10 +82,24 @@ async def main():
                 page.on("pageerror", lambda e: errors.append(str(e)))
                 await page.route("**/api/**", api)
                 await page.goto(f"{base}/settings")
-                tabs = page.locator(".settings-tabs")
+                tabs = page.get_by_role("navigation", name="Settings", exact=True)
+                picker = tabs.get_by_role("combobox", name="Settings section")
+                groups = ["Personal", "Workspace", "Connections", "Access"]
+                if width <= 768:
+                    await expect(picker).to_be_visible()
+                    assert await picker.locator("optgroup").evaluate_all("(items) => items.map(i => i.label)") == groups
+                else:
+                    await expect(tabs.get_by_role("heading")).to_have_text(groups)
+                    await expect(tabs.get_by_role("link")).to_have_count(11)
+                async def choose(label):
+                    if width <= 768:
+                        slug = label.lower().replace(" ", "-")
+                        await picker.select_option(slug)
+                    else:
+                        await tabs.get_by_role("link", name=label).click()
                 for removed in ("Sounds", "Forwarding", "Health Timer"):
-                    await expect(tabs.get_by_role("button", name=removed, exact=True)).to_have_count(0)
-                await tabs.get_by_role("button", name="Sessions").click()
+                    await expect(tabs.get_by_role("link", name=removed, exact=True)).to_have_count(0)
+                await choose("Sessions")
                 await expect(page.get_by_role("columnheader", name="Forwards", exact=True)).to_be_visible()
                 row = page.locator(".session-row").filter(has_text="/home/test/site")
                 await expect(row.locator(".forwarding-url")).to_have_attribute("href", forward["url"])
@@ -108,7 +122,7 @@ async def main():
                 await expect(page.get_by_role("alert")).to_have_count(0)
                 await row.locator(".session-forwards").scroll_into_view_if_needed()
                 await page.screenshot(path=str(ROOT / f"builds/settings-sessions-{width}.png"))
-                await tabs.get_by_role("button", name="Appearance", exact=True).click()
+                await choose("Appearance")
                 await expect(page.get_by_role("heading", name="Health timer", exact=True)).to_be_visible()
                 interval = page.get_by_label("Reminder interval")
                 await interval.fill("45")
@@ -118,12 +132,27 @@ async def main():
                 await timer.get_by_role("button", name="Disabled").click()
                 await expect(timer.get_by_role("button", name="Enabled")).to_have_attribute("aria-pressed", "true")
                 await page.reload()
-                await page.locator(".settings-tabs").get_by_role("button", name="Appearance", exact=True).click()
+                assert urlparse(page.url).query == "tab=appearance"
+                await expect(page.get_by_role("heading", name="Appearance", exact=True)).to_be_visible()
+                await page.go_back()
+                await expect(page.get_by_role("columnheader", name="Forwards", exact=True)).to_be_visible()
+                if width <= 768:
+                    await expect(picker).to_have_value("sessions")
+                await page.go_forward()
+                if width <= 768:
+                    await expect(picker).to_have_value("appearance")
                 await expect(page.get_by_label("Reminder interval")).to_have_value("45")
                 await expect(page.get_by_label("Reminder message")).to_have_value("Stretch and rest your eyes")
                 await expect(page.locator(".health-settings-section button")).to_have_attribute("aria-pressed", "true")
                 await page.locator(".health-settings-section").scroll_into_view_if_needed()
                 await page.screenshot(path=str(ROOT / f"builds/settings-appearance-{width}.png"))
+                await page.goto(f"{base}/settings?tab=plugins")
+                if width <= 768:
+                    await expect(picker).to_have_value("plugins")
+                else:
+                    await expect(tabs.get_by_role("link", name="Plugins")).to_have_attribute("aria-current", "page")
+                await page.goto(f"{base}/settings?tab=unknown")
+                await expect(page.get_by_role("heading", name="Login methods")).to_be_visible()
                 assert not errors, errors
                 await page.close()
             await browser.close()

@@ -258,7 +258,6 @@ pub fn handle_agent_output(ctx: AgentOutputContext<'_>, frame: AgentOutputFrame)
                     session_name: String::new(),
                 });
         }
-        ctx.session_manager.queue_truncation(session_id);
         if let Some(seq) = seq {
             ctx.session_manager.record_ack_seq(session_id, seq);
             let _ = ctx.tx.send(ServerToProxy::OutputAck {
@@ -278,7 +277,8 @@ pub fn handle_agent_output(ctx: AgentOutputContext<'_>, frame: AgentOutputFrame)
     let scheduled_report = ctx
         .db_session_id
         .filter(|id| seq.is_some() && ctx.session_manager.tracks_scheduled_run(*id))
-        .and_then(|_| super::scheduled_report::from_output(effect.agent_type, &effect.content));
+        .and_then(|_| super::scheduled_report::from_output(effect.agent_type, &effect.content))
+        .map(|(id, status, summary)| (id, status, summary.to_owned()));
     if let Some(key) = ctx.session_key {
         ctx.session_manager.broadcast_to_web_clients(
             key,
@@ -322,15 +322,19 @@ pub fn handle_agent_output(ctx: AgentOutputContext<'_>, frame: AgentOutputFrame)
     }
     if let Some(session_id) = ctx.db_session_id.filter(|_| seq.is_some()) {
         // Receipt persistence is independent of transcript publication.
-        if let Some((id, status)) = scheduled_report {
+        if let Some((id, status, summary)) = scheduled_report {
             let stored = ctx
                 .db_pool
                 .get()
                 .map_err(crate::errors::AppError::from)
                 .and_then(|mut conn| {
-                    Ok(crate::scheduled_runs::record_report(
-                        &mut conn, session_id, id, status,
-                    )?)
+                    crate::scheduled_runs::record_report(
+                        &mut conn,
+                        session_id,
+                        id,
+                        status,
+                        Some(&summary),
+                    )
                 });
             if stored.is_err() {
                 warn!(

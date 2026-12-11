@@ -99,8 +99,10 @@ fn registration(
     launcher_id: Uuid,
     launcher_name: &str,
     auth_token: Option<String>,
+    daemon_epoch: Uuid,
 ) -> LauncherToServer {
     LauncherToServer::LauncherRegister {
+        daemon_epoch: Some(daemon_epoch),
         protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
         launcher_id,
         launcher_name: launcher_name.to_string(),
@@ -151,6 +153,7 @@ pub async fn run_launcher_loop(
     // an operator who fixes auth and then hits the launcher limit sees the new
     // guidance, not just "Still parked".
     let mut last_parked_reason: Option<ParkedReason> = None;
+    let daemon_epoch = Uuid::new_v4();
     let mut scheduler = Scheduler::new();
     let mut supervisor = LauncherConnectionSupervisor::default();
     let mut login_registry = crate::login_registry::LoginRegistry::new();
@@ -173,7 +176,8 @@ pub async fn run_launcher_loop(
                 let (mut ws_sender, mut ws_receiver) = conn.split();
 
                 // Send registration
-                let register = registration(launcher_id, launcher_name, auth_token.clone());
+                let register =
+                    registration(launcher_id, launcher_name, auth_token.clone(), daemon_epoch);
                 if ws_sender.send(register).await.is_err() {
                     warn!("Failed to send registration");
                     tokio::time::sleep(backoff).await;
@@ -272,7 +276,24 @@ pub async fn run_launcher_loop(
                 }
 
                 // RegisterAck alone does not authorize stale queued work.
+                let durable_launch = server_capabilities
+                    .iter()
+                    .any(|cap| cap == shared::SERVER_CAPABILITY_DURABLE_LAUNCH);
+                scheduler.set_durable_launch_epoch(durable_launch.then_some(daemon_epoch));
+                process_manager.managed_human_checkpoints = server_capabilities
+                    .iter()
+                    .any(|cap| cap == shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS);
+                scheduler.reconnect_continuations(
+                    server_capabilities
+                        .iter()
+                        .any(|cap| cap == shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS),
+                );
+                let scheduled_input_receipts = server_capabilities
+                    .iter()
+                    .any(|cap| cap == shared::SERVER_CAPABILITY_SCHEDULED_INPUT_RECEIPTS);
                 supervisor.reconnect();
+                supervisor.replay_durable_launches(durable_launch);
+                supervisor.replay_scheduled_inputs(scheduled_input_receipts);
 
                 // Background native reads return through this connection-owned
                 // queue so history copying never blocks heartbeats or controls.
@@ -310,6 +331,27 @@ pub async fn run_launcher_loop(
                     for request_id in supervisor.cancelled_launches() {
                         scheduler.clear_pending_launch(&request_id);
                     }
+                    let mut failed_cancel = false;
+                    for id in supervisor.cancelled_durable_launches() {
+                        let result = scheduler.durable_launch_result(id).unwrap_or_else(|| {
+                            scheduler.clear_pending_launch(&id);
+                            LauncherToServer::LaunchSessionResult {
+                                durable: true,
+                                request_id: id,
+                                success: false,
+                                session_id: None,
+                                pid: None,
+                                error: Some("Scheduled launch cancelled before spawn".into()),
+                            }
+                        });
+                        if ws_sender.send(result).await.is_err() {
+                            failed_cancel = true;
+                            break;
+                        }
+                    }
+                    if failed_cancel {
+                        break;
+                    }
                     let sched_dur = scheduler
                         .next_fire_duration()
                         .unwrap_or(Duration::from_secs(3600));
@@ -334,6 +376,16 @@ pub async fn run_launcher_loop(
                             match result {
                                 Some(Ok(msg)) => {
                                     supervisor.observe(&msg);
+                                    if matches!(&msg, ServerToLauncher::LaunchOperationReceipt {
+                                        result: shared::DurableLaunchResult::Retry, ..
+                                    } | ServerToLauncher::ContinuationReceipt {
+                                        receipt: shared::LauncherInputReceipt::Retry, ..
+                                    } | ServerToLauncher::ScheduledInputReceipt {
+                                        receipt: shared::LauncherInputReceipt::Retry, ..
+                                    }) {
+                                        warn!("Launcher operation receipt unavailable; reconciling after reconnect");
+                                        break;
+                                    }
                                     // A heartbeat echo proves the control socket
                                     // is live end-to-end; record it and arm the
                                     // watchdog. Handled here (not in
@@ -422,7 +474,7 @@ pub async fn run_launcher_loop(
 
                         // Scheduler: send pending prompts after delay
                         _ = &mut prompt_sleep, if supervisor.schedule_ready() => {
-                            supervisor.extend(scheduler_events::due_prompts(&mut scheduler));
+                            supervisor.extend(scheduler_events::due_prompts(&mut scheduler, scheduled_input_receipts));
                             if !supervisor.flush(async |frame| ws_sender.send(frame).await).await { break; }
                         }
 
@@ -452,7 +504,8 @@ mod tests {
     fn registration_wire_advertises_policy_gated_child_spawn() {
         // Exercise the actual registration producer rather than a hand-built
         // backend fixture: the CLI existed while the daemon omitted this flag.
-        let wire = serde_json::to_value(registration(Uuid::nil(), "test", None)).unwrap();
+        let wire =
+            serde_json::to_value(registration(Uuid::nil(), "test", None, Uuid::new_v4())).unwrap();
         assert_eq!(wire["type"], "LauncherRegister");
         assert!(
             wire["capabilities"]

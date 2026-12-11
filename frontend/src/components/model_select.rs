@@ -126,6 +126,13 @@ pub struct ModelSelectProps {
     /// inherits `.sched-field select`.
     #[prop_or_else(|| "launcher-select".to_string())]
     pub class: String,
+    #[prop_or_default]
+    pub id: Option<AttrValue>,
+    #[prop_or_default]
+    pub disabled: bool,
+    /// Require a concrete model when the caller cannot use the agent default.
+    #[prop_or_default]
+    pub required: bool,
 }
 
 /// A `<select>` whose options are the SDK model catalog for `agent_type`.
@@ -171,8 +178,13 @@ pub fn model_select(props: &ModelSelectProps) -> Html {
     };
 
     html! {
-        <select class={props.class.clone()} {onchange}>
+        <select id={props.id.clone()} class={props.class.clone()} disabled={props.disabled} required={props.required} {onchange}>
+            if !props.required {
             <option value="" selected={props.value.is_empty()}>{ "Agent default" }</option>
+            }
+            if !props.value.is_empty() && !catalog.iter().any(|(cli, _, _)| *cli == props.value) {
+                { option(&props.value, &format!("{} (saved model)", props.value)) }
+            }
             { options }
         </select>
     }

@@ -18,6 +18,17 @@ const ALL_POSITIONS: &[(RailPosition, &str)] = &[
 
 #[function_component(AppearancePanel)]
 pub fn appearance_panel() -> Html {
+    let pulse = use_state(crate::pages::dashboard::load_working_pulse);
+    let on_pulse = {
+        let pulse = pulse.clone();
+        Callback::from(move |event: InputEvent| {
+            let input: web_sys::HtmlInputElement = event.target_unchecked_into();
+            if let Ok(value) = input.value().parse::<u8>() {
+                crate::pages::dashboard::save_working_pulse(value);
+                pulse.set(value);
+            }
+        })
+    };
     let position = use_state(load_rail_position);
     let pill_width = use_state(load_pill_width);
     let on_pill_width = {
@@ -178,6 +189,16 @@ pub fn appearance_panel() -> Html {
             </div>
 
             <div class="appearance-setting">
+                <h3><label for="working-pulse">{ "Working session pulse" }</label></h3>
+                <p class="setting-description" id="working-pulse-help">{ "Pulse a session or group while an agent is working. Set to zero to turn it off." }</p>
+                <div class="pill-size-control">
+                    <input type="range" id="working-pulse" min="0" max="100" step="1" value={pulse.to_string()} oninput={on_pulse} aria-describedby="working-pulse-help"/>
+                    <div class="pill-size-labels"><span>{"Off"}</span><output for="working-pulse">{format!("{}%", *pulse)}</output><span>{"Strong"}</span></div>
+                    <div class="pill-size-preview" aria-hidden="true" style={crate::pages::dashboard::working_pulse_style(*pulse)}><span class="session-working">{"Working session"}</span></div>
+                </div>
+            </div>
+
+            <div class="appearance-setting">
                 <h3><label for="side-rail-width">{ "Side rail width" }</label></h3>
                 <p class="setting-description" id="side-rail-width-help">
                     { "How wide the session rail is when it sits on the left or right." }
@@ -234,13 +255,11 @@ pub fn appearance_panel() -> Html {
             </div>
 
             <div class="appearance-setting">
-                <h3>{ "Working groups (experimental)" }</h3>
+                <h3>{ "Working groups" }</h3>
                 <p class="setting-description">
-                    { "Show a groups strip on the desktop dashboard. A working \
-                       group lays several sessions out side by side as columns, \
-                       each headed by a short status line its agent maintains. \
-                       Off by default; the normal dashboard is unchanged while \
-                       no group is open." }
+                    { "Open working groups from the session rail or the mobile Sessions sheet. \
+                       Each group shows its lead conversation and worker cards. \
+                       On desktop, use Edit groups beside Launch Session to manage membership." }
                 </p>
                 <label class="toggle-label">
                     <input

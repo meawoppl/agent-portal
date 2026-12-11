@@ -156,13 +156,13 @@ fn render_upload_notice(notice: &UploadNotice<'_>, session_id: Uuid) -> Html {
                 <div class="user-text">{ render_markdown_for_session(&preserve_user_newlines(text), session_id) }</div>
             }
             <div class="upload-notice">
-                { for notice.files.iter().map(|(name, size)| html! {
+                { for notice.files.iter().map(|file| html! {
                     <div class="upload-attachment">
-                        { render_upload_preview(name, session_id) }
-                        <span class="upload-chip">
+                        { render_upload_preview(file.path, session_id) }
+                        <span class="upload-chip" title={file.path.to_string()}>
                             <span aria-hidden="true">{ "📎" }</span>
-                            <span class="upload-chip-name">{ *name }</span>
-                            <span class="upload-chip-size">{ *size }</span>
+                            <span class="upload-chip-name">{ file.name }</span>
+                            <span class="upload-chip-size">{ file.size }</span>
                         </span>
                     </div>
                 }) }

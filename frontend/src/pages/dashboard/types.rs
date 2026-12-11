@@ -329,12 +329,12 @@ pub fn save_group_by_host(enabled: bool) {
     save_bool_pref(SESSION_RAIL_GROUP_BY_HOST_STORAGE_KEY, enabled);
 }
 
-/// Storage key for the opt-in working-groups pane.
+/// Storage key for the working groups preference.
 const WORKING_GROUPS_STORAGE_KEY: &str = "claude-portal-working-groups";
 
-/// Load whether the working-groups pane is enabled (default: off).
+/// Load whether session navigation shows working groups (default: on).
 pub fn load_working_groups_enabled() -> bool {
-    load_bool_pref(WORKING_GROUPS_STORAGE_KEY)
+    storage_get(WORKING_GROUPS_STORAGE_KEY).as_deref() != Some("false")
 }
 
 /// Save the working-groups pane preference to localStorage.
@@ -363,6 +363,32 @@ pub fn save_pill_width(width: u16) {
             .clamp(COMPACT_PILL_WIDTH, ORIGINAL_PILL_WIDTH)
             .to_string(),
     );
+}
+
+const WORKING_PULSE_KEY: &str = "claude-portal-working-pulse";
+
+pub fn load_working_pulse() -> u8 {
+    storage_get(WORKING_PULSE_KEY)
+        .and_then(|value| value.parse::<u8>().ok())
+        .unwrap_or(25)
+        .min(100)
+}
+
+pub fn save_working_pulse(value: u8) {
+    storage_set(WORKING_PULSE_KEY, &value.min(100).to_string());
+}
+
+// Animate a translucent overlay independently of the pill's text and focus ring.
+pub fn working_pulse_style(value: u8) -> String {
+    let animation = if value == 0 {
+        "none"
+    } else {
+        "session-working-pulse"
+    };
+    format!(
+        "--working-pulse-opacity: {}; --working-pulse-animation: {animation}",
+        f32::from(value) * 0.003
+    )
 }
 
 /// Width of the session rail when it runs down the left or right side.

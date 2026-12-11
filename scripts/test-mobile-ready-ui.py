@@ -31,7 +31,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-async def exercise(browser, base, device, name):
+async def exercise(browser, base, device, name, groups_only):
     context = await browser.new_context(**device, service_workers='block')
     page = await context.new_page()
     errors, fetched, updates = [], [], []
@@ -47,7 +47,8 @@ async def exercise(browser, base, device, name):
     rows = {id: dict(session_id=id, reply_id=None, reply_at=None, preview='', unread=False,
                     needs_approval=False, working=False, connected=True, muted=False)
             for id in (A, B, C)}
-    rows[B].update(working=True)
+    rows[A]['working'] = groups_only
+    rows[B].update(working=not groups_only, needs_approval=groups_only)
     rows[C].update(needs_approval=True)
     async def api(route):
         nonlocal replace_before_ack
@@ -73,6 +74,14 @@ async def exercise(browser, base, device, name):
             return
         elif path == '/api/sessions':
             data = dict(sessions=sessions)
+        elif path == '/api/groups':
+            data = dict(groups=[
+                dict(id='00000000-0000-4000-8000-000000000009', name='Zeta team', lanes=[]),
+                dict(id='00000000-0000-4000-8000-000000000008', name='alpha team', lanes=[
+                    dict(session_id=A, role='lead'),
+                    dict(session_id=B, role='worker'),
+                ]),
+            ] if groups_only else [])
         elif path == '/api/config':
             data = dict(app_title='Agent Portal', server_version='2.15.1822', protocol_version=1)
         elif path == '/api/auth/me':
@@ -110,7 +119,58 @@ async def exercise(browser, base, device, name):
         route.on_message(receive)
     await page.route('**/api/**', api)
     await page.route_web_socket('**/ws/**', ws)
+    if groups_only:
+        await page.add_init_script("localStorage.setItem('claude-portal-working-groups', 'true')")
     await page.goto(f'{base}/dashboard?session={A}')
+    if groups_only:
+        current = page.locator('.ready-current')
+        await expect(current).to_contain_text('Portal dev', timeout=60000)
+        await current.tap()
+        sheet = page.get_by_role('dialog', name='Sessions')
+        pills = sheet.locator('.ready-group-pill')
+        await expect(pills).to_have_count(2)
+        await expect(sheet.locator('.ready-group-pill.session-working')).to_contain_text('alpha team')
+        assert await pills.first.evaluate("el => getComputedStyle(el, '::after').animationName") == 'session-working-pulse'
+        assert await pills.last.evaluate("el => getComputedStyle(el, '::after').animationName") == 'none'
+        await expect(sheet.locator('.ready-open').nth(0)).to_contain_text('alpha team')
+        await expect(sheet.locator('.ready-open').nth(1)).to_contain_text('Zeta team')
+        await expect(sheet.locator('.ready-open')).to_have_count(3)
+        await expect(sheet.locator('.ready-open').nth(2)).to_contain_text('Alignment Tools')
+        search = sheet.get_by_role('textbox', name='Find a group or session')
+        await search.fill('AstroPIC')
+        await expect(sheet.locator('.ready-open')).to_have_count(1)
+        await expect(sheet.locator('.ready-open')).to_contain_text('AstroPIC')
+        await search.clear()
+        await sheet.get_by_role('button', name='Ready · 2', exact=True).tap()
+        await expect(pills).to_have_count(0)
+        await expect(sheet.locator('.ready-open').filter(has_text='AstroPIC')).to_be_visible()
+        await sheet.get_by_role('button', name='All', exact=True).tap()
+        assert await pills.first.evaluate('(node) => node.getBoundingClientRect().height >= 44')
+        await pills.first.tap()
+        await expect(sheet).to_have_count(0)
+        await expect(current).to_contain_text('alpha team')
+        await expect(current).to_be_focused()
+        await expect(page.locator('.session-view-wrapper.group-lead')).to_be_visible()
+        await expect(page.locator('.worker-card')).to_contain_text('AstroPIC')
+        assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        await page.get_by_role('button', name='Close group').tap()
+        await expect(current).to_contain_text('Portal dev')
+        await current.tap()
+        await pills.nth(1).tap()
+        await expect(current).to_contain_text('Zeta team')
+        await expect(page.locator('.group-cards')).to_be_visible()
+        await expect(page.locator('.session-view-wrapper.group-lead')).to_have_count(0)
+        await page.get_by_role('button', name='Close group').tap()
+        await expect(current).to_contain_text('Portal dev')
+        await current.tap()
+        await pills.first.tap()
+        await page.locator('.worker-card').tap()
+        await expect(current).to_contain_text('AstroPIC')
+        await expect(page.locator('.group-cards')).to_have_count(0)
+        assert not errors, errors
+        await context.close()
+        print(f'PASS {name}: alphabetical group pills, touch targets, lead and leadless opening, close and worker navigation')
+        return
     await expect(page.get_by_role('button', name='Ready sessions: 1', exact=True)).to_be_visible(timeout=60000)
     # Mobile Chromium can include overflowing content in innerWidth
     # while CSS still matches the phone viewport. A keyboard-height resize
@@ -331,7 +391,7 @@ async def exercise(browser, base, device, name):
     await context.close()
     print(f'PASS {name}: notification routing without reload, overflow-safe mobile layout, breakpoint changes, background completion, queue, approval, mute, precise receipt, draft, reload, narrow viewport, settings releases presence, setup guidance, settings draft, round-robin Next, retained reply acknowledgment, stale acknowledgment, retry, session menu')
 
-async def main(selected):
+async def main(selected, groups_only):
     server = http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(ROOT/'frontend/dist')))
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:
@@ -340,7 +400,7 @@ async def main(selected):
                 if selected not in ('all', name):
                     continue
                 browser = await engine.launch()
-                await exercise(browser, f'http://127.0.0.1:{server.server_port}', p.devices[device], name)
+                await exercise(browser, f'http://127.0.0.1:{server.server_port}', p.devices[device], name, groups_only)
                 await browser.close()
     finally:
         server.shutdown()
@@ -348,4 +408,6 @@ async def main(selected):
 if __name__=='__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser', choices=['all', 'android', 'iphone'], default='all')
-    asyncio.run(main(parser.parse_args().browser))
+    parser.add_argument('--groups-only', action='store_true')
+    args = parser.parse_args()
+    asyncio.run(main(args.browser, args.groups_only))

@@ -723,19 +723,35 @@ pub(crate) fn display_session_id(
     }
 }
 
+/// Resolve a target session from an id, a unique id prefix, or (when no id
+/// matches) its exact session name, compared case-insensitively.
 pub(crate) fn resolve_session_id(
     input: &str,
     sessions: &[shared::api::AgentSessionInfo],
 ) -> Result<uuid::Uuid> {
-    let prefix = normalize_session_id_prefix(input)?;
-    let matches = sessions
-        .iter()
-        .filter(|session| shared::uuid_matches_prefix(&session.id, &prefix))
-        .collect::<Vec<_>>();
+    let id_matches = match normalize_session_id_prefix(input) {
+        Ok(prefix) => sessions
+            .iter()
+            .filter(|session| shared::uuid_matches_prefix(&session.id, &prefix))
+            .collect::<Vec<_>>(),
+        Err(_) if !input.trim().is_empty() => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let matches = if id_matches.is_empty() {
+        sessions
+            .iter()
+            .filter(|session| session.session_name.eq_ignore_ascii_case(input.trim()))
+            .collect()
+    } else {
+        id_matches
+    };
 
     match matches.as_slice() {
         [session] => Ok(session.id),
-        [] => Err(anyhow!("no session id matches `{}`", input.trim())),
+        [] => Err(anyhow!(
+            "no session id or name matches `{}`; run `agent-portal message list` to see your sessions",
+            input.trim()
+        )),
         matches => {
             let ids = matches
                 .iter()
@@ -743,7 +759,7 @@ pub(crate) fn resolve_session_id(
                 .collect::<Vec<_>>()
                 .join(", ");
             Err(anyhow!(
-                "session id prefix `{}` is ambiguous; use more characters or a full id (matches: {})",
+                "`{}` is ambiguous; use a longer id prefix or a full id (matches: {})",
                 input.trim(),
                 ids
             ))
@@ -1076,6 +1092,41 @@ mod tests {
             assert_eq!(classify_status(status, true), RetryDecision::Stop);
             assert_eq!(classify_status(status, false), RetryDecision::Stop);
         }
+    }
+
+    #[test]
+    fn resolve_session_id_falls_back_to_an_exact_session_name() {
+        let mut lead = session("12345678-0000-0000-0000-000000000000");
+        lead.session_name = "p9-lead".into();
+        let mut worker = session("abcdef12-0000-0000-0000-000000000000");
+        worker.session_name = "ap-codex".into();
+        let sessions = vec![lead, worker];
+
+        assert_eq!(
+            resolve_session_id("P9-Lead", &sessions).expect("resolved by name"),
+            sessions[0].id
+        );
+        // Hex-looking input still means an id prefix first.
+        assert_eq!(
+            resolve_session_id("abc", &sessions).expect("resolved by id"),
+            sessions[1].id
+        );
+        let err = resolve_session_id("p9", &sessions)
+            .expect_err("names must match exactly")
+            .to_string();
+        assert!(err.contains("agent-portal message list"), "{err}");
+    }
+
+    #[test]
+    fn resolve_session_id_rejects_ambiguous_names() {
+        let mut first = session("12345678-0000-0000-0000-000000000000");
+        first.session_name = "worker".into();
+        let mut second = session("abcdef12-0000-0000-0000-000000000000");
+        second.session_name = "worker".into();
+        let err = resolve_session_id("worker", &[first, second])
+            .expect_err("two sessions share the name")
+            .to_string();
+        assert!(err.contains("ambiguous"), "{err}");
     }
 
     #[test]

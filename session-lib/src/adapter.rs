@@ -92,6 +92,7 @@ pub enum AgentOutput {
 /// [`crate::io::PermissionResponse`], minus the concrete `claude_codes` types.
 #[derive(Debug, Clone, Default)]
 pub struct PermissionDecision {
+    pub human_decision: Option<shared::HumanDecision>,
     /// Whether to allow the tool use.
     pub allow: bool,
     /// Optional modified input (for edit suggestions).
@@ -184,6 +185,10 @@ impl AgentOutputClassifier for ClaudeAdapter {
             // verbatim, matching `next_event`'s fall-through.
             ClaudeOutput::ControlRequest(ref req) => {
                 if let ControlRequestPayload::CanUseTool(ref tool_req) = req.request {
+                    // Claude has already ended the turn and will not wait for a reply.
+                    if tool_req.non_blocking == Some(true) {
+                        return vec![AgentOutput::Noop];
+                    }
                     let suggestions = tool_req
                         .permission_suggestions
                         .iter()
@@ -503,6 +508,21 @@ mod tests {
             }
             other => panic!("expected PermissionRequest, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn classify_non_blocking_can_use_tool_does_not_request_permission() {
+        let raw = json!({
+            "type": "control_request",
+            "request_id": "perm-informational",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Write",
+                "input": {},
+                "non_blocking": true
+            }
+        });
+        assert_eq!(ClaudeAdapter.classify(raw), vec![AgentOutput::Noop]);
     }
 
     #[test]

@@ -180,15 +180,13 @@ pub(super) fn take(
         .map_err(|_| AppError::Forbidden)?;
     let challenge: Challenge = serde_json::from_slice(&decoded).map_err(|_| AppError::Forbidden)?;
     let age = chrono::Utc::now().timestamp() - challenge.created_at;
-    let current = cookies
-        .signed(&state.cookie_key)
-        .get(SESSION_COOKIE_NAME)
-        .ok_or(AppError::Forbidden)?;
+    let current = crate::auth::web_session::user_id(cookies, &state.cookie_key)
+        .map_err(|_| AppError::Forbidden)?;
     if crate::secrets::auth::browser_context(cookies, state).as_deref()
         != Some(challenge.browser.as_str())
         || challenge.nonce != nonce
         || challenge.provider != provider.key
-        || current.value() != challenge.user.to_string()
+        || current != challenge.user
         || !(0..=600).contains(&age)
     {
         return Err(AppError::Forbidden);
@@ -277,7 +275,7 @@ mod tests {
         let state = Arc::new(state);
         let jar = Cookies::default();
         jar.signed(&state.cookie_key)
-            .add(Cookie::new(SESSION_COOKIE_NAME, user.id.to_string()));
+            .add(crate::auth::web_session::cookie(user.id, true));
         let cookie = jar
             .list()
             .iter()
@@ -391,7 +389,7 @@ mod tests {
         assert!(take(&oauth::GOOGLE, &state, &cookies, Some(&value.nonce)).is_err());
         cookies
             .signed(&state.cookie_key)
-            .add(Cookie::new(SESSION_COOKIE_NAME, user.to_string()));
+            .add(crate::auth::web_session::cookie(user, true));
         assert!(take(&oauth::GITHUB, &state, &cookies, Some(&value.nonce)).is_err());
         assert!(take(
             &oauth::GOOGLE,

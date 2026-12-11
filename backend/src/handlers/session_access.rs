@@ -139,6 +139,49 @@ pub fn verify_session_mutator(
         .ok_or(AppError::NotFound("Session not found"))
 }
 
+/// Hold the authority used by a managed decision through its claim transaction.
+/// A role update or removal committed before the lock is checked is observed;
+/// one racing an accepted decision waits until the audit receipt commits.
+pub(crate) fn lock_checkpoint_mutator(
+    conn: &mut diesel::PgConnection,
+    session: Uuid,
+    actor: Uuid,
+) -> QueryResult<bool> {
+    use crate::schema::{session_members, sessions, users};
+    let active = users::table
+        .find(actor)
+        .filter(users::disabled.eq(false))
+        .select(users::id)
+        .for_share()
+        .first::<Uuid>(conn)
+        .optional()?;
+    if active.is_none() {
+        return Ok(false);
+    }
+    let owner = sessions::table
+        .find(session)
+        .select(sessions::user_id)
+        .for_share()
+        .first::<Uuid>(conn)
+        .optional()?;
+    match owner {
+        None => Ok(false),
+        Some(id) if id == actor => Ok(true),
+        Some(_) => {
+            let role = session_members::table
+                .filter(session_members::session_id.eq(session))
+                .filter(session_members::user_id.eq(actor))
+                .select(session_members::role)
+                .for_share()
+                .first::<String>(conn)
+                .optional()?;
+            Ok(role
+                .and_then(|role| role.parse::<SessionRole>().ok())
+                .is_some_and(SessionRole::can_mutate))
+        }
+    }
+}
+
 /// WebSocket-facing check: returns true if the user may mutate the session.
 ///
 /// Re-queried on each mutating message rather than cached on the connection
@@ -263,6 +306,64 @@ mod db_tests {
             owner_result.is_ok(),
             "owner (via sessions.user_id) should be allowed without a member row"
         );
+    }
+
+    #[tokio::test]
+    async fn agent_message_media_and_document_routes_enforce_editor_access() {
+        use axum::{
+            body::Body,
+            http::{header, Request, StatusCode},
+        };
+        use tower::ServiceExt;
+
+        let Some(pool) = crate::test_support::shared_pool() else {
+            return;
+        };
+        let state = std::sync::Arc::new(crate::test_support::test_app_state(pool.clone()));
+        let mut conn = pool.get().unwrap();
+        let owner = crate::test_support::insert_user(&mut conn, "owner");
+        let member = crate::test_support::insert_user(&mut conn, "member");
+        let session = make_session(&mut conn, owner.id);
+        add_member(&mut conn, session.id, member.id, "viewer");
+        let jar = tower_cookies::Cookies::default();
+        jar.signed(&state.cookie_key)
+            .add(crate::auth::web_session::cookie(member.id, true));
+        let cookie = jar.get(shared::protocol::SESSION_COOKIE_NAME).unwrap();
+        let signed = format!("{}={}", cookie.name(), cookie.value());
+        let app = crate::routes::build_router(state).unwrap();
+
+        for (suffix, content_type, body) in [
+            ("message", "application/json", r#"{"message":"hello"}"#),
+            ("media", "image/png", "data"),
+            ("document", "application/json", r#"{"markdown":"notes"}"#),
+        ] {
+            let request = Request::post(format!("/api/agent/sessions/{}/{suffix}", session.id))
+                .header(header::COOKIE, &signed)
+                .header(header::CONTENT_TYPE, content_type)
+                .body(Body::from(body))
+                .unwrap();
+            assert_eq!(
+                app.clone().oneshot(request).await.unwrap().status(),
+                StatusCode::NOT_FOUND,
+                "{suffix}"
+            );
+        }
+        use crate::schema::session_members;
+        diesel::update(
+            session_members::table
+                .filter(session_members::session_id.eq(session.id))
+                .filter(session_members::user_id.eq(member.id)),
+        )
+        .set(session_members::role.eq("editor"))
+        .execute(&mut conn)
+        .unwrap();
+        let request = Request::post(format!("/api/agent/sessions/{}/document", session.id))
+            .header(header::COOKIE, &signed)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"markdown":"notes"}"#))
+            .unwrap();
+        assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
+        cleanup(&mut conn, session.id, &[owner.id, member.id]);
     }
 
     #[test]

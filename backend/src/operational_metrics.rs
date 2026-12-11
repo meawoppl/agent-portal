@@ -36,6 +36,109 @@ static ARCHIVE_LAST_RUN: AtomicU64 = AtomicU64::new(0);
 static RETENTION_LAST_RUN: AtomicU64 = AtomicU64::new(0);
 static OPEN_SOCKETS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
+/// Cumulative process counters. Reading the admin endpoint must never drain
+/// the minute windows consumed by the existing health logger.
+#[derive(Default)]
+struct Counters {
+    proxy_resumes: AtomicU64,
+    proxy_register_failures: AtomicU64,
+    archive_completed: AtomicU64,
+    archive_session_failures: AtomicU64,
+    archive_pass_failures: AtomicU64,
+    retention_deleted: AtomicU64,
+    retention_requeued: AtomicU64,
+    retention_pass_failures: AtomicU64,
+}
+static TOTALS: std::sync::LazyLock<Counters> = std::sync::LazyLock::new(Counters::default);
+
+pub(crate) fn proxy_registration(success: bool, resuming: bool) {
+    if !success {
+        TOTALS.proxy_register_failures.fetch_add(1, Relaxed);
+    } else if resuming {
+        TOTALS.proxy_resumes.fetch_add(1, Relaxed);
+    }
+}
+
+pub(crate) fn archive_result(result: Option<(usize, usize)>) {
+    match result {
+        Some((archived, failed)) => {
+            TOTALS.archive_completed.fetch_add(archived as u64, Relaxed);
+            TOTALS
+                .archive_session_failures
+                .fetch_add(failed as u64, Relaxed);
+        }
+        None => {
+            TOTALS.archive_pass_failures.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+pub(crate) fn retention_result(result: Option<(usize, usize)>) {
+    match result {
+        Some((deleted, requeued)) => {
+            TOTALS.retention_deleted.fetch_add(deleted as u64, Relaxed);
+            TOTALS
+                .retention_requeued
+                .fetch_add(requeued as u64, Relaxed);
+        }
+        None => {
+            TOTALS.retention_pass_failures.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct OperationalStats {
+    db_pool_pending_checkouts: usize,
+    pending_input_rows: i64,
+    pending_input_rows_truncated: bool,
+    proxy_resumes_total: u64,
+    proxy_registration_failures_total: u64,
+    archived_sessions_total: u64,
+    archive_session_failures_total: u64,
+    archive_pass_failures_total: u64,
+    retention_deleted_messages_total: u64,
+    retention_requeued_sessions_total: u64,
+    retention_pass_failures_total: u64,
+    archive_last_started_unix_s: u64,
+    retention_last_started_unix_s: u64,
+}
+
+/// Cap the scan during an outage, when the backlog is largest and the
+/// database has the least spare capacity for monitoring queries.
+pub(crate) fn operational_stats(
+    state: &crate::AppState,
+) -> Result<OperationalStats, crate::errors::AppError> {
+    use diesel::prelude::*;
+    #[derive(QueryableByName)]
+    struct Backlog {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        count: i64,
+    }
+    const LIMIT: i64 = 10_000;
+    let count = diesel::sql_query(
+        "SELECT count(*) AS count FROM (SELECT 1 FROM pending_inputs LIMIT $1) AS backlog",
+    )
+    .bind::<diesel::sql_types::BigInt, _>(LIMIT + 1)
+    .get_result::<Backlog>(&mut state.conn()?)?
+    .count;
+    Ok(OperationalStats {
+        db_pool_pending_checkouts: state.db_pool.pending_checkouts(),
+        pending_input_rows: count.min(LIMIT),
+        pending_input_rows_truncated: count > LIMIT,
+        proxy_resumes_total: TOTALS.proxy_resumes.load(Relaxed),
+        proxy_registration_failures_total: TOTALS.proxy_register_failures.load(Relaxed),
+        archived_sessions_total: TOTALS.archive_completed.load(Relaxed),
+        archive_session_failures_total: TOTALS.archive_session_failures.load(Relaxed),
+        archive_pass_failures_total: TOTALS.archive_pass_failures.load(Relaxed),
+        retention_deleted_messages_total: TOTALS.retention_deleted.load(Relaxed),
+        retention_requeued_sessions_total: TOTALS.retention_requeued.load(Relaxed),
+        retention_pass_failures_total: TOTALS.retention_pass_failures.load(Relaxed),
+        archive_last_started_unix_s: ARCHIVE_LAST_RUN.load(Relaxed),
+        retention_last_started_unix_s: RETENTION_LAST_RUN.load(Relaxed),
+    })
+}
+
 pub(crate) fn record_request(status: u16, elapsed: Duration) {
     let mut window = WINDOW
         .lock()

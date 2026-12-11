@@ -1,8 +1,8 @@
 # Native build profile and cache experiments
 
-The production `release` profile remains size-focused (`opt-level = "z"`, fat
-LTO, one codegen unit). These experiments do not change the frontend's optimized
-Trunk/wasm-opt pipeline or adopt a native profile without measurements.
+The November profile sweep used the then-current size-focused release profile.
+The December transfer benchmark below uses the current native release profile
+(optimization level 3, fat LTO, one codegen unit).
 
 ## Reproduce
 
@@ -174,7 +174,7 @@ thin-3 dependencies, and consumes 23.20 seconds of local pack/unpack versus 7.32
 Its lower build time is confounded by CPU/image differences and the bundled
 incremental/retention changes. This does not prove a net hosted-cache win.
 
-**#2449 remains open.** Its acceptance criterion is a representative net
+**The November run left #2449 open.** Its acceptance criterion was a representative net
 end-to-end improvement. Network transfer, fresh-checkout timestamp invalidation,
 and eviction costs were not measured, and existing cache quota has no safe
 headroom. Production cache policy is unchanged.
@@ -205,9 +205,9 @@ library/binary. Asset compression/embedding is material on this tested revision.
 The measurements predate #2456's metadata boundary and #2459's media embedding
 changes, so a future adoption decision must rebaseline current main.
 
-## Next cache experiment
+## November follow-up criteria
 
-Issue #2449 remains open. Before adopting retained native targets, establish
+The November follow-up called for the following comparison. Before adopting retained native targets, establish
 explicit shared-cache headroom without evicting existing production entries or
 silently increasing billed limits. Then test current main after #2456/#2459 on
 fresh hosted checkouts: source-identical new commits, backend changes and
@@ -218,3 +218,76 @@ compression and eviction alongside build time, verify each binary's own fresh
 identity and contents, and compare incremental/full-workspace retention against
 matching non-incremental/dependency-only and non-incremental/workspace controls.
 Choose a policy only from the net end-to-end result.
+
+## December hosted transfer benchmark
+
+Dispatch the **Native Build Benchmark** workflow with `transfer=true`. The
+three scenario jobs each compare all three retention policies on the same
+Ubuntu runner and Rust toolchain. Every policy begins with an empty
+`CARGO_TARGET_DIR` and a pre-fetched locked registry. A new clone at the same
+absolute path supplies fresh source timestamps for the restored build.
+Production cache quota remains available to the existing CI workflows. The
+benchmark uses Actions workflow artifacts for transport and removes its large
+archives once measured.
+
+The unchanged case advances the Git commit without changing source bytes.
+The backend case changes the served title. The frontend case adds a file to
+the embedded distribution. A live backend verifies its version, revision,
+title and changed asset. The fixture is deliberately small to isolate native
+CI work from WASM compilation and production-scale asset compression.
+
+The dependency control removes workspace packages before packing the target.
+The workspace control retains them with incremental compilation disabled.
+The incremental control retains the whole target with incremental compilation
+enabled. All use the same release profile. Immutable archive names include
+the source commit. Before requesting its seed archive, each consumer derives
+the compatibility prefix independently from toolchain and host target, runner
+OS/architecture/image, build profile, flags, policy, lockfile and manifests.
+The benchmark explicitly selects the compatible ancestor within its own run.
+
+Each `transfer-results-*` artifact contains phase timestamps and correctness
+receipts. Run `python3 scripts/benchmarks/summarize-transfer.py DIRECTORY`
+on the extracted scenario directory to reproduce the table. Total time
+includes downloading, unpacking, Cargo, pruning, packing and uploading the
+new archive. Smoke checks, source checkout and registry bootstrap are timed
+outside this total. Transfer timings include Actions step overhead.
+
+These are fresh worktrees on the same Linux VM, so filesystem caches and the
+prefetched Cargo registry can stay warm. Policies run in a fixed order.
+Artifact-service timings measure that transport directly. The shared Actions
+cache can have different transfer costs and an independent eviction policy.
+
+The [hosted run](https://github.com/meawoppl/agent-portal/actions/runs/48425101870)
+used benchmark commit `4645b6a2`. All tested binaries served the expected
+commit hash and version. The backend edit changed the served title and the
+frontend edit returned the newly embedded bytes. The [phase measurements and
+identity receipts](native-transfer-results.csv) preserve unrounded byte counts
+and timings rounded to hundredths of a second after the workflow artifacts expire.
+
+| Restored scenario | Dependencies | Workspace | Incremental workspace |
+|---|---:|---:|---:|
+| Unchanged source, new commit | 639.88 s | 641.17 s | 653.65 s |
+| Backend edit | 460.88 s | 499.51 s | 462.71 s |
+| Frontend edit | 510.54 s | 522.70 s | 520.68 s |
+
+The backend edit saved 22.95 seconds of Cargo time with incremental retention.
+Downloading, unpacking, repacking and uploading consumed the savings, leaving
+the incremental build 1.83 seconds slower overall. On the frontend edit the
+incremental control saved 19.40 seconds of Cargo time but took 10.14 seconds
+longer overall.
+
+On both changed-source builds, the incremental successor snapshot was about
+1,475 MiB, versus 562–563 MiB for dependencies. A single such snapshot would
+occupy roughly 14% of a 10 GiB cache. The repository's storage-limit API
+reported 10 GB and the usage API reported 10,800,848,593 bytes across 16
+entries before dispatch. No experimental archives occupied this cache. The
+benchmark deletes its own temporary transport artifacts after each policy.
+
+**Decision for #2449. Keep production dependency-only retention.** It recorded
+the shortest complete restored build in every scenario, with the smallest
+archive. All 18 cold/restored runs passed their identity and content checks.
+The 1.83-second backend gap is small enough to fall within run-to-run noise.
+These single paired samples give no basis for spending roughly 2.6 times the
+storage per updated target. A persistent runner could avoid transporting that
+target and keep source timestamps stable. Reconsider it separately if measured
+native build time justifies the operational and isolation costs.

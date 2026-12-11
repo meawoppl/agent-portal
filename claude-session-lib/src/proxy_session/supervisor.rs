@@ -318,6 +318,24 @@ async fn run_single_connection<A: Agent>(session: &mut SessionState<'_, A>) -> C
         Err(RegisterError::Rejected) => return ConnectionResult::RegistrationRejected,
     };
 
+    // A new socket starts a new approval generation. Only a request still
+    // held by this live native process can be reissued after reconnect.
+    if let Some(p) = session.claude_session.pending_permission() {
+        let request = ProxyToServer::PermissionRequest {
+            request_id: p.request_id.clone(),
+            tool_name: p.tool_name.clone(),
+            input: p.input.clone(),
+            permission_suggestions: p
+                .suggestions
+                .iter()
+                .filter_map(|s| serde_json::from_value(s.clone()).ok())
+                .collect(),
+        };
+        if conn.send(request).await.is_err() {
+            return ConnectionResult::Disconnected(Duration::ZERO);
+        }
+    }
+
     // Look up PR URL, repo URL, and the repo's open PRs for the current branch
     // and send as the initial SessionUpdate (so the pill populates immediately).
     let repo_url = get_repo_url(&session.config.working_directory);

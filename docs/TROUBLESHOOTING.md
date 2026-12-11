@@ -568,3 +568,9 @@ Expected credential rejections are now `WARN Bearer token rejected`, replacing
 `ERROR JWT verification failed` and the old revoked/expired-token messages.
 Database verification failures remain errors. Update alert rules that matched
 the old authentication severity or text; the rejection is still visible.
+
+### Operational counters
+
+Administrators can read `GET /api/admin/operations` using their ordinary admin session. The response reports the pool checkout backlog and counts pending input rows up to 10,000. When more exist, `pending_input_rows_truncated` is true. The remaining counters are local to each backend process and reset when it restarts. Scraping this endpoint does not reset them.
+
+`proxy_resumes_total` counts successful registrations marked as resuming. `proxy_registration_failures_total` counts failed registrations. Archive counters distinguish individual session failures from a failed sweep. Retention reports deleted messages, sessions requeued for another pass (including budget exhaustion), and failed passes. The archive and retention start timestamps are Unix seconds, with zero meaning the sweep has not started in this process.

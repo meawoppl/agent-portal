@@ -293,6 +293,14 @@ async fn run_shim_loop(
                 // so the portal shows an interactive approval dialog. Other control
                 // request kinds (hooks, mcp, init) are skipped.
                 Some(ClaudeOutput::ControlRequest(req)) => {
+                    // Claude won't wait for these requests, so leave the prompt usable.
+                    if matches!(
+                        &req.request,
+                        ControlRequestPayload::CanUseTool(tool) if tool.non_blocking == Some(true)
+                    ) {
+                        continue;
+                    }
+
                     let mut perms = permissions_for_reader.lock().await;
                     perms.insert(req.request_id.clone(), PermissionState::Pending);
                     debug!("Tracking permission request: {}", req.request_id);

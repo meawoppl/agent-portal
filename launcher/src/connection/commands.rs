@@ -162,6 +162,7 @@ pub(super) async fn handle_message(
 ) {
     match msg {
         ServerToLauncher::LaunchSession {
+            launch_epoch,
             plugin_selection,
             history_restore,
             request_id,
@@ -179,8 +180,24 @@ pub(super) async fn handle_message(
             fork_point_turn_id,
             ..
         } => {
+            let durable = launch_epoch.is_some();
+            if durable {
+                if launch_epoch != scheduler.durable_launch_epoch() {
+                    warn!(%request_id, "Ignoring durable launch for a different daemon epoch");
+                    return;
+                }
+                if let Some(result) = scheduler.durable_launch_result(request_id) {
+                    let _ = ws_sender.send(result).await;
+                    return;
+                }
+            }
+
             // Check if this is a scheduler-owned launch.
             let pending_launch = scheduler.get_pending_launch_info(&request_id);
+            if durable && pending_launch.is_none() {
+                warn!(%request_id, "Ignoring a retired durable launch");
+                return;
+            }
             let (resume_session_id, scheduled_task_id, scheduler_owned) =
                 if let Some(info) = pending_launch.as_ref() {
                     let scheduled_task_id = match info.kind {
@@ -232,24 +249,20 @@ pub(super) async fn handle_message(
                         prompt,
                     }) = launch_kind
                     {
-                        let inject = LauncherToServer::InjectInput {
+                        for frame in super::scheduler_events::continuation_delivery_frames(
+                            scheduler,
+                            continuation_id,
                             session_id,
-                            content: prompt,
-                            scheduled_run_id: None,
-                        };
-                        if ws_sender.send(inject).await.is_err() {
-                            warn!("Failed to send relaunched continuation InjectInput");
-                        } else {
-                            let fired = LauncherToServer::ContinuationFired {
-                                continuation_id,
-                                session_id,
-                            };
-                            if ws_sender.send(fired).await.is_err() {
-                                warn!("Failed to send relaunched ContinuationFired");
+                            prompt,
+                        ) {
+                            if ws_sender.send(frame).await.is_err() {
+                                warn!("Failed to send relaunched continuation");
+                                break;
                             }
                         }
                     }
                     LauncherToServer::LaunchSessionResult {
+                        durable,
                         request_id,
                         success: true,
                         session_id: Some(session_id),
@@ -263,6 +276,7 @@ pub(super) async fn handle_message(
                         scheduler.clear_pending_launch(&request_id);
                     }
                     LauncherToServer::LaunchSessionResult {
+                        durable,
                         request_id,
                         success: false,
                         session_id: None,
@@ -271,6 +285,9 @@ pub(super) async fn handle_message(
                     }
                 }
             };
+            if durable {
+                scheduler.remember_durable_launch_result(request_id, response.clone());
+            }
 
             if ws_sender.send(response).await.is_err() {
                 warn!("Failed to send launch session result");
@@ -294,6 +311,23 @@ pub(super) async fn handle_message(
         ServerToLauncher::PauseSession { session_id } => {
             info!("Pause request for session {}", session_id);
             process_manager.stop(&session_id).await;
+        }
+        ServerToLauncher::LaunchOperationReceipt { request_id, result } => {
+            scheduler.retire_durable_launch(request_id);
+            info!(%request_id, ?result, "Received durable launch result");
+        }
+        ServerToLauncher::ScheduledInputReceipt {
+            operation_id,
+            receipt,
+        } => {
+            info!(%operation_id, ?receipt, "Received scheduled input receipt");
+        }
+        ServerToLauncher::ContinuationReceipt {
+            continuation_id,
+            receipt,
+        } => {
+            scheduler.received_continuation_receipt(continuation_id);
+            info!(%continuation_id, ?receipt, "Received continuation input receipt");
         }
         ServerToLauncher::ContinuationSync { continuations } => {
             scheduler.update_continuations(continuations);

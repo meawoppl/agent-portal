@@ -368,3 +368,18 @@ uv run --with playwright python scripts/benchmark-transcript.py \
   --build-profile dev --label "current dev, long text" --text-repeat 512 \
   --repeat 3 --output builds/transcript-benchmark-long.json
 ```
+
+### December 9 long-text and replay measurements
+
+Fixture version 4 checks the focused composer, its unsent draft and selected text after a full window replacement. It also checks that a view initially at the tail returns to the bottom after replay. The typed row, grouping and retained-window checks run on both batches.
+
+Both development builds ran in Chromium 159.0.8154.6 at 1440 × 1000 on the same shared Linux x86-64 host. Each sample used a fresh browser context for hydration and the same page for replay. Each of the 100 messages contained 512 repetitions of the text fixture. Values are medians of three samples in milliseconds.
+
+| Build | Thinking markers | Hydration | Replay | DOM nodes |
+|---|---:|---:|---:|---:|
+| 95f9f89a | 0 | 1600 | 2470 | 968 |
+| 95f9f89a | 5000 | 2069 | 2064 | 972 |
+| 769e9fed | 0 | 1341 | 1644 | 968 |
+| 769e9fed | 5000 | 2027 | 1943 | 972 |
+
+Five thousand markers add four nodes to the retained transcript. All twelve samples passed the behavior checks. The measured node counts support keeping the existing grouping and 100-message window. Host activity overlapped the measurements, and these development-build timings do not isolate a rendering change or establish production latency. [Baseline samples](benchmarks/transcript-95f9f89a-dev-long.json) · [Main samples](benchmarks/transcript-769e9fed-dev-long.json)

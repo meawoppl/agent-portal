@@ -26,7 +26,7 @@ AWAITING = re.compile(r'\bawaiting\b')
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
-        if urlparse(self.path).path == '/dashboard':
+        if urlparse(self.path).path in ('/dashboard', '/settings'):
             self.path = '/index.html'
         super().do_GET()
 
@@ -48,6 +48,7 @@ async def exercise(browser, base, name):
     rows = {id: dict(session_id=id, reply_id=None, reply_at=None, preview='', unread=False,
                     needs_approval=False, working=False, connected=True, muted=False)
             for id in (A, B, C)}
+    rows[A]['working'] = True
     rows[B].update(reply_id=READ_REPLY, reply_at=AT+'Z', preview='Already read')
     rows[C].update(reply_id=UNREAD_REPLY, reply_at=AT+'Z', preview='New response', unread=True)
 
@@ -109,6 +110,7 @@ async def exercise(browser, base, name):
     await expect(page.locator(f'[data-rendered-reply="{READ_REPLY}"]')).to_have_count(1, timeout=15000)
     await expect(pill(B)).not_to_have_class(AWAITING)
     await expect(pill(C)).to_have_class(AWAITING)
+    assert await pill(B).evaluate('el => getComputedStyle(el).borderColor') == await pill(C).evaluate('el => getComputedStyle(el).borderColor')
     await expect(page).to_have_title('(1) Agent Portal')
     assert not any(req.get('seen_reply_id') for _, req in updates), 'background hydration must not read replies'
 
@@ -146,6 +148,23 @@ async def exercise(browser, base, name):
     fail_feed = False
     await expect(pill(C)).to_have_class(AWAITING, timeout=12000)
     await expect(pill(B)).not_to_have_class(AWAITING)
+    # Only active work animates. An unread pill has the same border as an idle pill.
+    pulse = lambda: pill(A).evaluate("(el) => getComputedStyle(el, '::after').animationName")
+    await expect(pill(A)).to_have_class(re.compile(r'\bsession-working\b'))
+    assert await pulse() == 'session-working-pulse'
+    await page.emulate_media(reduced_motion='reduce')
+    assert await pulse() == 'none'
+    await page.emulate_media(reduced_motion='no-preference')
+    await page.goto(base + '/settings?tab=appearance')
+    slider = page.get_by_role('slider', name='Working session pulse')
+    await expect(slider).to_have_value('25')
+    await slider.press('Home')
+    await expect(slider).to_have_value('0')
+    await page.reload()
+    await expect(slider).to_have_value('0')
+    await page.goto(base + '/dashboard')
+    await expect(pill(A)).to_have_class(re.compile(r'\bsession-working\b'), timeout=15000)
+    assert await pulse() == 'none'
     assert not errors, errors
     await context.close()
     print(f'PASS {name}: saved reads, repeated reload, new reply, pending approval, feed recovery')

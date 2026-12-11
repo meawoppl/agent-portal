@@ -13,6 +13,3 @@ updates:
     # need a manifest change still require a targeted maintainer update.
     versioning-strategy: lockfile-only
     open-pull-requests-limit: 5
-    # Dependency-only bumps qualify for the existing visual-summary exemption.
-    labels:
-      - no-visual

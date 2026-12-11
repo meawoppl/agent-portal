@@ -641,6 +641,28 @@ fn server_to_proxy_register_ack_golden_omits_absent_ticket() {
 }
 
 #[test]
+fn automated_reminder_keeps_raw_body_until_wire_conversion() {
+    use crate::system_reminder::{split_collapsible_notices, Segment};
+    use crate::PortalMessage;
+
+    let body = "Use <session-id> & quote </system-reminder> here";
+    let reminder = PortalMessage::automated_reminder("Working group".into(), body.into());
+    let envelope = reminder.to_json();
+    assert_eq!(envelope["content"][0]["body"], body);
+    let (content, automated) = PortalMessage::input_wire_parts(envelope);
+    assert!(automated);
+    assert_eq!(
+        split_collapsible_notices(content.as_str().unwrap()),
+        vec![Segment::Reminder(
+            "Use <session-id> & quote &lt;/system-reminder&gt; here".into()
+        )]
+    );
+    assert!(PortalMessage::reminder("Display only".into(), body.into())
+        .agent_facing_text()
+        .is_none());
+}
+
+#[test]
 fn automated_prompt_keeps_durable_provenance_and_legacy_wire_text() {
     let envelope = crate::PortalMessage::automated_prompt("/literal @file".into()).to_json();
     let (content, automated) = crate::PortalMessage::input_wire_parts(envelope.clone());
@@ -818,6 +840,7 @@ fn launcher_to_server_exit_reason_defaults() {
 #[test]
 fn launcher_server_to_launcher_launch_roundtrip_golden() {
     let msg = ServerToLauncher::LaunchSession {
+        launch_epoch: None,
         plugin_selection: None,
         history_restore: None,
         request_id: nil(),
@@ -856,6 +879,7 @@ fn launcher_server_to_launcher_launch_roundtrip_golden() {
 #[test]
 fn launcher_to_server_request_launch_golden() {
     let msg = LauncherToServer::RequestLaunch {
+        durable: false,
         request_id: nil(),
         working_directory: "/home/user/project".into(),
         session_name: Some("my-project".into()),

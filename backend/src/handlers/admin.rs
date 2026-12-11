@@ -48,6 +48,16 @@ pub fn require_admin(
 // Stats Endpoint - System overview statistics
 // ============================================================================
 
+/// Read-only operational counters and queue pressure, restricted to administrators.
+pub(crate) async fn operational_stats(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    cookies: Cookies,
+) -> Result<Json<crate::operational_metrics::OperationalStats>, AppError> {
+    require_admin(&state, &headers, &cookies)?;
+    Ok(Json(crate::operational_metrics::operational_stats(&state)?))
+}
+
 /// Aggregated user counts from a single query.
 #[derive(QueryableByName)]
 struct UserStats {
@@ -451,4 +461,34 @@ pub async fn delete_session(
 
 fn admin_db_query(context: &str, error: diesel::result::Error) -> AppError {
     AppError::DbQuery(format!("{context}: {error}"))
+}
+
+#[cfg(test)]
+mod operational_stats_tests {
+    use super::*;
+    use crate::test_support::{insert_user, shared_pool, test_app_state};
+
+    #[tokio::test]
+    async fn only_an_admin_can_read_process_counters() {
+        let Some(pool) = shared_pool() else { return };
+        let state = Arc::new(test_app_state(pool));
+        let mut conn = state.conn().unwrap();
+        let user = insert_user(&mut conn, "operations");
+        let cookies = Cookies::default();
+        cookies
+            .signed(&state.cookie_key)
+            .add(crate::auth::web_session::cookie(user.id, false));
+        let read = || operational_stats(State(state.clone()), HeaderMap::new(), cookies.clone());
+        assert!(matches!(read().await, Err(AppError::Forbidden)));
+        diesel::update(schema::users::table.find(user.id))
+            .set(schema::users::is_admin.eq(true))
+            .execute(&mut conn)
+            .unwrap();
+        let Json(stats) = read().await.unwrap();
+        let fields = serde_json::to_value(stats).unwrap();
+        assert!(fields["pending_input_rows"].is_number());
+        assert!(fields["proxy_resumes_total"].is_number());
+        assert!(fields["archive_pass_failures_total"].is_number());
+        assert!(fields["retention_requeued_sessions_total"].is_number());
+    }
 }

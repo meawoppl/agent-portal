@@ -39,29 +39,42 @@ pub struct HistoryTranscriptProps {
 #[function_component(HistoryTranscriptPage)]
 pub fn history_transcript_page(props: &HistoryTranscriptProps) -> Html {
     let manifest = use_state(|| None as Load<HistoryManifest>);
+    let loading = use_state(|| true);
     let messages = use_state(|| None as Load<Lines>);
 
     {
+        let loading = loading.clone();
         let manifest = manifest.clone();
         let messages = messages.clone();
         let user = props.user.clone();
         let session = props.session.clone();
         use_effect_with((user, session), move |(user, session)| {
+            use futures_util::future::{AbortHandle, Abortable};
+            let (cancel, registration) = AbortHandle::new_pair();
+            loading.set(true);
+            manifest.set(None);
+            messages.set(None);
             let path = format!("/api/history/sessions/{user}/{session}/manifest");
-            {
-                let manifest = manifest.clone();
-                spawn_local(async move {
-                    manifest.set(Some(fetch_json::<HistoryManifest>(&path).await));
-                });
-            }
-            {
-                let (user, session) = (user.clone(), session.clone());
-                spawn_local(async move {
-                    let lines = fetch::fetch_messages(&user, &session).await;
-                    messages.set(Some(lines.map(|lines| Lines(Rc::new(lines)))));
-                });
-            }
-            || ()
+            let (user, session) = (user.clone(), session.clone());
+            spawn_local(async move {
+                let work = async {
+                    futures_util::join!(
+                        async {
+                            manifest.set(Some(fetch_json::<HistoryManifest>(&path).await));
+                        },
+                        async {
+                            let lines = fetch::fetch_messages(&user, &session, |batch| {
+                                messages.set(Some(Ok(Lines(Rc::new(batch.to_vec())))));
+                            })
+                            .await;
+                            loading.set(false);
+                            messages.set(Some(lines.map(|lines| Lines(Rc::new(lines)))));
+                        }
+                    );
+                };
+                let _ = Abortable::new(work, registration).await;
+            });
+            move || cancel.abort()
         });
     }
 
@@ -80,7 +93,7 @@ pub fn history_transcript_page(props: &HistoryTranscriptProps) -> Html {
     };
     let session_id = Uuid::from_str(&props.session).unwrap_or(Uuid::nil());
     // Grouping an archived transcript re-serializes and re-parses every line,
-    // so do it once per load rather than on every render of this page.
+    // so regroup only when the published preview or its rendering context changes.
     let groups = use_memo(
         (
             (*messages).clone(),
@@ -119,6 +132,9 @@ pub fn history_transcript_page(props: &HistoryTranscriptProps) -> Html {
               }
             }
 
+            if *loading && matches!(&*messages, Some(Ok(_))) {
+                <div class="history-loading">{ "Loading remaining messages…" }</div>
+            }
             { transcript_body(&groups, agent_type, session_id) }
         </div>
     }

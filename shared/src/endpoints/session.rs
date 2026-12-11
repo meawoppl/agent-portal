@@ -316,6 +316,13 @@ pub enum ServerToProxy {
     /// User's permission decision
     PermissionResponse(PermissionResponseFields),
 
+    /// A separate frame keeps older peers from interpreting an unverified
+    /// managed answer as an ordinary approval.
+    ManagedPermissionResponse {
+        request_id: String,
+        decision: super::HumanDecision,
+    },
+
     /// Acknowledge receipt of output messages
     OutputAck { session_id: Uuid, ack_seq: u64 },
 

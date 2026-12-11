@@ -93,6 +93,7 @@ pub(super) struct SessionPillProps {
     pub parent_name: Option<String>,
     pub is_focused: bool,
     pub is_awaiting: bool,
+    pub is_working: bool,
     pub is_hidden: bool,
     pub is_connected: bool,
     pub nav_mode: bool,
@@ -112,6 +113,29 @@ pub(super) struct SessionPillProps {
     pub render_time: f64,
     pub on_select: Callback<usize>,
     pub on_toggle_menu: Callback<(SessionKey, MouseEvent)>,
+}
+
+/// Keep one background mark per session, in roster order.
+pub(super) fn group_watermark(agents: impl Iterator<Item = shared::AgentType>) -> Html {
+    html! {
+        <span class="group-watermark" aria-hidden="true">
+            { for agents.map(|agent| html! {
+                <span class={classes!("pill-watermark", agent.as_str())} />
+            }) }
+        </span>
+    }
+}
+
+pub(super) fn broadcast_effect() -> Html {
+    html! {
+        <span class="pill-broadcast-effect" aria-hidden="true">
+            <span class="pill-broadcast-strand strand-left-top" />
+            <span class="pill-broadcast-strand strand-left-bottom" />
+            <span class="pill-broadcast-strand strand-right-top" />
+            <span class="pill-broadcast-strand strand-right-bottom" />
+            <span class="pill-broadcast-core" />
+        </span>
+    }
 }
 
 #[function_component(SessionPill)]
@@ -154,13 +178,7 @@ pub(super) fn session_pill(props: &SessionPillProps) -> Html {
         >
             { render_progress_fill(props.progress_fraction) }
             <span class={view.watermark_class} aria-hidden="true" />
-            <span class="pill-broadcast-effect" aria-hidden="true">
-                <span class="pill-broadcast-strand strand-left-top" />
-                <span class="pill-broadcast-strand strand-left-bottom" />
-                <span class="pill-broadcast-strand strand-right-top" />
-                <span class="pill-broadcast-strand strand-right-bottom" />
-                <span class="pill-broadcast-core" />
-            </span>
+            { broadcast_effect() }
             {
                 if let Some(model) = &view.model_watermark {
                     html! { <span class="pill-model-watermark" aria-hidden="true">{ model }</span> }
@@ -233,6 +251,9 @@ impl PillViewModel {
         let mut pill_classes = vec!["session-pill"];
         if props.is_focused {
             pill_classes.push("focused");
+        }
+        if props.is_working {
+            pill_classes.push("session-working");
         }
         if props.is_awaiting {
             pill_classes.push("awaiting");

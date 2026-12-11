@@ -14,6 +14,7 @@ pub(super) fn due_tasks(scheduler: &mut Scheduler) -> Vec<Delivery> {
             task_to_fire.config.fields.name, task_to_fire.config.id
         );
         let msg = LauncherToServer::RequestLaunch {
+            durable: scheduler.durable_launch_epoch().is_some(),
             request_id: task_to_fire.request_id,
             working_directory: task_to_fire.config.fields.launch.working_directory.clone(),
             session_name: task_to_fire
@@ -44,7 +45,7 @@ pub(super) fn due_tasks(scheduler: &mut Scheduler) -> Vec<Delivery> {
     deliveries
 }
 
-pub(super) fn due_prompts(scheduler: &mut Scheduler) -> Vec<Delivery> {
+pub(super) fn due_prompts(scheduler: &mut Scheduler, durable: bool) -> Vec<Delivery> {
     let mut deliveries = Vec::new();
 
     for prompt in scheduler.ready_prompts() {
@@ -65,10 +66,19 @@ pub(super) fn due_prompts(scheduler: &mut Scheduler) -> Vec<Delivery> {
         };
         frames.push(started);
 
-        let inject = LauncherToServer::InjectInput {
-            session_id,
-            content,
-            scheduled_run_id: scheduler.run_id(&session_id),
+        let run_id = scheduler.run_id(&session_id);
+        let inject = match run_id.filter(|_| durable) {
+            Some(run_id) => LauncherToServer::ApplyScheduledInput {
+                operation_id: Uuid::new_v4(),
+                run_id,
+                session_id,
+                content,
+            },
+            None => LauncherToServer::InjectInput {
+                session_id,
+                content,
+                scheduled_run_id: run_id,
+            },
         };
         frames.push(inject);
         deliveries.push(Delivery {
@@ -84,6 +94,32 @@ pub(super) fn due_prompts(scheduler: &mut Scheduler) -> Vec<Delivery> {
     deliveries
 }
 
+pub(super) fn continuation_delivery_frames(
+    scheduler: &mut Scheduler,
+    continuation_id: Uuid,
+    session_id: Uuid,
+    prompt: String,
+) -> Vec<LauncherToServer> {
+    if scheduler.uses_continuation_receipt(continuation_id) {
+        vec![LauncherToServer::ApplyContinuation {
+            continuation_id,
+            session_id,
+        }]
+    } else {
+        vec![
+            LauncherToServer::InjectInput {
+                session_id,
+                content: prompt,
+                scheduled_run_id: None,
+            },
+            LauncherToServer::ContinuationFired {
+                continuation_id,
+                session_id,
+            },
+        ]
+    }
+}
+
 pub(super) fn due_continuations(scheduler: &mut Scheduler, running: &[Uuid]) -> Vec<Delivery> {
     let mut deliveries = Vec::new();
 
@@ -94,17 +130,12 @@ pub(super) fn due_continuations(scheduler: &mut Scheduler, running: &[Uuid]) -> 
                 "Injecting continuation {} into still-running session {}",
                 continuation.id, continuation.session_id
             );
-            let inject = LauncherToServer::InjectInput {
-                session_id: continuation.session_id,
-                content: continuation.prompt.clone(),
-                scheduled_run_id: None,
-            };
-            frames.push(inject);
-            let fired = LauncherToServer::ContinuationFired {
-                continuation_id: continuation.id,
-                session_id: continuation.session_id,
-            };
-            frames.push(fired);
+            frames = continuation_delivery_frames(
+                scheduler,
+                continuation.id,
+                continuation.session_id,
+                continuation.prompt,
+            );
         } else if let Some(working_directory) = continuation.working_directory.clone() {
             info!(
                 "Relaunching session {} for continuation {}",
@@ -112,6 +143,7 @@ pub(super) fn due_continuations(scheduler: &mut Scheduler, running: &[Uuid]) -> 
             );
             let request_id = scheduler.register_continuation_launch(&continuation);
             let relaunch = LauncherToServer::RequestLaunch {
+                durable: scheduler.durable_launch_epoch().is_some(),
                 request_id,
                 working_directory,
                 session_name: continuation.session_name.clone(),

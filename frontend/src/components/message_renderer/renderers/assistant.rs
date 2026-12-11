@@ -210,17 +210,21 @@ pub fn render_assistant_message(
 /// A Claude reply that is still streaming (see `ClaudeLiveTurn`): only the
 /// blocks no durable `assistant` frame has delivered yet. `masked` means
 /// secret redaction withheld deltas, so empty text blocks show a placeholder.
-pub fn render_live_assistant(
+/// The streaming blocks of a live Claude message, one keyed part each, ready
+/// to sit at the end of the reply's group body. Empty when nothing visible
+/// is streaming yet.
+pub fn render_live_assistant_parts(
     live: &claude_codes::io::LiveMessage,
     masked: bool,
     session_id: Uuid,
-) -> Html {
+) -> Vec<Html> {
     use claude_codes::io::LiveContent;
-    let label = assistant_label(live.model.as_deref().unwrap_or_default());
     // Bodyless thinking is already represented by the purple token chip.
-    let mut blocks = live.live_blocks().filter(|(_, block)| {
+    live.live_blocks().filter(|(_, block)| {
         !matches!(&block.content, LiveContent::Thinking { thinking, .. } if !utils::is_non_blank(thinking))
-    }).map(|(_, block)| match &block.content {
+    }).map(|(index, block)| {
+        let key = format!("live-{}-{index}", live.api_message_id);
+        let content = match &block.content {
         LiveContent::Text { text, .. } if text.is_empty() && masked => html! {
             <div class="assistant-text muted" title="Portal checks live text for secrets. Withheld text is resolved when the reply completes.">
                 { "Streaming…" }
@@ -248,38 +252,76 @@ pub fn render_live_assistant(
             },
         },
         LiveContent::Other(block) => render_block(block, session_id, None).unwrap_or_default(),
-    }).peekable();
-    if blocks.peek().is_none() {
+        };
+        html! { <div {key} class="grouped-message-part live-part">{ content }</div> }
+    }).collect()
+}
+
+/// The header label a live message's durable frames will carry, once its
+/// `message_start` has named the model.
+pub fn live_assistant_label(live: &claude_codes::io::LiveMessage) -> Option<String> {
+    live.model.as_deref().map(assistant_label)
+}
+
+/// A live Claude message with no reply group to join (the first message of
+/// a turn): the same card markup the group will have once it is durable.
+pub fn render_live_assistant(
+    live: &claude_codes::io::LiveMessage,
+    masked: bool,
+    session_id: Uuid,
+) -> Html {
+    let parts = render_live_assistant_parts(live, masked, session_id);
+    if parts.is_empty() {
         return Html::default();
     }
+    let label = assistant_label(live.model.as_deref().unwrap_or_default());
     html! {
         <div class="claude-message assistant-message live-assistant-message">
             <div class="message-header">
                 <span class="message-type-badge assistant">{ label }</span>
-                <span class="live-badge" title="Streaming; the complete reply replaces this as each part finishes">{ "streaming" }</span>
             </div>
-            <div class="message-body">{ for blocks }</div>
+            <div class="message-body grouped-message-body">{ for parts }</div>
         </div>
     }
 }
 
-/// `Some(thinking_duration_ms)` when this message would render nothing but an
-/// omitted thinking box: its only block is thinking with blank text, and it
-/// has none of the other things [`render_assistant_message_content`] shows
-/// (interrupted/resumed badges, an API error, a sign-in action). Only such a
-/// message can be folded onto the thinking chip's line without losing anything.
-pub(crate) fn bare_omitted_thinking(msg: &AssistantMessage) -> Option<Option<u64>> {
+/// Durations below this are frame gaps, not thinking time, and aren't shown.
+const MIN_SHOWN_THINKING_MS: u64 = 100;
+
+/// `duration_ms` if it is long enough to be worth showing.
+pub(crate) fn shown_thinking_duration(duration_ms: Option<u64>) -> Option<u64> {
+    duration_ms.filter(|ms| *ms >= MIN_SHOWN_THINKING_MS)
+}
+
+/// A message that holds a single thinking block and nothing else.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BareThinking {
+    /// The visible thinking text, trimmed; `None` when the model omitted it.
+    pub text: Option<String>,
+    pub duration_ms: Option<u64>,
+}
+
+/// `Some` when this message would render nothing but its thinking block: the
+/// only block is thinking, and it has none of the other things
+/// [`render_assistant_message_content`] shows (interrupted/resumed badges, an
+/// API error, a sign-in action). Only such a message can join the thinking
+/// line without losing anything.
+pub(crate) fn bare_thinking(msg: &AssistantMessage) -> Option<BareThinking> {
     let nothing_else = AssistantCompletionState::for_message(msg).is_empty()
         && msg.api_error.is_none()
         && msg.error.is_none();
     match msg.message.content.as_slice() {
-        [ContentBlock::Thinking(block)]
-            if nothing_else && !utils::is_non_blank(&block.thinking) =>
-        {
-            Some(msg.thinking_duration_ms)
-        }
+        [ContentBlock::Thinking(block)] if nothing_else => Some(BareThinking {
+            text: utils::is_non_blank(&block.thinking)
+                .then(|| trim_thinking(&block.thinking).to_string()),
+            duration_ms: msg.thinking_duration_ms,
+        }),
         _ => None,
     }
+}
+
+fn trim_thinking(text: &str) -> &str {
+    text.trim_matches(['\r', '\n']).trim_end()
 }
 
 pub fn render_assistant_message_content(
@@ -407,7 +449,7 @@ fn render_block(
                 <div class="thinking-block claude-thinking-block">
                     <div class="thinking-heading">
                         <span class="thinking-label" title={sig_title}>{ "thinking" }</span>
-                        if let Some(duration) = thinking_duration_ms {
+                        if let Some(duration) = shown_thinking_duration(thinking_duration_ms) {
                             <span class="thinking-duration">{ format!("thought for {}", shared::fmt::format_duration(duration)) }</span>
                         }
                     </div>
@@ -416,7 +458,7 @@ fn render_block(
                             { "thinking omitted" }
                         </div>
                     } else {
-                        <div class="thinking-content">{ crate::components::markdown::linkify_urls(th.thinking.trim_matches(['\r', '\n']).trim_end()) }</div>
+                        <div class="thinking-content">{ crate::components::markdown::linkify_urls(trim_thinking(&th.thinking)) }</div>
                     }
                 </div>
             }

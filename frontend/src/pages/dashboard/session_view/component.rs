@@ -45,7 +45,7 @@ use super::helpers::{
     update_pending_send_delivery, upsert_tool_progress, ActiveToolProgress, ActivityTag,
     ClaudeLiveTurn, EditStackDispatch, MuseLiveTurn,
 };
-use super::input_bar::{InputBar, InputBarInbound};
+use super::input_bar::{InputBar, InputBarInbound, UploadDestination, UploadPrompt};
 use super::live_status::{LiveStatus, LiveStatusSnapshot};
 use super::outbox::Outbox;
 use super::permission_handler::{
@@ -260,6 +260,33 @@ fn edit_stack_status_label(status: &str) -> &'static str {
     }
 }
 
+/// A queue item's text preview. An upload notice shows the user's words and
+/// a chip per attached file instead of the raw file list.
+fn edit_stack_body(body: &str) -> Html {
+    if !utils::is_non_blank(body) {
+        return html! { "(no text note)" };
+    }
+    let Some(notice) = crate::components::split_upload_notice(body) else {
+        return html! { truncate_with_ellipsis(body, EDIT_STACK_BODY_PREVIEW_CHARS) };
+    };
+    html! {
+        <>
+            if let Some(text) = notice.user_text {
+                { truncate_with_ellipsis(text, EDIT_STACK_BODY_PREVIEW_CHARS) }
+            }
+            <span class="edit-stack-attachments">
+                { for notice.files.iter().map(|file| html! {
+                    <span class="upload-chip" title={file.path.to_string()}>
+                        <span aria-hidden="true">{ "📎" }</span>
+                        <span class="upload-chip-name">{ file.name }</span>
+                        <span class="upload-chip-size">{ file.size }</span>
+                    </span>
+                }) }
+            </span>
+        </>
+    }
+}
+
 fn next_sent_at_after<'a>(items: &'a [EditStackItem], item: &EditStackItem) -> Option<&'a str> {
     let sent_at = item.sent_at.as_deref()?;
     items
@@ -427,15 +454,9 @@ pub enum SessionViewMsg {
     SendFrame(ClientToServer),
     /// InputBar finished emitting upload chunks and hands us the composed
     /// prompt plus the upload ids it references. We hold the prompt until
-    /// every id commits (`WsEvent::UploadResult`), then dispatch it as a
-    /// normal agent input (#939 phase 4).
-    UploadPrompt {
-        content: String,
-        upload_ids: Vec<String>,
-        reasoning_effort: Option<ReasoningEffort>,
-        /// Total bytes uploaded, which sets how long to wait for the host.
-        total_bytes: u64,
-    },
+    /// every id commits (`WsEvent::UploadResult`), then release it to its
+    /// destination: an agent input, or back to the bar to queue.
+    UploadPrompt(UploadPrompt),
     /// InputBar refused or could not read an upload; nothing was sent.
     UploadError(String),
     SecretDrop {
@@ -519,6 +540,7 @@ struct PendingUploadPrompt {
     remaining: std::collections::HashSet<String>,
     content: String,
     reasoning_effort: Option<ReasoningEffort>,
+    destination: UploadDestination,
     /// Fails the held prompt if the host never confirms every upload within
     /// this window. Cancelled by drop.
     _timeout: Timeout,
@@ -973,6 +995,9 @@ impl Component for SessionView {
                     return false;
                 };
                 if let Some(ref sender) = self.ws_sender {
+                    if perm.request_id != request_id || perm.requires_fresh_human_decision() {
+                        return false;
+                    }
                     let frame = build_permission_response(request_id, kind, &perm);
                     send_message(sender, ClientToServer::PermissionResponse(frame));
                 }
@@ -1114,12 +1139,7 @@ impl Component for SessionView {
                 self.push_upload_error(&err);
                 true
             }
-            SessionViewMsg::UploadPrompt {
-                content,
-                upload_ids,
-                reasoning_effort,
-                total_bytes,
-            } => self.handle_upload_prompt(ctx, content, upload_ids, reasoning_effort, total_bytes),
+            SessionViewMsg::UploadPrompt(prompt) => self.handle_upload_prompt(ctx, prompt),
             SessionViewMsg::SecretDrop {
                 upload_id,
                 file_size,
@@ -1537,6 +1557,28 @@ impl Component for SessionView {
                 .iter()
                 .rposition(|group| group.muse_causation_id().as_deref() == Some(id))
         });
+        let session_id = ctx.props().session.id;
+        let masked = self.claude_live_turn.masked;
+        let live_reply_group =
+            super::helpers::live_reply_group(groups, !self.pending_sends.is_empty())
+                .filter(|_| self.claude_live_turn.live_messages().next().is_some());
+        let claude_live_parts = live_reply_group.map(|_| {
+            Rc::new(
+                self.claude_live_turn
+                    .live_messages()
+                    .flat_map(|live| {
+                        crate::components::message_renderer::render_live_assistant_parts(
+                            live, masked, session_id,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let claude_live_label = live_reply_group.and_then(|_| {
+            self.claude_live_turn
+                .live_messages()
+                .find_map(crate::components::message_renderer::live_assistant_label)
+        });
         let unmatched_muse_tree = if ctx.props().session.agent_type == shared::AgentType::Muse
             && !self.muse_live_turn.events.is_empty()
             && live_muse_group.is_none()
@@ -1716,15 +1758,19 @@ impl Component for SessionView {
                                             .cloned();
                                         let muse_live_events = (live_muse_group == Some(i)).then(|| self.muse_live_turn.events.clone());
                                         let animate_thinking = i + 1 == groups.len();
-                                        html! { <MessageGroupRenderer {key} group={group} session_id={ctx.props().session.id} agent_type={ctx.props().session.agent_type} model={ctx.props().session.last_model.clone()} current_user_id={ctx.props().current_user_id.clone()} turn_metrics={metrics} {muse_live_events} {animate_thinking} continuation_statuses={self.continuation_statuses.clone()} on_schedule_continuation={on_schedule_continuation.clone()} on_claude_login={on_claude_login.clone()} /> }
+                                        let claude_live_parts = claude_live_parts.clone().filter(|_| live_reply_group == Some(i));
+                                        let claude_live_label = claude_live_label.clone().filter(|_| live_reply_group == Some(i));
+                                        html! { <MessageGroupRenderer {key} group={group} session_id={ctx.props().session.id} agent_type={ctx.props().session.agent_type} model={ctx.props().session.last_model.clone()} current_user_id={ctx.props().current_user_id.clone()} turn_metrics={metrics} {muse_live_events} {claude_live_parts} {claude_live_label} {animate_thinking} continuation_statuses={self.continuation_statuses.clone()} on_schedule_continuation={on_schedule_continuation.clone()} on_claude_login={on_claude_login.clone()} /> }
                                     }).collect::<Html>()
                                 }
                                 { for self.pending_sends.iter().enumerate().map(|(i, message)| {
                                     html! { <MessageRenderer key={format!("p{}", i)} message={message.clone()} session_id={ctx.props().session.id} agent_type={ctx.props().session.agent_type} current_user_id={ctx.props().current_user_id.clone()} continuation_statuses={self.continuation_statuses.clone()} on_schedule_continuation={on_schedule_continuation.clone()} on_claude_login={on_claude_login.clone()} /> }
                                 })}
-                                { for self.claude_live_turn.live_messages().map(|live| {
-                                    crate::components::message_renderer::render_live_assistant(live, self.claude_live_turn.masked, ctx.props().session.id)
-                                })}
+                                if live_reply_group.is_none() {
+                                    { for self.claude_live_turn.live_messages().map(|live| {
+                                        crate::components::message_renderer::render_live_assistant(live, masked, session_id)
+                                    })}
+                                }
                                 if let Some(tree) = unmatched_muse_tree {
                                     <div class="claude-message assistant-message muse-task-card muse-live-card">
                                         <div class="message-header">
@@ -1975,6 +2021,7 @@ impl SessionView {
                 message,
                 queued,
             } => {
+                log::debug!("Input {client_msg_id}: {stage:?}");
                 // Terminal outcome — the backend has taken responsibility
                 // (accepted) or given up (failed); either way stop tracking it
                 // for resend so a later reconnect won't re-deliver.
@@ -2118,14 +2165,14 @@ impl SessionView {
     /// InputBar handed over the composed upload prompt: consume any commit
     /// results that raced ahead of the handoff, then either dispatch
     /// immediately, fail loudly, or hold for the outstanding ids (#939).
-    fn handle_upload_prompt(
-        &mut self,
-        ctx: &Context<Self>,
-        content: String,
-        upload_ids: Vec<String>,
-        reasoning_effort: Option<ReasoningEffort>,
-        total_bytes: u64,
-    ) -> bool {
+    fn handle_upload_prompt(&mut self, ctx: &Context<Self>, prompt: UploadPrompt) -> bool {
+        let UploadPrompt {
+            content,
+            upload_ids,
+            reasoning_effort,
+            total_bytes,
+            destination,
+        } = prompt;
         let mut remaining: std::collections::HashSet<String> = upload_ids.into_iter().collect();
         let mut early_failure: Option<String> = None;
         remaining.retain(|id| match self.early_upload_results.remove(id) {
@@ -2143,8 +2190,7 @@ impl SessionView {
             return true;
         }
         if remaining.is_empty() {
-            self.dispatch_agent_input(serde_json::Value::String(content), None, reasoning_effort);
-            self.notify_input_bar(InputBarInbound::UploadConfirmed);
+            self.release_upload(content, reasoning_effort, destination);
             return true;
         }
 
@@ -2156,9 +2202,33 @@ impl SessionView {
             remaining,
             content,
             reasoning_effort,
+            destination,
             _timeout: timeout,
         });
         false
+    }
+
+    /// Every file of an upload is on the agent host: send its prompt, or hand
+    /// it back to the bar to add to the work queue.
+    fn release_upload(
+        &mut self,
+        content: String,
+        reasoning_effort: Option<ReasoningEffort>,
+        destination: UploadDestination,
+    ) {
+        match destination {
+            UploadDestination::Send => {
+                self.dispatch_agent_input(
+                    serde_json::Value::String(content),
+                    None,
+                    reasoning_effort,
+                );
+                self.notify_input_bar(InputBarInbound::UploadConfirmed);
+            }
+            UploadDestination::WorkQueue { item_id } => {
+                self.notify_input_bar(InputBarInbound::QueueUpload { content, item_id });
+            }
+        }
     }
 
     /// A `FileUploadResult` arrived from the proxy (or was synthesized by
@@ -2201,12 +2271,11 @@ impl SessionView {
                     pending.remaining.remove(&fields.upload_id);
                     if pending.remaining.is_empty() {
                         if let Some(done) = self.pending_upload_prompt.take() {
-                            self.dispatch_agent_input(
-                                serde_json::Value::String(done.content),
-                                None,
+                            self.release_upload(
+                                done.content,
                                 done.reasoning_effort,
+                                done.destination,
                             );
-                            self.notify_input_bar(InputBarInbound::UploadConfirmed);
                         }
                     }
                 } else {
@@ -2942,11 +3011,7 @@ impl SessionView {
                             .image_url
                             .clone()
                             .or_else(|| item.image_data_url.clone());
-                        let body = if !utils::is_non_blank(&item.body) {
-                            "(no text note)".to_string()
-                        } else {
-                            truncate_with_ellipsis(&item.body, EDIT_STACK_BODY_PREVIEW_CHARS)
-                        };
+                        let body = edit_stack_body(&item.body);
                         let context = item
                             .context
                             .as_ref()
@@ -3035,6 +3100,8 @@ impl SessionView {
                 on_register={cb.permission_register.clone()}
                 on_pending_changed={cb.permission_pending_changed.clone()}
                 on_response={cb.permission_response.clone()}
+                on_managed_decision={cb.send_frame.clone()}
+                home_browser={!ctx.props().portal.is_linked()}
                 on_refocus_input={cb.refocus_input.clone()}
             />
         }
@@ -3159,7 +3226,7 @@ struct ChildCallbacks {
     send_text: Callback<(String, SendMode, Option<ReasoningEffort>)>,
     send_frame: Callback<ClientToServer>,
     queued: Callback<Vec<EditStackItem>>,
-    upload_prompt: Callback<(String, Vec<String>, Option<ReasoningEffort>, u64)>,
+    upload_prompt: Callback<UploadPrompt>,
     secret_drop: Callback<(String, u64, Option<ReasoningEffort>)>,
     upload_error: Callback<String>,
     live_status_register: Callback<Callback<LiveStatusSnapshot>>,
@@ -3185,14 +3252,7 @@ impl ChildCallbacks {
             }),
             send_frame: link.callback(SessionViewMsg::SendFrame),
             queued: link.callback(SessionViewMsg::EditStackLoaded),
-            upload_prompt: link.callback(|(content, upload_ids, reasoning_effort, total_bytes)| {
-                SessionViewMsg::UploadPrompt {
-                    content,
-                    upload_ids,
-                    reasoning_effort,
-                    total_bytes,
-                }
-            }),
+            upload_prompt: link.callback(SessionViewMsg::UploadPrompt),
             secret_drop: link.callback(|(upload_id, file_size, reasoning_effort)| {
                 SessionViewMsg::SecretDrop {
                     upload_id,

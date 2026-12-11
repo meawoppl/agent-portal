@@ -274,6 +274,7 @@ and a row here.**
 | Marker | Emitted by (when) | Recurring burst means | Action |
 |--------|-------------------|-----------------------|--------|
 | `AUDIT_PERSIST_FAILED` | Audit observation or retention persistence failed | DB/schema trouble; observations may be missing | Restore DB health and inspect the coverage gap; retention retries |
+| `PERMISSION_REQUEST_PERSIST_FAILED` | A new permission checkpoint could not be persisted | DB or pool failure prevents presenting the request | Restore database health and reconnect the session to reissue the live request |
 | `PERMISSION_CANCEL_PERSIST_FAILED` | Permission cancellation when deleting the matching replay row fails | DB/pool trouble; withdrawn prompts can replay | Check DB health and remove the named stale request if replayed |
 | `SPAWN_LIFECYCLE_FAILED` | Child registration, failure or lifecycle sweep | Database failure or schema drift; cleanup may be delayed | Check database health and spawn migrations; sweep retries |
 | `INPUT_REJECTION_PERSIST_FAILED` | Terminal input rejection when deleting its exact pending row fails | DB/schema trouble leaves a definitely-unsent prompt replayable on reconnect | Restore DB health and remove the identified session/sequence before retrying the prompt |
@@ -1060,7 +1061,8 @@ When making changes, verify:
 | `GITHUB_CLIENT_ID` | GitHub login | With the other two `GITHUB_*` vars, enables GitHub login |
 | `GITHUB_CLIENT_SECRET` | GitHub login | Required if any `GITHUB_*` var is set |
 | `GITHUB_REDIRECT_URI` | GitHub OAuth callback | Required if any `GITHUB_*` var is set |
-| `SESSION_SECRET` | Cookie signing + JWT secret | Production only |
+| `SESSION_SECRET` | Cookie signing and legacy JWT secret | Required outside dev mode (or use its file) |
+| `LAUNCHER_JWT_SECRET` / `LAUNCHER_JWT_SECRET_FILE` | Independent launcher/proxy JWT key, inline or from one checked file. Defaults to the session secret for existing deployments. | Optional |
 | `SESSION_SECRET_FILE` | Path to a file holding `SESSION_SECRET` (one trailing newline stripped). Both set, or a missing/empty/unsafe file, fails startup | Optional (alternative to `SESSION_SECRET`) |
 | `HOST` | Bind address | Optional (default: 0.0.0.0) |
 | `PORT` | Listen port | Optional (default: 3000) |
@@ -1085,7 +1087,7 @@ When making changes, verify:
 | `PORTAL_HEAP_PROFILE_THRESHOLD_MB` | Live-heap size that triggers the first profile; another is written at each further 256 MiB, and the newest 24 are kept | Optional (default: 700) |
 | `PORTAL_MAX_AUDIO_MB` | Per-recording cap for `POST /api/stt/transcribe` | Optional (default: 25) |
 | `PORTAL_MAX_IMAGE_MB` | Max image size for proxies (also the per-file cap for image `agent-portal show`) | Optional (default: 10) |
-| `PORTAL_MAX_VIDEO_MB` | Per-file cap for videos shown via `agent-portal show` | Optional (default: 100) |
+| `PORTAL_MAX_VIDEO_MB` | Per-file cap for videos and audio shown via `agent-portal show` | Optional (default: 100) |
 | `PORTAL_IMAGE_STORE_MAX_MB` | Backend served-image cache total-byte cap (LRU eviction past this) | Optional (default: 256) |
 | `PORTAL_MEDIA_STORE_MAX_MB` | Backend on-disk video store total-byte cap (oldest evicted past this); TTL reuses `PORTAL_IMAGE_STORE_TTL_SECS` | Optional (default: 1024) |
 | `PORTAL_IMAGE_STORE_TTL_SECS` | Backend served-image per-entry TTL in seconds | Optional (default: 3600) |
@@ -1197,20 +1199,6 @@ use uuid::Uuid;
 - **Titles**: describe the change, not the ticket. Don't reference issue/PR numbers — they're noise in the title.
 - **Bodies**: focus on *what* the change does and *why*. Keep it concise — no commit-by-commit play-by-play.
 - **No attribution footer**: don't add "Generated with Claude Code" (or similar) to PR titles or bodies.
-- **Visual PR summary (required)**: every PR commits a before/after summary
-  SVG of itself at `.0-pr-viz/<six-digit-pr-number>.svg` (for example, PR 412
-  uses `.0-pr-viz/000412.svg`) and opens its PR body with an image of that SVG.
-  The tooling lives upstream in
-  [meawoppl/visual-pr](https://github.com/meawoppl/visual-pr): read its
-  `SPEC.md` for the authoring rules, ground every identifier in the actual
-  diff, and verify with its `check_svg.py` (this repo's style artifact is
-  `.github/visual-pr/style.json`) before pushing — the `Visual PR attached`
-  check runs exactly that validator, and its failure output contains the full
-  spec and fetch/run commands if you need them. The check also looks the
-  body's permalink up on GitHub: the SHA must be pushed and carry the same
-  SVG bytes as the PR head, so re-pin after any push that changes the SVG. Label a PR `no-visual` only
-  when a diagram is genuinely noise (dependency bumps, typo fixes). Also show
-  the SVG inline in your session via `agent-portal show`.
 
 ## SHIP Workflow
 

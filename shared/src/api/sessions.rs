@@ -138,6 +138,11 @@ pub struct EditStackImageInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct EditStackItemInput {
+    /// Client-chosen item id. Resubmitting an id already queued in the
+    /// session adds nothing, so a retry after a lost response cannot
+    /// duplicate the item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

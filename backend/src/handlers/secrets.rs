@@ -67,11 +67,7 @@ pub fn principal(
     is_mutation: bool,
 ) -> Result<Principal, AppError> {
     auth::require_browser_headers(headers)?;
-    let cookie = cookies
-        .signed(&state.cookie_key)
-        .get(shared::protocol::SESSION_COOKIE_NAME)
-        .ok_or(AppError::Unauthorized)?;
-    let user = Uuid::parse_str(cookie.value()).map_err(|_| AppError::Unauthorized)?;
+    let user = crate::auth::web_session::user_id(cookies, &state.cookie_key)?;
     store::active_user(&mut *state.conn()?, user)?;
     let principal = Principal {
         user,

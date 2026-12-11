@@ -159,8 +159,8 @@ impl<A: Agent> Session<A> {
 
     /// Restore a session from a snapshot.
     ///
-    /// This restores the buffer and pending permission state, then spawns a
-    /// fresh I/O task with `resume = true` so the agent CLI is re-attached
+    /// This restores the output buffer and drops approvals from the prior process. A
+    /// fresh I/O task starts with `resume = true` so the agent CLI is re-attached
     /// to the same session id.
     pub async fn restore(snapshot: SessionSnapshot) -> Result<Self, SessionError> {
         let buffer = OutputBuffer::from_snapshot(snapshot.id, snapshot.pending_outputs);
@@ -197,7 +197,8 @@ impl<A: Agent> Session<A> {
             command_tx,
             buffer,
             state,
-            pending_permission: snapshot.pending_permission,
+            // The restored I/O task owns a new native process and fresh JSON-RPC ids.
+            pending_permission: None,
             event_rx,
             io_task,
             agent_pid: None,
@@ -306,6 +307,7 @@ impl<A: Agent> Session<A> {
                             // it as-is. The proxy edge re-parses into its typed
                             // wire form, keeping `Session` protocol-neutral.
                             self.pending_permission = Some(PendingPermission {
+                                suggestions: suggestions.clone(),
                                 request_id: request_id.clone(),
                                 tool_name: tool_name.clone(),
                                 input: input.clone(),
@@ -325,10 +327,10 @@ impl<A: Agent> Session<A> {
                             if self
                                 .pending_permission
                                 .as_ref()
-                                .is_some_and(|pending| pending.request_id == request_id)
+                                .is_some_and(|p| p.request_id == request_id)
                             {
-                                self.pending_permission = None;
                                 self.state = SessionState::Running;
+                                self.pending_permission = None;
                             }
                             return Some(SessionEvent::PermissionCancelled { request_id });
                         }
@@ -511,13 +513,28 @@ impl<A: Agent> Session<A> {
         response: PermissionResponse,
     ) -> Result<(), SessionError> {
         // Verify this is the pending request.
-        match &self.pending_permission {
-            Some(perm) if perm.request_id == request_id => {}
-            _ => {
-                return Err(SessionError::InvalidPermissionResponse(
-                    request_id.to_string(),
-                ));
-            }
+        self.pending_permission
+            .as_ref()
+            .filter(|p| {
+                p.request_id == request_id
+                    && (self.config.agent_type == shared::AgentType::Codex
+                        && p.input.get("kind").and_then(|k| k.as_str()) == Some("humanCommand"))
+                        == response.human_decision.is_some()
+            })
+            .ok_or_else(|| SessionError::InvalidPermissionResponse(request_id.to_string()))?;
+        if response.human_decision.is_some() && self.command_tx.is_none() {
+            return Err(SessionError::CommunicationError(
+                "I/O task unavailable".into(),
+            ));
+        }
+        if response.human_decision.is_some_and(|human| {
+            response.allow != (human == shared::HumanDecision::Allow)
+                || response.input.is_some()
+                || !response.permissions.is_empty()
+        }) {
+            return Err(SessionError::InvalidPermissionResponse(
+                request_id.to_string(),
+            ));
         }
 
         if let Some(ref command_tx) = self.command_tx {
@@ -525,6 +542,7 @@ impl<A: Agent> Session<A> {
             // `remember` permissions are serialized to opaque JSON here so the
             // neutral form carries no `claude_codes` types.
             let decision = PermissionDecision {
+                human_decision: response.human_decision,
                 allow: response.allow,
                 modified_input: response.input,
                 remember: response

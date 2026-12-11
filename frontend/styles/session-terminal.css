@@ -840,6 +840,19 @@
     overflow-wrap: anywhere;
 }
 
+.edit-stack-attachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    margin-top: 0.3rem;
+    white-space: normal;
+}
+
+.edit-stack-attachments .upload-chip {
+    font-size: 0.75rem;
+    padding: 0.1rem 0.45rem;
+}
+
 .edit-stack-context {
     margin: 0.4rem 0 0;
     max-height: 5.5rem;

@@ -10,12 +10,55 @@ use uuid::Uuid;
 
 use super::{EnqueueInput, LauncherConnection};
 use crate::{
+    db::launch_receipts::{self, LauncherEpoch, Receipt},
     handlers::proxy_tokens::{
         issue_proxy_token, verify_and_get_user_with_token, TokenPersist, VerifiedProxyToken,
     },
     schema::proxy_auth_tokens,
     AppState,
 };
+
+fn discard_scheduled_session(
+    mode: Option<shared::SessionMode>,
+    outcome: shared::api::ScheduledRunOutcome,
+) -> bool {
+    mode == Some(shared::SessionMode::Fresh)
+        && outcome == shared::api::ScheduledRunOutcome::Finished
+}
+
+fn launcher_server_capabilities(managed_human_checkpoints: bool) -> Vec<String> {
+    let mut capabilities = vec![
+        shared::SERVER_CAPABILITY_SYSTEM_STATS.to_string(),
+        shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS.into(),
+        shared::SERVER_CAPABILITY_DURABLE_LAUNCH.into(),
+        shared::SERVER_CAPABILITY_SCHEDULED_INPUT_RECEIPTS.into(),
+    ];
+    if managed_human_checkpoints {
+        capabilities.push(shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS.into());
+    }
+    capabilities
+}
+
+#[cfg(test)]
+#[test]
+fn durable_receipts_do_not_depend_on_human_checkpoint_opt_in() {
+    for enabled in [false, true] {
+        let capabilities = launcher_server_capabilities(enabled);
+        for receipt in [
+            shared::SERVER_CAPABILITY_CONTINUATION_RECEIPTS,
+            shared::SERVER_CAPABILITY_DURABLE_LAUNCH,
+            shared::SERVER_CAPABILITY_SCHEDULED_INPUT_RECEIPTS,
+        ] {
+            assert!(capabilities.iter().any(|cap| cap == receipt));
+        }
+        assert_eq!(
+            capabilities
+                .iter()
+                .any(|cap| cap == shared::SERVER_CAPABILITY_HUMAN_CHECKPOINTS),
+            enabled,
+        );
+    }
+}
 
 const LAUNCHER_TOKEN_TTL_DAYS: u32 = 30;
 const TOKEN_REFRESH_GRACE_MINUTES: i64 = 10;
@@ -191,6 +234,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
         version,
         capabilities,
         pending_token_refresh,
+        daemon_epoch,
     ) = loop {
         match ws_receiver.recv().await {
             Some(Ok(LauncherToServer::LauncherRegister {
@@ -202,6 +246,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                 working_directory,
                 version,
                 capabilities,
+                daemon_epoch,
             })) => {
                 if let Err(error) =
                     shared::protocol::check_protocol_version(protocol_version, "launcher")
@@ -385,6 +430,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                     version,
                     capabilities,
                     pending_token_refresh,
+                    daemon_epoch,
                 );
             }
             Some(Ok(_)) => continue,
@@ -498,11 +544,35 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
         None,
     );
 
+    let epoch = daemon_epoch.map(|epoch| LauncherEpoch {
+        user: user_id,
+        launcher: launcher_id,
+        epoch,
+    });
+    if let Some(epoch) = epoch {
+        let reconciled = app_state.conn().and_then(|mut conn| {
+            let failed = launch_receipts::expire_previous_epoch(&mut conn, epoch)?;
+            if failed != 0 {
+                warn!(
+                    failed,
+                    "Previous launcher daemon exited before acknowledging launch results"
+                );
+            }
+            Ok(())
+        });
+        if reconciled.is_err() {
+            app_state
+                .session_manager
+                .unregister_launcher(&launcher_id, Some(connection_gen));
+            return;
+        }
+    }
+
     // Send RegisterAck
     let _ = ws_sender
         .send(ServerToLauncher::LauncherRegisterAck {
             protocol_version: Some(shared::protocol::PROTOCOL_VERSION),
-            capabilities: vec![shared::SERVER_CAPABILITY_SYSTEM_STATS.to_string()],
+            capabilities: launcher_server_capabilities(app_state.managed_human_checkpoints),
             success: true,
             launcher_id,
             error: None,
@@ -570,6 +640,7 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                                 user_id,
                                 connection_gen,
                                 token_refresh_ack_old_id,
+                                epoch,
                                 &app_state,
                             )
                         });
@@ -655,14 +726,119 @@ fn authorize_launcher_session(
     Ok(session)
 }
 
+fn send_launch_receipt(
+    app: &AppState,
+    launcher_id: Uuid,
+    request_id: Uuid,
+    receipt: Result<Receipt, crate::errors::AppError>,
+) {
+    use shared::DurableLaunchResult;
+    let result = match receipt {
+        Ok(Receipt::Spawned(session_id)) => DurableLaunchResult::Spawned { session_id },
+        Ok(Receipt::Failed | Receipt::Rejected) => DurableLaunchResult::Failed,
+        _ => DurableLaunchResult::Retry,
+    };
+    app.session_manager.send_to_launcher(
+        &launcher_id,
+        ServerToLauncher::LaunchOperationReceipt { request_id, result },
+    );
+}
+
+fn apply_scheduled_firing(
+    app: &AppState,
+    firing: crate::scheduled_runs::ScheduledInputOperation,
+    connection_gen: u64,
+    content: String,
+) -> Result<i64, crate::errors::AppError> {
+    use crate::{
+        errors::AppError,
+        schema::{scheduled_task_runs, scheduled_tasks},
+    };
+
+    let mut conn = app.conn()?;
+    if let Some(seq) = firing.receipt(&mut conn)? {
+        return Ok(seq);
+    }
+    let session =
+        authorize_launcher_session(&mut conn, firing.launcher, firing.user, firing.session)
+            .map_err(|()| AppError::Forbidden)?;
+    let task_id = session.scheduled_task_id.ok_or(AppError::Forbidden)?;
+    let Some((report_required, closed)) = scheduled_task_runs::table
+        .find(firing.run_id)
+        .filter(scheduled_task_runs::session_id.eq(firing.session))
+        .filter(scheduled_task_runs::user_id.eq(firing.user))
+        .filter(scheduled_task_runs::task_id.eq(task_id))
+        .select((
+            scheduled_task_runs::report_required,
+            scheduled_task_runs::ended_at.is_not_null(),
+        ))
+        .first::<(bool, bool)>(&mut conn)
+        .optional()?
+    else {
+        return Err(AppError::ServiceUnavailable(
+            "Scheduled run start is not recorded yet",
+        ));
+    };
+    if closed {
+        return Err(AppError::Forbidden);
+    }
+    let continues = scheduled_tasks::table
+        .find(task_id)
+        .select(scheduled_tasks::session_mode)
+        .first::<String>(&mut conn)?
+        .parse()
+        == Ok(shared::SessionMode::Continue);
+    drop(conn);
+
+    let run = super::session_manager::ScheduledInputRun {
+        launcher: firing.launcher,
+        generation: connection_gen,
+        id: firing.run_id,
+        continues,
+        report_required,
+    };
+    let content = if report_required {
+        format!(
+            "{content}
+
+{}",
+            shared::api::scheduled_report_instructions(run.id)
+        )
+    } else {
+        content
+    };
+    app.session_manager
+        .set_last_input_sender(firing.session, firing.user, "Scheduler".into());
+    let outcome = app.session_manager.enqueue_scheduled_firing(
+        &app.db_pool,
+        EnqueueInput {
+            content: shared::PortalMessage::automated_prompt(content).to_json(),
+            send_mode: None,
+            reasoning_effort: None,
+            client_msg_id: None,
+        },
+        run,
+        firing,
+    )?;
+    Ok(outcome.seq)
+}
+
 fn handle_launcher_message(
     msg: LauncherToServer,
     launcher_id: Uuid,
     user_id: Uuid,
     connection_gen: u64,
     token_refresh_old_id: Option<Uuid>,
+    epoch: Option<LauncherEpoch>,
     app_state: &AppState,
 ) {
+    let durable_hash = match &msg {
+        LauncherToServer::RequestLaunch { durable: true, .. } => {
+            use sha2::{Digest, Sha256};
+            serde_json::to_vec(&msg).ok().map(Sha256::digest)
+        }
+        _ => None,
+    };
     match msg {
         LauncherToServer::TokenRefreshAck => {
             if let Some(old_token_id) = token_refresh_old_id {
@@ -675,12 +851,39 @@ fn handle_launcher_message(
             }
         }
         LauncherToServer::LaunchSessionResult {
+            durable,
             request_id,
             success,
             session_id,
             pid,
             ref error,
         } => {
+            if durable {
+                let Some(epoch) = epoch.filter(|_| {
+                    app_state
+                        .session_manager
+                        .launcher_generation_matches(launcher_id, connection_gen)
+                }) else {
+                    return;
+                };
+                let result = app_state.conn().and_then(|mut conn| {
+                    Ok(launch_receipts::finish(
+                        &mut conn,
+                        epoch,
+                        request_id,
+                        session_id.filter(|_| success),
+                    )?)
+                });
+                let confirmed = match &result {
+                    Ok(Receipt::Spawned(stored)) => success && Some(*stored) == session_id,
+                    Ok(Receipt::Failed) => !success,
+                    _ => false,
+                };
+                send_launch_receipt(app_state, launcher_id, request_id, result);
+                if !confirmed {
+                    return;
+                }
+            }
             let desired_session_id = app_state.session_manager.take_launch_session(request_id);
             if success {
                 info!(
@@ -898,6 +1101,7 @@ fn handle_launcher_message(
             );
         }
         LauncherToServer::RequestLaunch {
+            durable,
             request_id,
             working_directory,
             session_name,
@@ -913,6 +1117,37 @@ fn handle_launcher_message(
                 working_directory, session_name
             );
 
+            let operation_epoch = if durable {
+                let Some((epoch, hash)) = epoch.zip(durable_hash) else {
+                    return;
+                };
+                if !app_state
+                    .session_manager
+                    .launcher_generation_matches(launcher_id, connection_gen)
+                {
+                    return;
+                }
+                let state = app_state.conn().and_then(|mut conn| {
+                    Ok(launch_receipts::accept(
+                        &mut conn, epoch, request_id, &hash,
+                    )?)
+                });
+                if !matches!(state, Ok(Receipt::Pending)) {
+                    send_launch_receipt(app_state, launcher_id, request_id, state);
+                    return;
+                }
+                Some(epoch)
+            } else {
+                None
+            };
+            let fail_operation = || {
+                if let Some(epoch) = operation_epoch {
+                    let result = app_state.conn().and_then(|mut conn| {
+                        Ok(launch_receipts::finish(&mut conn, epoch, request_id, None)?)
+                    });
+                    send_launch_receipt(app_state, launcher_id, request_id, result);
+                }
+            };
             if scheduled_task_id.is_none() {
                 if let Some(session_id) = last_session_id {
                     match get_session_paused(app_state, session_id, user_id) {
@@ -931,6 +1166,7 @@ fn handle_launcher_message(
                                     "session was paused before continuation relaunch".to_string(),
                                 );
                             }
+                            fail_operation();
                             return;
                         }
                         Ok(Some(false)) => {}
@@ -949,6 +1185,7 @@ fn handle_launcher_message(
                                     "session was deleted before continuation relaunch".to_string(),
                                 );
                             }
+                            fail_operation();
                             return;
                         }
                         Err(e) => {
@@ -963,6 +1200,7 @@ fn handle_launcher_message(
             match crate::handlers::launchers::mint_launch_token(app_state, user_id) {
                 Ok(auth_token) => {
                     let launch_msg = ServerToLauncher::LaunchSession {
+                        launch_epoch: operation_epoch.map(|owner| owner.epoch),
                         plugin_selection: None,
                         history_restore: None,
                         request_id,
@@ -996,6 +1234,7 @@ fn handle_launcher_message(
                     }
                 }
                 Err(status) => {
+                    fail_operation();
                     error!(
                         "Failed to mint token for launcher RequestLaunch: {:?}",
                         status
@@ -1085,6 +1324,71 @@ fn handle_launcher_message(
                     client_msg_id: None,
                 },
                 scheduled_run,
+            );
+        }
+        LauncherToServer::ApplyScheduledInput {
+            operation_id,
+            run_id,
+            session_id,
+            content,
+        } => {
+            use crate::errors::AppError;
+            use shared::LauncherInputReceipt;
+
+            let receipt = match apply_scheduled_firing(
+                app_state,
+                crate::scheduled_runs::ScheduledInputOperation {
+                    id: operation_id,
+                    run_id,
+                    launcher: launcher_id,
+                    user: user_id,
+                    session: session_id,
+                },
+                connection_gen,
+                content,
+            ) {
+                Ok(seq) => LauncherInputReceipt::Applied { input_seq: seq },
+                Err(AppError::Forbidden | AppError::NotFound(_) | AppError::Conflict(_)) => {
+                    LauncherInputReceipt::Rejected
+                }
+                Err(_) => LauncherInputReceipt::Retry,
+            };
+            app_state.session_manager.send_to_launcher(
+                &launcher_id,
+                ServerToLauncher::ScheduledInputReceipt {
+                    operation_id,
+                    receipt,
+                },
+            );
+        }
+        LauncherToServer::ApplyContinuation {
+            continuation_id,
+            session_id,
+        } => {
+            use crate::errors::AppError;
+            use shared::LauncherInputReceipt;
+
+            let receipt = match app_state.session_manager.enqueue_continuation(
+                &app_state.db_pool,
+                session_id,
+                super::continuations::ContinuationInput {
+                    id: continuation_id,
+                    launcher_id,
+                    user_id,
+                },
+            ) {
+                Ok(result) => LauncherInputReceipt::Applied {
+                    input_seq: result.seq,
+                },
+                Err(AppError::Forbidden | AppError::NotFound(_)) => LauncherInputReceipt::Rejected,
+                Err(_) => LauncherInputReceipt::Retry,
+            };
+            app_state.session_manager.send_to_launcher(
+                &launcher_id,
+                ServerToLauncher::ContinuationReceipt {
+                    continuation_id,
+                    receipt,
+                },
             );
         }
         LauncherToServer::ContinuationFired {
@@ -1231,7 +1535,7 @@ fn handle_launcher_message(
             // Only a completion that closed this run may delete its session:
             // a replayed or stale report, or a failed write, leaves the
             // transcript in place.
-            match crate::scheduled_runs::record_completed(&mut db_conn, &completed) {
+            let outcome = match crate::scheduled_runs::record_completed(&mut db_conn, &completed) {
                 Ok(Some(outcome)) => {
                     info!(
                         "Scheduled run outcome: task={}, session={}, outcome={}",
@@ -1239,10 +1543,7 @@ fn handle_launcher_message(
                         session_id,
                         outcome.as_str()
                     );
-                    if outcome == shared::api::ScheduledRunOutcome::MissingReport {
-                        // Keep the conversation for diagnosing an unanswered reminder.
-                        return;
-                    }
+                    outcome
                 }
                 Ok(None) => {
                     info!(
@@ -1258,19 +1559,13 @@ fn handle_launcher_message(
                     );
                     return;
                 }
-            }
+            };
 
-            // Continue-mode tasks resume the same conversation on the next
-            // firing, so the session (and, for claude, its on-disk transcript)
-            // must survive completion. Only fresh-mode runs are auto-deleted.
-            let is_continue = task_settings
-                .and_then(|(mode, _)| mode.parse::<shared::SessionMode>().ok())
-                == Some(shared::SessionMode::Continue);
-            if is_continue {
-                info!(
-                    "Preserving continue-mode scheduled session {} (task {}) for resume",
-                    session_id, task_id
-                );
+            // Continue-mode sessions are needed for resume. Preserve fresh
+            // runs with unsuccessful or unknown outcomes for investigation
+            // through Recent Runs. Only confirmed fresh success is disposable.
+            let mode = task_settings.and_then(|(mode, _)| mode.parse().ok());
+            if !discard_scheduled_session(mode, outcome) {
                 return;
             }
 
@@ -1494,6 +1789,7 @@ fn reconcile_desired_sessions(app_state: &AppState, launcher_id: Uuid, user_id: 
         );
 
         let launch_msg = ServerToLauncher::LaunchSession {
+            launch_epoch: None,
             plugin_selection: child_recipe.as_ref().and_then(|(r, _)| r.plugins.clone()),
             history_restore: history_restore.map(Box::new),
             request_id,
@@ -1682,6 +1978,27 @@ fn launch_backoff(failure_count: i32) -> chrono::Duration {
 fn get_dev_user_id(app_state: &AppState) -> Option<Uuid> {
     let mut conn = app_state.db_pool.get().ok()?;
     crate::auth::dev_user(&mut conn).ok().map(|user| user.id)
+}
+
+#[cfg(test)]
+#[test]
+fn only_successful_fresh_runs_discard_the_transcript() {
+    use shared::api::ScheduledRunOutcome::*;
+    use shared::SessionMode::{Continue, Fresh};
+
+    assert!(discard_scheduled_session(Some(Fresh), Finished));
+    for outcome in [
+        Errored,
+        TimedOut,
+        Crashed,
+        Cancelled,
+        Unknown,
+        MissingReport,
+    ] {
+        assert!(!discard_scheduled_session(Some(Fresh), outcome));
+    }
+    assert!(!discard_scheduled_session(Some(Continue), Finished));
+    assert!(!discard_scheduled_session(None, Finished));
 }
 
 #[cfg(test)]
@@ -1942,6 +2259,7 @@ mod tests {
             owner.id,
             0,
             None,
+            None,
             &app_state,
         );
 
@@ -2081,6 +2399,7 @@ mod owner_relay_tests {
             .register_launch_session(request_id, session.id);
         handle_launcher_message(
             LauncherToServer::LaunchSessionResult {
+                durable: false,
                 request_id,
                 success: false,
                 session_id: None,
@@ -2090,6 +2409,7 @@ mod owner_relay_tests {
             Uuid::new_v4(),
             owner.id,
             0,
+            None,
             None,
             &state,
         );
@@ -2112,6 +2432,7 @@ mod owner_relay_tests {
             Uuid::new_v4(),
             owner.id,
             0,
+            None,
             None,
             &state,
         );

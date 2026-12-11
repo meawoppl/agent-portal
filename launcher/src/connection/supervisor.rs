@@ -1,10 +1,11 @@
 //! Connection-owned delivery state. Only work never attempted on a socket may
-//! be retried without a backend delivery identity. Each batch is one logical
-//! operation (for example InjectInput followed by ContinuationFired).
+//! be retried without a backend delivery identity. A continuation with a
+//! durable receipt re-enters through the fresh schedule snapshot on reconnect.
 use shared::{ContinuationConfig, LauncherToServer, ScheduledTaskConfig, ScheduledTaskFields};
 use std::collections::{HashMap, VecDeque};
 use uuid::Uuid;
 
+#[derive(Clone)]
 pub(super) enum WorkIdentity {
     Notification,
     Task {
@@ -14,10 +15,31 @@ pub(super) enum WorkIdentity {
     Continuation(ContinuationConfig),
 }
 
+#[derive(Clone)]
 pub(super) struct Delivery {
     pub identity: WorkIdentity,
     pub label: String,
     pub frames: Vec<LauncherToServer>,
+}
+
+impl Delivery {
+    fn durable_launch_id(&self) -> Option<Uuid> {
+        match self.frames.as_slice() {
+            [LauncherToServer::RequestLaunch {
+                durable: true,
+                request_id,
+                ..
+            }] => Some(*request_id),
+            _ => None,
+        }
+    }
+
+    fn scheduled_input_id(&self) -> Option<Uuid> {
+        match self.frames.last() {
+            Some(LauncherToServer::ApplyScheduledInput { operation_id, .. }) => Some(*operation_id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -26,6 +48,9 @@ pub(super) struct LauncherConnectionSupervisor {
     tasks: Option<HashMap<Uuid, ScheduledTaskConfig>>,
     continuations: Option<HashMap<Uuid, ContinuationConfig>>,
     cancelled_launches: Vec<Uuid>,
+    durable_launches: HashMap<Uuid, Delivery>,
+    cancelled_durable_launches: Vec<Uuid>,
+    scheduled_inputs: VecDeque<Delivery>,
 }
 
 impl LauncherConnectionSupervisor {
@@ -36,8 +61,59 @@ impl LauncherConnectionSupervisor {
         self.continuations = None;
     }
 
+    pub fn replay_durable_launches(&mut self, supported: bool) {
+        self.pending.retain(|delivery| {
+            let Some(id) = delivery.durable_launch_id() else {
+                return true;
+            };
+            if self.durable_launches.contains_key(&id) {
+                return false;
+            }
+            if !supported {
+                self.cancelled_launches.push(id);
+            }
+            supported
+        });
+        if supported {
+            self.pending.extend(self.durable_launches.values().cloned());
+        }
+    }
+
+    pub fn replay_scheduled_inputs(&mut self, supported: bool) {
+        self.pending.retain(|delivery| {
+            delivery.scheduled_input_id().is_none_or(|id| {
+                supported
+                    && !self
+                        .scheduled_inputs
+                        .iter()
+                        .any(|sent| sent.scheduled_input_id() == Some(id))
+            })
+        });
+        if supported {
+            let mut replay = self.scheduled_inputs.clone();
+            replay.append(&mut self.pending);
+            self.pending = replay;
+        }
+    }
+
     pub fn observe(&mut self, message: &shared::ServerToLauncher) {
         match message {
+            shared::ServerToLauncher::LaunchOperationReceipt { request_id, result }
+                if *result != shared::DurableLaunchResult::Retry =>
+            {
+                self.durable_launches.remove(request_id);
+                self.pending
+                    .retain(|delivery| delivery.durable_launch_id() != Some(*request_id));
+            }
+            shared::ServerToLauncher::ScheduledInputReceipt {
+                operation_id,
+                receipt,
+            } if *receipt != shared::LauncherInputReceipt::Retry => {
+                self.scheduled_inputs
+                    .retain(|delivery| delivery.scheduled_input_id() != Some(*operation_id));
+                self.pending
+                    .retain(|delivery| delivery.scheduled_input_id() != Some(*operation_id));
+            }
             shared::ServerToLauncher::ScheduleSync { tasks } => {
                 self.tasks = Some(tasks.iter().map(|task| (task.id, task.clone())).collect());
             }
@@ -59,6 +135,10 @@ impl LauncherConnectionSupervisor {
         std::mem::take(&mut self.cancelled_launches)
     }
 
+    pub fn cancelled_durable_launches(&mut self) -> Vec<Uuid> {
+        std::mem::take(&mut self.cancelled_durable_launches)
+    }
+
     fn authorized(&self, identity: &WorkIdentity) -> Option<bool> {
         match identity {
             WorkIdentity::Notification => Some(true),
@@ -78,9 +158,9 @@ impl LauncherConnectionSupervisor {
         self.pending.extend(deliveries);
     }
 
-    /// A failed send may have reached the peer. Never resend that operation,
-    /// nor its remaining frames (which may falsely acknowledge an injection).
-    /// Preserve all later, untouched operations for the next connection.
+    /// A failed send may have reached the peer. Only operations with durable
+    /// identities can be reconciled after a write failure. Preserve untouched
+    /// operations for the next connection.
     pub async fn flush<E: std::fmt::Display>(
         &mut self,
         mut send: impl AsyncFnMut(LauncherToServer) -> Result<(), E>,
@@ -94,6 +174,17 @@ impl LauncherConnectionSupervisor {
             };
             if !authorized {
                 tracing::info!(operation = %delivery.label, "Discarding queued work removed, disabled or edited in authoritative sync");
+                if let Some(id) = delivery
+                    .durable_launch_id()
+                    .filter(|id| self.durable_launches.contains_key(id))
+                {
+                    self.cancelled_durable_launches.push(id);
+                    continue;
+                }
+                if let Some(id) = delivery.scheduled_input_id() {
+                    self.scheduled_inputs
+                        .retain(|sent| sent.scheduled_input_id() != Some(id));
+                }
                 for frame in delivery.frames {
                     if let LauncherToServer::RequestLaunch { request_id, .. } = frame {
                         self.cancelled_launches.push(request_id);
@@ -101,13 +192,38 @@ impl LauncherConnectionSupervisor {
                 }
                 continue;
             }
+            if let Some(id) = delivery.durable_launch_id() {
+                self.durable_launches
+                    .entry(id)
+                    .or_insert_with(|| delivery.clone());
+            }
+            let scheduled_id = delivery.scheduled_input_id();
+            if let Some(id) = scheduled_id {
+                if !self
+                    .scheduled_inputs
+                    .iter()
+                    .any(|sent| sent.scheduled_input_id() == Some(id))
+                {
+                    self.scheduled_inputs.push_back(delivery.clone());
+                }
+            }
             for frame in delivery.frames {
-                if let Err(error) = send(frame).await {
-                    tracing::error!(
-                        operation = %delivery.label, %error,
-                        untouched_operations = self.pending.len(),
-                        "LAUNCHER_DELIVERY_AMBIGUOUS: delivery may have reached the server; not replaying this operation; reconnecting with untouched work retained"
+                let durable = scheduled_id.is_some()
+                    || matches!(
+                        &frame,
+                        LauncherToServer::RequestLaunch { durable: true, .. }
+                            | LauncherToServer::ApplyContinuation { .. }
                     );
+                if let Err(error) = send(frame).await {
+                    if durable {
+                        tracing::warn!(operation = %delivery.label, %error, "Operation receipt unavailable; reconciling after reconnect");
+                    } else {
+                        tracing::error!(
+                            operation = %delivery.label, %error,
+                            untouched_operations = self.pending.len(),
+                            "LAUNCHER_DELIVERY_AMBIGUOUS: delivery may have reached the server; not replaying this operation; reconnecting with untouched work retained"
+                        );
+                    }
                     return false;
                 }
             }
@@ -296,6 +412,140 @@ mod tests {
         assert!(supervisor.pending.is_empty());
     }
     #[tokio::test]
+    async fn scheduled_input_replay_preserves_order_and_retires_receipts() {
+        let original = task();
+        let session_id = Uuid::new_v4();
+        let run_id = Uuid::new_v4();
+        let ids = [Uuid::new_v4(), Uuid::new_v4()];
+        let mut supervisor = LauncherConnectionSupervisor::default();
+        let snapshot = shared::ServerToLauncher::ScheduleSync {
+            tasks: vec![original.clone()],
+        };
+        supervisor.observe(&snapshot);
+        supervisor.extend(ids.into_iter().map(|operation_id| Delivery {
+            identity: WorkIdentity::Task {
+                id: original.id,
+                fields: original.fields.clone(),
+            },
+            label: operation_id.to_string(),
+            frames: vec![LauncherToServer::ApplyScheduledInput {
+                operation_id,
+                run_id,
+                session_id,
+                content: "prompt".into(),
+            }],
+        }));
+        assert!(!supervisor.flush(async |frame| {
+            if matches!(frame, LauncherToServer::ApplyScheduledInput { operation_id, .. } if operation_id == ids[1]) {
+                Err("lost connection")
+            } else {
+                Ok(())
+            }
+        }).await);
+
+        supervisor.reconnect();
+        supervisor.replay_scheduled_inputs(true);
+        supervisor.observe(&snapshot);
+        let mut replay = Vec::new();
+        assert!(
+            supervisor
+                .flush(async |frame| {
+                    let LauncherToServer::ApplyScheduledInput { operation_id, .. } = frame else {
+                        panic!()
+                    };
+                    replay.push(operation_id);
+                    Ok::<(), &str>(())
+                })
+                .await
+        );
+        assert_eq!(replay, ids);
+        for operation_id in ids {
+            supervisor.observe(&shared::ServerToLauncher::ScheduledInputReceipt {
+                operation_id,
+                receipt: shared::LauncherInputReceipt::Applied { input_seq: 1 },
+            });
+        }
+        assert!(supervisor.scheduled_inputs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn durable_launch_replays_same_id_only_until_terminal_receipt() {
+        let original = task();
+        let id = Uuid::new_v4();
+        let mut supervisor = LauncherConnectionSupervisor::default();
+        supervisor.observe(&shared::ServerToLauncher::ScheduleSync {
+            tasks: vec![original.clone()],
+        });
+        supervisor.extend([Delivery {
+            label: "durable launch".into(),
+            identity: WorkIdentity::Task {
+                id: original.id,
+                fields: original.fields.clone(),
+            },
+            frames: vec![LauncherToServer::RequestLaunch {
+                durable: true,
+                request_id: id,
+                working_directory: "/tmp".into(),
+                session_name: None,
+                claude_args: vec![],
+                agent_type: shared::AgentType::Codex,
+                scheduled_task_id: Some(original.id),
+                last_session_id: None,
+                continuation_id: None,
+                worktree: shared::WorktreeMode::None,
+            }],
+        }]);
+        assert!(
+            !supervisor
+                .flush(async |_| Err("connection failed before confirmation"))
+                .await
+        );
+        supervisor.reconnect();
+        supervisor.replay_durable_launches(true);
+        assert!(
+            supervisor
+                .flush(async |_| -> Result<(), &str> { panic!("await authoritative sync") })
+                .await
+        );
+
+        supervisor.reconnect();
+        supervisor.replay_durable_launches(false);
+        assert!(
+            supervisor.pending.is_empty(),
+            "legacy peer cannot safely replay a durable launch"
+        );
+        supervisor.reconnect();
+        supervisor.replay_durable_launches(true);
+        supervisor.observe(&shared::ServerToLauncher::ScheduleSync {
+            tasks: vec![original],
+        });
+        let mut sent = Vec::new();
+        assert!(
+            supervisor
+                .flush(async |frame| {
+                    let LauncherToServer::RequestLaunch { request_id, .. } = frame else {
+                        panic!()
+                    };
+                    sent.push(request_id);
+                    Ok::<(), &str>(())
+                })
+                .await
+        );
+        assert_eq!(sent, [id]);
+
+        supervisor.observe(&shared::ServerToLauncher::LaunchOperationReceipt {
+            request_id: id,
+            result: shared::DurableLaunchResult::Spawned {
+                session_id: Uuid::new_v4(),
+            },
+        });
+        supervisor.reconnect();
+        supervisor.replay_durable_launches(true);
+        assert!(supervisor.pending.is_empty());
+        assert!(supervisor.durable_launches.is_empty());
+    }
+
+    #[tokio::test]
     async fn removed_task_releases_its_pending_launch_request() {
         let original = task();
         let request_id = Uuid::new_v4();
@@ -307,6 +557,7 @@ mod tests {
                 fields: original.fields.clone(),
             },
             frames: vec![LauncherToServer::RequestLaunch {
+                durable: false,
                 request_id,
                 working_directory: original.fields.launch.working_directory,
                 session_name: None,

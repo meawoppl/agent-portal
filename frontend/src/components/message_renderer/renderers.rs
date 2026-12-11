@@ -17,10 +17,10 @@ mod user;
 pub(crate) use antigravity::render_antigravity_turn_parts;
 pub use antigravity::{render_antigravity_frame, render_antigravity_frame_content};
 pub(crate) use assistant::assistant_label;
-pub(crate) use assistant::bare_omitted_thinking;
+pub(crate) use assistant::{bare_thinking, shown_thinking_duration, BareThinking};
 pub use assistant::{
-    render_assistant_message, render_assistant_message_content, render_content_blocks,
-    render_live_assistant,
+    live_assistant_label, render_assistant_message, render_assistant_message_content,
+    render_content_blocks, render_live_assistant, render_live_assistant_parts,
 };
 pub use errors::{render_error_message, render_local_error, render_rate_limit_event};
 pub(crate) use lifecycle::{command_wakeup_label, render_command_wakeup};

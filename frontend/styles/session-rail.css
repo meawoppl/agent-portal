@@ -263,25 +263,35 @@
     width: 64px;
     height: 64px;
     pointer-events: none;
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: contain;
+    mask: var(--agent-mark) center / contain no-repeat;
+    background-color: color-mix(in srgb, var(--pl-core) 65%, var(--pl-edge));
     opacity: 0.22;
     z-index: 0;
 }
-.pill-watermark.claude { background-image: url('/anthropic-mark.svg'); }
-.pill-watermark.codex  { background-image: url('/openai-mark.png'); }
 
-.pill-watermark.antigravity {
-    background-image: url('/antigravity-mark.svg');
-}
-
-/* Muse watermark 30% larger (64×1.3 = 83.2) — recentered so horizontal center stays at x=16 (left = 16 - 83.2/2 = -25.6) */
 .pill-watermark.muse {
-    background-image: url('/meta-mark.svg');
     width: 83.2px;
     height: 83.2px;
     left: -25.6px;
+}
+
+/* Give each member its usual logo size until the row runs out of width. */
+.group-watermark {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    z-index: 0;
+}
+
+.group-watermark > .pill-watermark {
+    position: static;
+    transform: none;
+    flex: 0 1 auto;
+    min-width: 0;
+    height: auto;
+    aspect-ratio: 1;
 }
 
 /* Model-version watermark — the session's compact model number (e.g. "4.8")
@@ -312,17 +322,6 @@
     border-color: var(--accent);
     background: rgba(122, 162, 247, 0.18);
     box-shadow: 0 0 0 2px rgba(122, 162, 247, 0.5);
-}
-
-.session-pill.awaiting {
-    border-color: var(--error);
-}
-
-.session-pill.focused.awaiting {
-    /* Focus state dominates — keep the blue ring/background; the indicator
-       glyph alone signals "still waiting". */
-    border-color: var(--accent);
-    background: rgba(122, 162, 247, 0.18);
 }
 
 .pill-broadcast-effect {
@@ -578,22 +577,26 @@
 /* Agent identity is carried by hue rather than by a glyph — a mark inside a
    plasma ball fights the effect. Claude: Anthropic orange. Codex: sampled from
    its mark (#3f3aff indigo -> #7193fe -> #b49cfc lavender). */
-.agent-broadcast-orb.claude {
+:is(.agent-broadcast-orb, .pill-watermark).claude {
+    --agent-mark: url('/anthropic-mark.svg');
     --pl-core: #ffc9a8;
     --pl-edge: #d97757;
 }
 
-.agent-broadcast-orb.codex {
+:is(.agent-broadcast-orb, .pill-watermark).codex {
+    --agent-mark: url('/openai-mark.png');
     --pl-core: #b9a8ff;
     --pl-edge: #5b57fb;
 }
 
-.agent-broadcast-orb.muse {
+:is(.agent-broadcast-orb, .pill-watermark).muse {
+    --agent-mark: url('/meta-mark.svg');
     --pl-core: #b7d9ff;
     --pl-edge: #7aa2f7;
 }
 
-.agent-broadcast-orb.antigravity {
+:is(.agent-broadcast-orb, .pill-watermark).antigravity {
+    --agent-mark: url('/antigravity-mark.svg');
     --pl-core: #e7d7ff;
     --pl-edge: #bb9af7;
 }
@@ -1002,10 +1005,6 @@
     color: var(--text-secondary);
 }
 
-.session-pill.awaiting .pill-indicator {
-    color: var(--error);
-}
-
 .pill-name {
     display: flex;
     flex-direction: column;
@@ -1261,18 +1260,6 @@
 .session-pill.hidden.focused {
     opacity: 0.5;
     filter: grayscale(40%);
-}
-
-/* Hidden sessions should NOT show awaiting (red) highlighting */
-.session-pill.hidden.awaiting {
-    border-color: var(--border);
-    animation: none;
-    box-shadow: none;
-}
-
-.session-pill.hidden.focused.awaiting {
-    border-color: var(--text-secondary);
-    background: rgba(127, 132, 156, 0.15);
 }
 
 .pill-hidden-badge {
@@ -1611,4 +1598,32 @@ a.pill-menu-option.pr-link:hover {
     .pill-role-badge {
         display: none;
     }
+}
+
+/* The group occupies the same rail slot as an individual session. */
+.working-group-pill {
+    font: inherit;
+    text-align: left;
+}
+
+/* Keep labels, sparklines and the keyboard focus ring steady while working. */
+.session-working {
+    position: relative;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .session-working::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        pointer-events: none;
+        background: var(--accent);
+        opacity: 0;
+        animation: var(--working-pulse-animation, none) 4s ease-in-out infinite;
+    }
+}
+
+@keyframes session-working-pulse {
+    50% { opacity: var(--working-pulse-opacity); }
 }

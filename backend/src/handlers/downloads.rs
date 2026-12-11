@@ -9,6 +9,7 @@ use axum::{
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 use tracing::warn;
 
@@ -254,60 +255,96 @@ fn resolve_binary_path(dev_mode: bool) -> Result<std::path::PathBuf, AppError> {
     }
 }
 
-/// Compute SHA256 hash of a file
-async fn compute_binary_sha256(path: &std::path::Path) -> Result<String, AppError> {
-    let bytes = tokio::fs::read(path)
-        .await
-        .map_err(|e| AppError::Internal(format!("Failed to read binary: {}", e)))?;
-
+/// Compute the checksum and length using a fixed-size buffer.
+async fn binary_checksum(file: &mut tokio::fs::File) -> Result<(String, u64), AppError> {
     let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let hash = hasher.finalize();
-    Ok(hex::encode(hash))
+    let mut length = 0;
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to read binary: {e}")))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        length += read as u64;
+    }
+    Ok((hex::encode(hasher.finalize()), length))
 }
 
-/// Serve the portal binary (GET) or return hash info (HEAD)
-///
-/// GET: Returns the binary file with X-Binary-SHA256 header
-/// HEAD: Returns empty body with X-Binary-SHA256 header (for update checks)
+/// Serve the portal binary (GET) or return hash info (HEAD).
 pub async fn proxy_binary(
     method: Method,
     State(app_state): State<Arc<AppState>>,
 ) -> Result<Response<Body>, AppError> {
     let binary_path = resolve_binary_path(app_state.dev_mode)?;
-    let sha256_hash = compute_binary_sha256(&binary_path).await?;
+    let file = tokio::fs::File::open(binary_path)
+        .await
+        .map_err(|e| AppError::Internal(format!("Failed to open binary: {e}")))?;
+    binary_response(method, file).await
+}
 
-    if method == Method::HEAD {
-        // HEAD request: return just headers for update check
-        let metadata = tokio::fs::metadata(&binary_path)
-            .await
-            .map_err(|e| AppError::Internal(format!("Failed to read metadata: {}", e)))?;
-
-        Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/octet-stream")
-            .header(header::CONTENT_LENGTH, metadata.len())
-            .header("X-Binary-SHA256", &sha256_hash)
-            .body(Body::empty())
-            .map_err(|e| AppError::Internal(format!("Failed to build HEAD response: {e}")))
+async fn binary_response(
+    method: Method,
+    mut file: tokio::fs::File,
+) -> Result<Response<Body>, AppError> {
+    // Keep the same handle for hashing and streaming, even if a deployment
+    // atomically replaces the path while the request is in flight.
+    let (sha256_hash, length) = binary_checksum(&mut file).await?;
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_LENGTH, length)
+        .header("X-Binary-SHA256", sha256_hash);
+    let response = if method == Method::HEAD {
+        response.body(Body::empty())
     } else {
-        // GET request: return the binary with hash header
-        let file = tokio::fs::File::open(&binary_path)
+        file.rewind()
             .await
-            .map_err(|e| AppError::Internal(format!("Failed to open binary: {}", e)))?;
-
-        let stream = ReaderStream::new(file);
-        let body = Body::from_stream(stream);
-
-        Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .map_err(|e| AppError::Internal(format!("Failed to rewind binary: {e}")))?;
+        response
             .header(
                 header::CONTENT_DISPOSITION,
                 "attachment; filename=\"claude-portal\"",
             )
-            .header("X-Binary-SHA256", &sha256_hash)
-            .body(body)
-            .map_err(|e| AppError::Internal(format!("Failed to build binary response: {e}")))
+            .body(Body::from_stream(ReaderStream::new(file)))
+    };
+    response.map_err(|e| AppError::Internal(format!("Failed to build binary response: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn get_and_head_report_checksum_and_length_of_open_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("claude-portal");
+        let binary = vec![42; 600_000];
+        tokio::fs::write(&path, &binary).await.unwrap();
+
+        let get = tokio::fs::File::open(&path).await.unwrap();
+        let head = tokio::fs::File::open(&path).await.unwrap();
+        tokio::fs::rename(&path, dir.path().join("old-binary"))
+            .await
+            .unwrap();
+        tokio::fs::write(&path, b"replacement").await.unwrap();
+
+        let checksum = hex::encode(Sha256::digest(&binary));
+        for (method, file) in [(Method::GET, get), (Method::HEAD, head)] {
+            let response = binary_response(method.clone(), file).await.unwrap();
+            assert_eq!(response.headers()["X-Binary-SHA256"], checksum);
+            assert_eq!(response.headers()[header::CONTENT_LENGTH], "600000");
+            let body = axum::body::to_bytes(response.into_body(), binary.len())
+                .await
+                .unwrap();
+            if method == Method::HEAD {
+                assert!(body.is_empty());
+            } else {
+                assert_eq!(body.as_ref(), binary);
+            }
+        }
     }
 }

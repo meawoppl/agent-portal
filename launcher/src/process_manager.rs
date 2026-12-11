@@ -412,6 +412,7 @@ pub struct SpawnParams {
 }
 
 pub struct ProcessManager {
+    pub(crate) managed_human_checkpoints: bool,
     tasks: HashMap<Uuid, ManagedTask>,
     backend_url: String,
     max_sessions: usize,
@@ -428,6 +429,7 @@ impl ProcessManager {
         (
             Self {
                 tasks: HashMap::new(),
+                managed_human_checkpoints: false,
                 backend_url,
                 max_sessions,
                 exit_tx,
@@ -655,8 +657,15 @@ impl ProcessManager {
         let live_id = LiveSessionId::new(session_id);
         let task_live_id = live_id.clone();
 
+        let managed_human_checkpoints = self.managed_human_checkpoints;
         let handle = tokio::spawn(async move {
-            let outcome = run_session_task(proxy_config, cancel_clone, &task_live_id).await;
+            let outcome = run_session_task(
+                proxy_config,
+                cancel_clone,
+                &task_live_id,
+                managed_human_checkpoints,
+            )
+            .await;
             if let Some(scratch) = scratch_cleanup {
                 crate::worktree::cleanup_scratch_worktree(scratch);
             }
@@ -772,6 +781,7 @@ async fn run_session_task(
     mut config: ProxySessionConfig,
     cancel: CancellationToken,
     _live_id: &LiveSessionId,
+    managed_human_checkpoints: bool,
 ) -> TaskOutcome {
     // A native-state probe can start a temporary app-server. Keep it inside
     // the per-session task so slow probes never stall launcher heartbeats or
@@ -982,6 +992,7 @@ async fn run_session_task(
             *expected = resumed_conversation;
         }
         let session_config = SessionConfig {
+            managed_human_checkpoints,
             runtime_command: session_group.as_ref().map(|group| group.command()),
             memory_events_path: session_group.as_ref().map(|group| group.events()),
             portal_credentials: config.auth_token.as_ref().map(|token| {
