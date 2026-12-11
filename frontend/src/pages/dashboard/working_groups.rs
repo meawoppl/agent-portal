@@ -524,6 +524,7 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
     };
     let lane_count = workers.len() + usize::from(lead.is_some());
     let full = lane_count >= MAX_GROUP_LANES;
+    let new_lead_fits = lead.is_some() || !full;
     // A freshly launched lead is not in the session list until its next poll.
     let lead_listed = lead.is_none_or(|id| candidates.iter().any(|s| s.info.id == id));
 
@@ -552,16 +553,22 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
                             <option value="" selected={lead.is_none()}>{ "No lead" }</option>
                             if !lead_listed {
                                 if let Some(id) = *lead {
-                                    <option value={id.to_string()} selected=true disabled=true>{ home_session(id).map(session_label).unwrap_or_else(|| "New session (starting)".into()) }</option>
+                                    <option value={id.to_string()} selected=true disabled=true>{ home_session(id).map(session_label).unwrap_or_else(|| {
+                                        if group.is_some_and(|g| g.lanes.iter().any(|l| l.session_id == id)) {
+                                            format!("Unavailable lead ({id})")
+                                        } else { "New session (starting)".into() }
+                                    }) }</option>
                                 }
                             }
                             { for candidates.iter().map(|s| html! {
-                                <option value={s.info.id.to_string()} selected={*lead == Some(s.info.id)}>
+                                <option value={s.info.id.to_string()} selected={*lead == Some(s.info.id)}
+                                    disabled={!new_lead_fits && !workers.contains(&s.info.id)}>
                                     { session_label(s) }
                                 </option>
                             }) }
                         </select>
-                        <button type="button" class="launch-button-cancel" disabled={*busy}
+                        <button type="button" class="launch-button-cancel" disabled={*busy || !new_lead_fits}
+                            title={(!new_lead_fits).then_some("Remove a worker to make room for a new lead")}
                             onclick={{ let launching_lead = launching_lead.clone(); Callback::from(move |_| launching_lead.set(true)) }}>
                             { "Launch new lead…" }
                         </button>
@@ -605,14 +612,14 @@ pub(super) fn group_editor(props: &GroupEditorProps) -> Html {
                             }
                         }) }
                     </ul>
-                    // Keep pre-existing scheduled members removable without offering them in the picker.
-                    { for workers.iter().filter_map(|id| home_session(*id)).filter(|s| s.info.scheduled_task_id.is_some()).map(|s| {
+                    // Members can outlive their entry in the active-session picker.
+                    { for workers.iter().copied().filter(|id| !candidates.iter().any(|s| s.info.id == *id)).map(|id| {
                         let workers = workers.clone();
-                        let id = s.info.id;
+                        let label = home_session(id).map(session_label).unwrap_or_else(|| id.to_string());
                         html! {
                             <button type="button" class="launch-button-cancel" disabled={*busy}
                                 onclick={Callback::from(move |_| workers.set(workers.iter().copied().filter(|w| *w != id).collect()))}>
-                                { format!("Remove scheduled worker {}", session_label(s)) }
+                                { format!("Remove unavailable worker {label}") }
                             </button>
                         }
                     }) }
