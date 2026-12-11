@@ -13,7 +13,7 @@ pub(super) enum RailEntry {
         group_index: usize,
         /// The lead first, followed by workers in lane order.
         members: Vec<usize>,
-        /// A visible member's host wins over a hidden member's host.
+        /// A group stays in the visible section while any member is visible.
         anchor: Option<usize>,
     },
 }
@@ -49,7 +49,9 @@ pub(super) fn rail_entries(
     let visible = |i: usize| sessions[i].is_some_and(|key| !hidden.contains(&key));
     let mut claimed = HashSet::new();
     let mut entries = Vec::new();
-    for (group_index, group) in groups.iter().enumerate() {
+    let mut ordered_groups: Vec<_> = groups.iter().enumerate().collect();
+    ordered_groups.sort_by_cached_key(|(_, group)| (group.name.to_lowercase(), group.id));
+    for (group_index, group) in ordered_groups {
         let mut lanes: Vec<_> = group.lanes.iter().collect();
         lanes.sort_by_key(|lane| lane.role != shared::api::LaneRole::Lead);
         let members: Vec<_> = lanes
@@ -69,14 +71,12 @@ pub(super) fn rail_entries(
         });
     }
     entries.extend(
-        eligible
-            .into_values()
-            .filter(|i| !claimed.contains(i))
-            .map(RailEntry::Session),
+        sessions
+            .iter()
+            .enumerate()
+            .filter(|(i, key)| key.is_some() && !claimed.contains(i))
+            .map(|(i, _)| RailEntry::Session(i)),
     );
-    // Anchor indices already encode the dashboard's host and parent/child
-    // ordering. Empty groups follow in the API's stable creation order.
-    entries.sort_by_key(|entry| entry.anchor().unwrap_or(usize::MAX));
     entries
         .into_iter()
         .partition(|entry| entry.anchor().is_none_or(visible))
@@ -173,17 +173,20 @@ mod tests {
             id: lead.id,
         };
         let sessions = [Some(lead), None, Some(worker), Some(linked)];
-        let groups = [
+        let mut groups = [
             group(&[(worker, LaneRole::Worker), (lead, LaneRole::Lead)]),
             group(&[]),
         ];
+        groups[0].name = "alpha".into();
+        groups[1].name = "Bravo".into();
+        groups.swap(0, 1);
         let (visible, hidden) = rail_entries(&sessions, &HashSet::from([lead]), &groups);
         assert!(hidden.is_empty());
         assert_eq!(visible.len(), 3);
         assert_eq!(visible[0].members(), &[0, 2]);
         assert_eq!(visible[0].anchor(), Some(2));
-        assert_eq!(visible[1].members(), &[3]);
-        assert!(visible[2].members().is_empty());
+        assert!(visible[1].members().is_empty());
+        assert_eq!(visible[2].members(), &[3]);
 
         let (visible, hidden) = rail_entries(&sessions, &HashSet::from([lead, worker]), &groups);
         assert_eq!(hidden.len(), 1);

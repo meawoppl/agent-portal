@@ -228,10 +228,11 @@ fn render_pill_section(
     let mut groups: Vec<Html> = Vec::new();
     let mut start = 0;
     while start < entries.len() {
-        let host = |entry: &RailEntry| {
-            entry
-                .anchor()
-                .map(|i| super::session_order::host_group_key(&props.sessions[i]))
+        let host = |entry: &RailEntry| match entry {
+            RailEntry::Group { .. } => None,
+            RailEntry::Session(i) => {
+                Some(super::session_order::host_group_key(&props.sessions[*i]))
+            }
         };
         let identity = host(&entries[start]);
         let mut end = start;
