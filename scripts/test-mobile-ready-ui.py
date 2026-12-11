@@ -47,7 +47,7 @@ async def exercise(browser, base, device, name, groups_only):
     rows = {id: dict(session_id=id, reply_id=None, reply_at=None, preview='', unread=False,
                     needs_approval=False, working=False, connected=True, muted=False)
             for id in (A, B, C)}
-    rows[B].update(working=True)
+    rows[B].update(working=not groups_only, needs_approval=groups_only)
     rows[C].update(needs_approval=True)
     async def api(route):
         nonlocal replace_before_ack
@@ -130,6 +130,17 @@ async def exercise(browser, base, device, name, groups_only):
         await expect(pills).to_have_count(2)
         await expect(sheet.locator('.ready-open').nth(0)).to_contain_text('alpha team')
         await expect(sheet.locator('.ready-open').nth(1)).to_contain_text('Zeta team')
+        await expect(sheet.locator('.ready-open')).to_have_count(3)
+        await expect(sheet.locator('.ready-open').nth(2)).to_contain_text('Alignment Tools')
+        search = sheet.get_by_role('textbox', name='Find a group or session')
+        await search.fill('AstroPIC')
+        await expect(sheet.locator('.ready-open')).to_have_count(1)
+        await expect(sheet.locator('.ready-open')).to_contain_text('AstroPIC')
+        await search.clear()
+        await sheet.get_by_role('button', name='Ready · 2', exact=True).tap()
+        await expect(pills).to_have_count(0)
+        await expect(sheet.locator('.ready-open').filter(has_text='AstroPIC')).to_be_visible()
+        await sheet.get_by_role('button', name='All', exact=True).tap()
         assert await pills.first.evaluate('(node) => node.getBoundingClientRect().height >= 44')
         await pills.first.tap()
         await expect(sheet).to_have_count(0)

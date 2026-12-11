@@ -192,6 +192,20 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
         .filter(|group| *open && !*ready_only && group.name.to_lowercase().contains(&query))
         .collect();
     groups.sort_by_cached_key(|group| (group.name.to_lowercase(), group.id));
+    let grouped_members: HashSet<_> = if *open && !*ready_only && query.is_empty() {
+        props
+            .groups
+            .iter()
+            .flat_map(|group| {
+                group
+                    .lanes
+                    .iter()
+                    .map(|lane| SessionKey::home(lane.session_id))
+            })
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let mut rows: Vec<_> = props
         .sessions
         .iter()
@@ -199,6 +213,7 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
         .filter(|(_, s)| s.info.scheduled_task_id.is_none())
         .filter(|(_, s)| {
             (!*ready_only || is_ready(s))
+                && !grouped_members.contains(&s.key)
                 && format!("{} {}", s.info.session_name, s.info.hostname)
                     .to_lowercase()
                     .contains(&query)
