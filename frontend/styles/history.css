@@ -355,3 +355,10 @@
     content-visibility: auto;
     contain-intrinsic-size: auto 240px;
 }
+
+/* `content-visibility: auto` contains paint, which confines the fixed-position
+   image lightbox to its message box: the overlay is clipped and its close
+   button lands off screen. Lift the containment while a lightbox is open. */
+.history-root .messages-container > .claude-message:has(.image-lightbox) {
+    content-visibility: visible;
+}

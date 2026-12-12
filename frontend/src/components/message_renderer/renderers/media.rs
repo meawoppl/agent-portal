@@ -2,10 +2,11 @@
 //! lightbox, the `agent-portal show` video player, and the expired-blob
 //! placeholder both degrade to.
 
-use super::lightbox_gesture::{LightboxGesture, LightboxView, Point};
+use super::lightbox_gesture::{BackdropTap, LightboxGesture, LightboxView, Point, VisibleArea};
 use crate::components::DismissibleBackdrop;
 use crate::hooks::use_escape_capture;
 use crate::linked_media::use_media_url;
+use wasm_bindgen::JsCast;
 use yew::prelude::*;
 
 const ALLOWED_IMAGE_MEDIA_TYPES: &[&str] = &[
@@ -90,6 +91,22 @@ fn client_point(event: &MouseEvent) -> Point {
     Point::new(f64::from(event.client_x()), f64::from(event.client_y()))
 }
 
+/// The on-screen part of the page, or `None` where the browser has no
+/// `visualViewport` (then the stylesheet placement is all there is).
+fn visible_area() -> Option<VisibleArea> {
+    let viewport = js_sys::Reflect::get(&gloo::utils::window(), &"visualViewport".into()).ok()?;
+    if viewport.is_undefined() || viewport.is_null() {
+        return None;
+    }
+    let read = |key: &str| js_sys::Reflect::get(&viewport, &key.into()).ok()?.as_f64();
+    Some(VisibleArea {
+        left: read("offsetLeft")?,
+        top: read("offsetTop")?,
+        width: read("width")?,
+        scale: read("scale")?,
+    })
+}
+
 /// The viewport center the lightbox image is laid out around.
 fn viewport_center() -> Point {
     let dimension = |value: Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>| {
@@ -133,6 +150,35 @@ fn image_viewer(props: &ImageViewerProps) -> Html {
     {
         let expanded = expanded.clone();
         use_escape_capture(*expanded, Callback::from(move |()| expanded.set(false)));
+    }
+    // Phones have no Escape key: a tap on the backdrop closes too, and the
+    // controls track the visible area so the close button stays on screen.
+    let backdrop_tap = use_mut_ref(BackdropTap::default);
+    let visible = use_state(|| None::<VisibleArea>);
+    {
+        let visible = visible.clone();
+        use_effect_with(*expanded, move |open| {
+            let mut listeners = Vec::new();
+            if *open {
+                visible.set(visible_area());
+                let viewport =
+                    js_sys::Reflect::get(&gloo::utils::window(), &"visualViewport".into());
+                if let Some(target) = viewport
+                    .ok()
+                    .and_then(|v| v.dyn_into::<web_sys::EventTarget>().ok())
+                {
+                    for kind in ["resize", "scroll"] {
+                        let visible = visible.clone();
+                        listeners.push(gloo::events::EventListener::new(
+                            &target,
+                            kind,
+                            move |_| visible.set(visible_area()),
+                        ));
+                    }
+                }
+            }
+            move || drop(listeners)
+        });
     }
 
     let src = match media_url {
@@ -209,6 +255,7 @@ fn image_viewer(props: &ImageViewerProps) -> Html {
 
     let on_lightbox_pointer_down = {
         let lightbox_ref = lightbox_ref.clone();
+        let backdrop_tap = backdrop_tap.clone();
         let gesture = gesture.clone();
         let sync_gesture = sync_gesture.clone();
         Callback::from(move |event: PointerEvent| {
@@ -228,7 +275,23 @@ fn image_viewer(props: &ImageViewerProps) -> Html {
             // a handler is the root, and capturing there would route this
             // pointer's later events to an element that none of these handlers
             // are reachable from.
-            if let Some(content) = lightbox_ref.cast::<web_sys::Element>() {
+            let content = lightbox_ref.cast::<web_sys::Element>();
+            // Only a press on the backdrop itself (not the image or controls).
+            let on_backdrop = match (event.target(), content.as_ref()) {
+                (Some(target), Some(content)) => {
+                    let target: &wasm_bindgen::JsValue = target.as_ref();
+                    let content: &wasm_bindgen::JsValue = content.as_ref();
+                    target == content
+                }
+                _ => false,
+            };
+            backdrop_tap.borrow_mut().down(
+                event.pointer_id(),
+                client_point(&event),
+                on_backdrop,
+                gesture.borrow().is_active(),
+            );
+            if let Some(content) = content {
                 let _ = content.set_pointer_capture(event.pointer_id());
             }
             gesture
@@ -239,9 +302,13 @@ fn image_viewer(props: &ImageViewerProps) -> Html {
     };
 
     let on_lightbox_pointer_move = {
+        let backdrop_tap = backdrop_tap.clone();
         let gesture = gesture.clone();
         let sync_gesture = sync_gesture.clone();
         Callback::from(move |event: PointerEvent| {
+            backdrop_tap
+                .borrow_mut()
+                .moved(event.pointer_id(), client_point(&event));
             let tracked = gesture.borrow_mut().pointer_move(
                 event.pointer_id(),
                 client_point(&event),
@@ -256,13 +323,28 @@ fn image_viewer(props: &ImageViewerProps) -> Html {
     };
 
     let on_lightbox_pointer_end = {
+        let backdrop_tap = backdrop_tap.clone();
+        let close_lightbox = close_lightbox.clone();
         let gesture = gesture.clone();
         let sync_gesture = sync_gesture.clone();
         Callback::from(move |event: PointerEvent| {
             event.prevent_default();
             event.stop_propagation();
+            // `lostpointercapture` follows every `pointerup`; only the release
+            // itself can complete a tap.
+            let tapped = match event.type_().as_str() {
+                "pointerup" => backdrop_tap.borrow_mut().up(event.pointer_id()),
+                "pointercancel" => {
+                    backdrop_tap.borrow_mut().cancel();
+                    false
+                }
+                _ => false,
+            };
             gesture.borrow_mut().pointer_up(event.pointer_id());
             sync_gesture.emit(());
+            if tapped {
+                close_lightbox.emit(());
+            }
         })
     };
 
@@ -310,6 +392,7 @@ fn image_viewer(props: &ImageViewerProps) -> Html {
                         />
                         <div
                             class="image-lightbox-controls"
+                            style={visible.and_then(VisibleArea::controls_style)}
                             onpointerdown={Callback::from(|event: PointerEvent| event.stop_propagation())}
                             onwheel={Callback::from(|event: WheelEvent| event.stop_propagation())}
                         >
