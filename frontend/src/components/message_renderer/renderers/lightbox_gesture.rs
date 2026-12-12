@@ -104,6 +104,86 @@ impl Point {
     }
 }
 
+/// Movement under which a press-and-release still counts as a tap.
+const TAP_SLOP_PX: f64 = 10.0;
+
+/// A possible tap on the lightbox backdrop: the dark area around the image.
+///
+/// On a phone the backdrop tap is the exit that cannot be hidden. The close
+/// button can be pushed out of sight (an open keyboard shifts the visible
+/// area, a zoomed page enlarges it), there is no Escape key, and the image
+/// layer captures every touch, so without this a lost button strands the user
+/// until they reload. A drag or a second finger turns the press into a pan or
+/// pinch instead.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct BackdropTap {
+    pressed: Option<(i32, Point)>,
+}
+
+impl BackdropTap {
+    /// A pointer went down. `on_backdrop` is whether it landed on the backdrop
+    /// itself rather than the image or the controls; `others_down` is whether
+    /// another pointer was already pressed (the start of a pinch).
+    pub fn down(&mut self, id: i32, at: Point, on_backdrop: bool, others_down: bool) {
+        self.pressed = (on_backdrop && !others_down).then_some((id, at));
+    }
+
+    pub fn moved(&mut self, id: i32, at: Point) {
+        if let Some((pressed, start)) = self.pressed {
+            if pressed != id || start.distance(at) > TAP_SLOP_PX {
+                self.pressed = None;
+            }
+        }
+    }
+
+    /// A pointer was released. Returns whether that completed a backdrop tap.
+    pub fn up(&mut self, id: i32) -> bool {
+        let tapped = self.pressed.is_some_and(|(pressed, _)| pressed == id);
+        self.pressed = None;
+        tapped
+    }
+
+    pub fn cancel(&mut self) {
+        self.pressed = None;
+    }
+}
+
+/// The part of the page actually on screen (`window.visualViewport`), in
+/// layout-viewport pixels.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct VisibleArea {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub scale: f64,
+}
+
+impl VisibleArea {
+    /// Inline style that pins the lightbox controls to the top-right corner of
+    /// what is actually visible, at their normal on-screen size.
+    ///
+    /// `position: fixed` is relative to the layout viewport. When the visible
+    /// area is shifted (an open on-screen keyboard) or zoomed, the layout
+    /// viewport's top-right corner, where the stylesheet puts the controls, can
+    /// be off screen. `None` when the two coincide, so the stylesheet's
+    /// safe-area placement applies unchanged.
+    pub fn controls_style(self) -> Option<String> {
+        let shifted =
+            self.left.abs() > 0.5 || self.top.abs() > 0.5 || (self.scale - 1.0).abs() > 0.01;
+        if !shifted || self.scale <= 0.0 || self.width <= 0.0 {
+            return None;
+        }
+        // Keep the stylesheet's ~8px gap from the visible edge at any zoom.
+        let inset = 8.0 / self.scale;
+        Some(format!(
+            "top: {:.1}px; left: {:.1}px; right: auto; transform: translateX(-100%) scale({:.4}); transform-origin: top right;",
+            self.top + inset,
+            self.left + self.width - inset,
+            1.0 / self.scale,
+        ))
+    }
+}
+
 /// What the current pointers are doing, captured when the pointer set last
 /// changed. Moves are computed against this fixed baseline rather than
 /// accumulated frame to frame, so a gesture never drifts.
@@ -253,6 +333,62 @@ impl LightboxGesture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_still_press_on_the_backdrop_is_a_tap() {
+        let mut tap = BackdropTap::default();
+        tap.down(1, Point::new(10.0, 10.0), true, false);
+        tap.moved(1, Point::new(14.0, 13.0));
+        assert!(tap.up(1));
+    }
+
+    #[test]
+    fn drags_pinches_and_image_presses_are_not_taps() {
+        let mut tap = BackdropTap::default();
+        tap.down(1, Point::new(10.0, 10.0), true, false);
+        tap.moved(1, Point::new(40.0, 10.0));
+        assert!(!tap.up(1), "a drag pans");
+
+        tap.down(2, Point::new(10.0, 10.0), true, true);
+        assert!(!tap.up(2), "a second finger starts a pinch");
+
+        tap.down(3, Point::new(10.0, 10.0), false, false);
+        assert!(!tap.up(3), "a press on the image keeps it open");
+
+        tap.down(4, Point::new(10.0, 10.0), true, false);
+        tap.cancel();
+        assert!(!tap.up(4), "a cancelled pointer never closes");
+    }
+
+    #[test]
+    fn controls_follow_a_shifted_or_zoomed_visible_area() {
+        let whole = VisibleArea {
+            left: 0.0,
+            top: 0.0,
+            width: 390.0,
+            scale: 1.0,
+        };
+        assert_eq!(whole.controls_style(), None);
+
+        let keyboard = VisibleArea {
+            left: 0.0,
+            top: 300.0,
+            width: 390.0,
+            scale: 1.0,
+        };
+        let style = keyboard.controls_style().unwrap();
+        assert!(style.starts_with("top: 308.0px; left: 382.0px;"), "{style}");
+
+        let zoomed = VisibleArea {
+            left: 100.0,
+            top: 50.0,
+            width: 195.0,
+            scale: 2.0,
+        };
+        let style = zoomed.controls_style().unwrap();
+        assert!(style.contains("top: 54.0px; left: 291.0px;"), "{style}");
+        assert!(style.contains("scale(0.5000)"), "{style}");
+    }
 
     const CENTER: Point = Point { x: 500.0, y: 400.0 };
 
