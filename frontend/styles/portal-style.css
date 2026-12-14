@@ -154,3 +154,13 @@ body {
 .claude-message.result-message:has(+ .claude-message.user-message) {
     margin-bottom: 0.25rem;
 }
+
+/* The result bar belongs to the preceding reply. Its body padding supplies
+   the separation; the card margin is for the start of another message. */
+.claude-message.assistant-message:has(+ .claude-message.result-message) {
+    margin-bottom: 0;
+}
+
+.claude-message.assistant-message:has(+ .claude-message.result-message) > .message-body {
+    padding-bottom: 0.25rem;
+}
