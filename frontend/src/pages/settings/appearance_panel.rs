@@ -18,6 +18,17 @@ const ALL_POSITIONS: &[(RailPosition, &str)] = &[
 
 #[function_component(AppearancePanel)]
 pub fn appearance_panel() -> Html {
+    let waiting_outline = use_state(crate::pages::dashboard::load_waiting_outline);
+    let toggle_waiting_outline = {
+        let waiting_outline = waiting_outline.clone();
+        Callback::from(move |event: Event| {
+            let enabled = event
+                .target_unchecked_into::<web_sys::HtmlInputElement>()
+                .checked();
+            crate::pages::dashboard::save_waiting_outline(enabled);
+            waiting_outline.set(enabled);
+        })
+    };
     let pulse = use_state(crate::pages::dashboard::load_working_pulse);
     let on_pulse = {
         let pulse = pulse.clone();
@@ -186,6 +197,14 @@ pub fn appearance_panel() -> Html {
                         <span style={format!("width: {}px", *pill_width)}>{ "My session" }</span>
                     </div>
                 </div>
+            </div>
+
+            <div class="appearance-setting">
+                <label class="toggle-label">
+                    <input type="checkbox" checked={*waiting_outline} onchange={toggle_waiting_outline} aria-describedby="waiting-outline-help"/>
+                    <span>{"Outline waiting pills in red"}</span>
+                </label>
+                <p class="setting-description" id="waiting-outline-help">{ "Highlight session and group pills in the rail when a reply or approval is waiting." }</p>
             </div>
 
             <div class="appearance-setting">

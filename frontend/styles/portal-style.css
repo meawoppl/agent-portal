@@ -90,6 +90,10 @@ body {
     box-shadow: none;
 }
 
+.show-waiting-outline .session-rail .session-pill.awaiting:not(.focused, .hidden) {
+    border-color: var(--error);
+}
+
 .session-rail .pill-watermark {
     opacity: 0.2;
 }
