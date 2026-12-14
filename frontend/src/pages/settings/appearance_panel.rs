@@ -18,6 +18,16 @@ const ALL_POSITIONS: &[(RailPosition, &str)] = &[
 
 #[function_component(AppearancePanel)]
 pub fn appearance_panel() -> Html {
+    let waiting_highlight = use_state(crate::pages::dashboard::load_waiting_highlight);
+    let on_toggle_waiting_highlight = {
+        let waiting_highlight = waiting_highlight.clone();
+        Callback::from(move |e: Event| {
+            let input: web_sys::HtmlInputElement = e.target_unchecked_into();
+            let enabled = input.checked();
+            crate::pages::dashboard::save_waiting_highlight(enabled);
+            waiting_highlight.set(enabled);
+        })
+    };
     let pulse = use_state(crate::pages::dashboard::load_working_pulse);
     let on_pulse = {
         let pulse = pulse.clone();
@@ -196,6 +206,21 @@ pub fn appearance_panel() -> Html {
                     <div class="pill-size-labels"><span>{"Off"}</span><output for="working-pulse">{format!("{}%", *pulse)}</output><span>{"Strong"}</span></div>
                     <div class="pill-size-preview" aria-hidden="true" style={crate::pages::dashboard::working_pulse_style(*pulse)}><span class="session-working">{"Working session"}</span></div>
                 </div>
+            </div>
+
+            <div class="appearance-setting">
+                <h3>{ "Highlight sessions waiting for you" }</h3>
+                <p class="setting-description">
+                    { "Outline a session in red when its agent has finished and is waiting for you. Off by default." }
+                </p>
+                <label class="toggle-label">
+                    <input
+                        type="checkbox"
+                        checked={*waiting_highlight}
+                        onchange={on_toggle_waiting_highlight}
+                    />
+                    <span>{ if *waiting_highlight { "Enabled" } else { "Disabled" } }</span>
+                </label>
             </div>
 
             <div class="appearance-setting">

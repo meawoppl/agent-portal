@@ -90,6 +90,13 @@ body {
     box-shadow: none;
 }
 
+/* Opt-in (Appearance): outline sessions waiting for the user in red. The
+   quiet pill rule above would otherwise hide the border. A focused pill
+   keeps its focus style. */
+.highlight-waiting .session-rail .session-pill.awaiting:not(.focused) {
+    border-color: var(--error);
+}
+
 .session-rail .pill-watermark {
     opacity: 0.2;
 }

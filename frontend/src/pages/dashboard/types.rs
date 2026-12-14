@@ -319,6 +319,18 @@ impl RailPosition {
     }
 }
 
+const WAITING_HIGHLIGHT_STORAGE_KEY: &str = "claude-portal-waiting-highlight";
+
+/// Load whether sessions waiting for the user get a red outline in the rail
+/// (default: off; the working pulse is the default signal).
+pub fn load_waiting_highlight() -> bool {
+    load_bool_pref(WAITING_HIGHLIGHT_STORAGE_KEY)
+}
+
+pub fn save_waiting_highlight(enabled: bool) {
+    save_bool_pref(WAITING_HIGHLIGHT_STORAGE_KEY, enabled);
+}
+
 /// Load the "group session rail by host" preference (default: off).
 pub fn load_group_by_host() -> bool {
     load_bool_pref(SESSION_RAIL_GROUP_BY_HOST_STORAGE_KEY)
