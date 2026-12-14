@@ -277,6 +277,7 @@
 
 /* Give each member its usual logo size until the row runs out of width. */
 .group-watermark {
+    container-type: inline-size;
     position: absolute;
     inset: 0;
     pointer-events: none;
@@ -292,6 +293,12 @@
     min-width: 0;
     height: auto;
     aspect-ratio: 1;
+}
+
+/* Shingle the marks by at most a fifth of each member's share of the
+   available width, so a crowded rail still exposes every member. */
+.group-watermark > .pill-watermark + .pill-watermark {
+    margin-inline-start: max(-13px, calc(-20cqi / var(--member-count)));
 }
 
 /* Model-version watermark — the session's compact model number (e.g. "4.8")
