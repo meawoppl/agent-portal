@@ -126,6 +126,7 @@ pub fn dashboard_page() -> Html {
     // DOM order of the session-view wrappers from the previous render; see
     // `session_order::stable_view_order`.
     let view_dom_order = use_mut_ref(Vec::<SessionKey>::new);
+    let waiting_outline = use_state(super::load_waiting_outline);
     let working_pulse = use_state(super::load_working_pulse);
     let pill_width = use_state(load_pill_width);
     let side_rail_width = use_state(load_side_rail_width);
@@ -537,6 +538,7 @@ pub fn dashboard_page() -> Html {
 
     let close_settings = {
         let ui_state = ui_state.clone();
+        let waiting_outline = waiting_outline.clone();
         let working_pulse = working_pulse.clone();
         let pill_width = pill_width.clone();
         let side_rail_width = side_rail_width.clone();
@@ -548,6 +550,7 @@ pub fn dashboard_page() -> Html {
             // the user navigates back.
             ui_state.dispatch(DashboardUiAction::SetRailPosition(load_rail_position()));
             ui_state.dispatch(DashboardUiAction::SetGroupByHost(load_group_by_host()));
+            waiting_outline.set(super::load_waiting_outline());
             working_pulse.set(super::load_working_pulse());
             pill_width.set(load_pill_width());
             side_rail_width.set(load_side_rail_width());
@@ -909,7 +912,7 @@ pub fn dashboard_page() -> Html {
     };
 
     html! {
-        <div class="focus-flow-container" style={super::working_pulse_style(*working_pulse)} onkeydown={keyboard_nav.on_keydown.clone()} tabindex="0">
+        <div class={classes!("focus-flow-container", waiting_outline.then_some("show-waiting-outline"))} style={super::working_pulse_style(*working_pulse)} onkeydown={keyboard_nav.on_keydown.clone()} tabindex="0">
             if let Some(registry) = &federation {
                 if !registry.rows.is_empty() {
                     <aside class="linked-connections" aria-label="Linked portal connections">

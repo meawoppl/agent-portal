@@ -110,7 +110,8 @@ async def exercise(browser, base, name):
     await expect(page.locator(f'[data-rendered-reply="{READ_REPLY}"]')).to_have_count(1, timeout=15000)
     await expect(pill(B)).not_to_have_class(AWAITING)
     await expect(pill(C)).to_have_class(AWAITING)
-    assert await pill(B).evaluate('el => getComputedStyle(el).borderColor') == await pill(C).evaluate('el => getComputedStyle(el).borderColor')
+    idle_border = await pill(B).evaluate('el => getComputedStyle(el).borderColor')
+    await expect(pill(C)).not_to_have_css('border-color', idle_border)
     await expect(page).to_have_title('(1) Agent Portal')
     assert not any(req.get('seen_reply_id') for _, req in updates), 'background hydration must not read replies'
 
@@ -148,7 +149,7 @@ async def exercise(browser, base, name):
     fail_feed = False
     await expect(pill(C)).to_have_class(AWAITING, timeout=12000)
     await expect(pill(B)).not_to_have_class(AWAITING)
-    # Only active work animates. An unread pill has the same border as an idle pill.
+    # Only active work animates, independently of the waiting outline.
     pulse = lambda: pill(A).evaluate("(el) => getComputedStyle(el, '::after').animationName")
     await expect(pill(A)).to_have_class(re.compile(r'\bsession-working\b'))
     assert await pulse() == 'session-working-pulse'
@@ -156,15 +157,21 @@ async def exercise(browser, base, name):
     assert await pulse() == 'none'
     await page.emulate_media(reduced_motion='no-preference')
     await page.goto(base + '/settings?tab=appearance')
+    outline = page.get_by_role('checkbox', name='Outline waiting pills in red')
+    await expect(outline).to_be_checked()
+    await outline.uncheck()
     slider = page.get_by_role('slider', name='Working session pulse')
     await expect(slider).to_have_value('25')
     await slider.press('Home')
     await expect(slider).to_have_value('0')
     await page.reload()
+    await expect(outline).not_to_be_checked()
     await expect(slider).to_have_value('0')
     await page.goto(base + '/dashboard')
     await expect(pill(A)).to_have_class(re.compile(r'\bsession-working\b'), timeout=15000)
     assert await pulse() == 'none'
+    await expect(pill(C)).to_have_class(AWAITING)
+    await expect(pill(C)).to_have_css('border-color', idle_border)
     assert not errors, errors
     await context.close()
     print(f'PASS {name}: saved reads, repeated reload, new reply, pending approval, feed recovery')

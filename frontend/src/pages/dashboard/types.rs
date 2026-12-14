@@ -365,6 +365,16 @@ pub fn save_pill_width(width: u16) {
     );
 }
 
+const WAITING_OUTLINE_KEY: &str = "claude-portal-waiting-outline";
+
+pub fn load_waiting_outline() -> bool {
+    storage_get(WAITING_OUTLINE_KEY).as_deref() != Some("false")
+}
+
+pub fn save_waiting_outline(enabled: bool) {
+    save_bool_pref(WAITING_OUTLINE_KEY, enabled);
+}
+
 const WORKING_PULSE_KEY: &str = "claude-portal-working-pulse";
 
 pub fn load_working_pulse() -> u8 {
