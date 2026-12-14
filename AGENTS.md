@@ -540,26 +540,15 @@ The `--watch` flag continuously polls and displays check status until all checks
 
 To find the run ID, use `gh pr view <pr-number> --json statusCheckRollup` and look at the `detailsUrl` which contains the run ID.
 
-### Let CI catch the mechanical stuff — spend your cycles on the approach
+### Code review experiment
 
-CI runs `cargo fmt --check`, `cargo clippy`, the test suite, and the WASM build
-on every PR and gates the merge on them. So when **reviewing a PR** (or judging
-someone else's diff), do **not** burn your budget re-running `fmt`/`clippy`/tests
-locally to confirm the code is formatted or compiles — CI will catch any of that
-before it can merge, and a green pipeline is more authoritative than your local
-run anyway. Spend those cycles on the things CI *can't* judge: **is the approach
-right, does the solution actually solve the stated problem, are there edge cases
-/ regressions / wrong abstractions, and does it truly close its issue?** That is
-where a human-or-agent reviewer adds value a linter never will.
+At MattyG’s request, this repository skips manual code review as an experiment.
+Authors verify the change locally, run `cargo fmt` before pushing Rust changes,
+and wait for the required CI checks to pass before merging.
 
-This is about where to spend *review/analysis* effort, not a license to skip
-local checks when **you are the author** shipping a change — run `cargo fmt`
-before pushing (see below) so you don't waste a CI round-trip on a trivial red.
+### Dependency audit failures block merge
 
-### Dependency audit failures block review handoff
-
-A failing **RustSec Audit** must be resolved before calling a PR ready for
-review, including failures inherited from `main`. Fetch current `main` first:
+A failing **RustSec Audit** must be resolved before merging a PR, including failures inherited from `main`. Fetch current `main` first:
 if it already has the dependency fix, update the affected PR branch from it and
 watch fresh CI on the new head. Rerunning a stale commit does not incorporate
 the fix. If `main` is still affected, prepare the smallest targeted dependency
@@ -1216,8 +1205,6 @@ When the user says **"SHIP"**, execute this workflow:
 **CI Failure Handling**:
 - **Minor issues** (formatting, clippy warnings): Fix automatically, commit, push, and re-watch CI
 - **Substantive issues** (test failures, build errors): Ask the user before making changes
-
-This is a shorthand for the full PR review cycle when the user is confident in the changes.
 
 ## When in Doubt
 
