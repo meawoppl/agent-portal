@@ -8,7 +8,9 @@ use yew::prelude::*;
 #[derive(Properties, PartialEq)]
 struct BashToolProps {
     command: AttrValue,
+    #[prop_or_default]
     description: Option<AttrValue>,
+    #[prop_or_default]
     timeout_str: Option<AttrValue>,
     background: bool,
 }
