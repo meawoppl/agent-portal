@@ -10,8 +10,9 @@
 //!
 //! - **Durable structure** (`task.stream.linked`, the lifecycle transitions,
 //!   `tool.result`) arrives on the persisted output stream.
-//! - **Live status** (`task.lifecycle.status`, `run.output.delta`) arrives
-//!   on the separate non-persisting ephemeral channel.
+//! - **Live status** (`task.lifecycle.status`, and each run's checked reply
+//!   snapshot, replayed here as one `run.output.delta` per run) arrives on
+//!   the separate non-persisting ephemeral channel.
 //!
 //! Feeding both through [`TaskTree::apply`] keeps the reducer testable
 //! against captured sessions and indifferent to which socket a record came

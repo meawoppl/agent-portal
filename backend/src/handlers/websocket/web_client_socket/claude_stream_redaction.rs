@@ -396,6 +396,43 @@ mod tests {
     }
 
     #[test]
+    fn muse_reply_snapshots_are_checked_on_delivery() {
+        use shared::live_preview::{LivePreview, LivePreviewKey, LivePreviewKind};
+        let rules = rules("VALIDATION-CANARY");
+        let binding = (Uuid::new_v4(), None, 1);
+        let deliver = |text: &str| {
+            let frame = ServerToClient::Ephemeral {
+                payload: LivePreview {
+                    key: LivePreviewKey {
+                        turn: "cause".into(),
+                        item: "run".into(),
+                        kind: LivePreviewKind::MuseReply,
+                        part: 0,
+                    },
+                    text: text.into(),
+                }
+                .into_payload(),
+            };
+            let wire = super::super::sanitize_delivery(
+                Some(rules.clone()),
+                super::super::Delivery::Owned(frame),
+                &mut Stream::default(),
+                Some(binding),
+            )
+            .unwrap();
+            let value: Value = serde_json::from_str(&wire).unwrap();
+            let ServerToClient::Ephemeral { payload } = serde_json::from_value(value).unwrap()
+            else {
+                panic!("preview must stay ephemeral");
+            };
+            LivePreview::from_payload(&payload).unwrap().text
+        };
+        assert_eq!(deliver("Answer: VALI"), "Answer: ");
+        assert_eq!(deliver("Answer: VALIDATION-CANARY done"), "");
+        assert_eq!(deliver("Answer: valid"), "Answer: valid");
+    }
+
+    #[test]
     fn releases_safe_text_and_withholds_a_split_raw_or_encoded_value() {
         let rules = rules("VALIDATION-CANARY");
         let binding = (Uuid::new_v4(), None, 1);

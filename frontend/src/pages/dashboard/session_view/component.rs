@@ -2122,6 +2122,13 @@ impl SessionView {
             }
             WsEvent::Ephemeral(payload) => {
                 if let Some(preview) = shared::live_preview::LivePreview::from_payload(&payload) {
+                    if preview.key.kind == shared::live_preview::LivePreviewKind::MuseReply {
+                        if ctx.props().session.agent_type != shared::AgentType::Muse {
+                            return false;
+                        }
+                        self.muse_live_turn.set_reply(preview);
+                        return true;
+                    }
                     return self
                         .item_previews
                         .push(ctx.props().session.agent_type, preview);

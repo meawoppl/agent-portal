@@ -13,6 +13,9 @@
 //!   on the envelope's own `durability` field rather than a list of payload
 //!   types, so a NEW ephemeral type muse introduces routes correctly
 //!   automatically instead of silently landing in the transcript.
+//! - **Output deltas become reply snapshots.** `run.output.delta` text is
+//!   folded per run into a replaceable `LivePreview`, so the server can check
+//!   each whole snapshot for secrets instead of fragments it cannot match.
 //! - **Identity is `(stream_id, id)`.** Muse 1.4.24 introduced UUIDv7 record
 //!   IDs. Older journals contain counters that repeat across sessions, so
 //!   dedup, correlation, and render keys still use the composite. The
@@ -23,6 +26,9 @@
 use muse_codes::{Durability, MusePayload, MuseRecord, RecordType};
 use serde::Serialize;
 use session_lib::adapter::{AgentOutput, AgentOutputClassifier};
+use shared::live_preview::{
+    LivePreview, LivePreviewKey, LivePreviewKind, LIVE_PREVIEW_BYTES, LIVE_PREVIEW_ITEMS,
+};
 use std::collections::HashSet;
 
 /// Muse-protocol output classifier.
@@ -65,6 +71,19 @@ pub struct MuseClassifier {
     /// Latest typed usage is projected onto its matching durable terminal.
     /// Never persist the exec.usage stream's reused native identity.
     pending_usage: Option<muse_codes::RunUsage>,
+    /// Live reply text per run, oldest first. Each output delta is folded
+    /// into its run's snapshot and sent as a replaceable [`LivePreview`],
+    /// which the server checks for secrets as a whole; the run's durable
+    /// terminal is the canonical reply and ends it.
+    replies: Vec<Reply>,
+}
+
+#[derive(Debug, Clone)]
+struct Reply {
+    stream: String,
+    run: String,
+    sequence: u64,
+    text: String,
 }
 
 impl AgentOutputClassifier for MuseClassifier {
@@ -77,6 +96,70 @@ impl AgentOutputClassifier for MuseClassifier {
 }
 
 impl MuseClassifier {
+    /// Fold one output delta into its run's live reply snapshot.
+    fn reply(&mut self, record: &MuseRecord, delta: &muse_codes::RunOutputDelta) -> AgentOutput {
+        let (stream, run, turn) = (
+            &record.stream.id,
+            &delta.run_stream.id,
+            &record.causation_id,
+        );
+        if [stream, run, turn]
+            .iter()
+            .any(|id| id.is_empty() || id.len() > 512)
+        {
+            return AgentOutput::Noop;
+        }
+        let index = match self
+            .replies
+            .iter()
+            .position(|r| r.stream == *stream && r.run == *run)
+        {
+            Some(index) => {
+                // Journal order is text order: a replayed or older record
+                // must never be appended twice.
+                if record.sequence <= self.replies[index].sequence {
+                    return AgentOutput::Noop;
+                }
+                index
+            }
+            None => {
+                if self.replies.len() >= LIVE_PREVIEW_ITEMS {
+                    self.replies.remove(0);
+                }
+                self.replies.push(Reply {
+                    stream: stream.clone(),
+                    run: run.clone(),
+                    sequence: record.sequence,
+                    text: String::new(),
+                });
+                self.replies.len() - 1
+            }
+        };
+        let reply = &mut self.replies[index];
+        reply.sequence = record.sequence;
+        if reply.text.len() >= LIVE_PREVIEW_BYTES {
+            return AgentOutput::Noop;
+        }
+        // Only a prefix is ever shown: a later window could start inside a
+        // protected value, where the server's check could not see it begin.
+        reply.text.push_str(&delta.text);
+        reply
+            .text
+            .truncate(reply.text.floor_char_boundary(LIVE_PREVIEW_BYTES));
+        AgentOutput::Ephemeral(
+            LivePreview {
+                key: LivePreviewKey {
+                    turn: turn.clone(),
+                    item: run.clone(),
+                    kind: LivePreviewKind::MuseReply,
+                    part: 0,
+                },
+                text: reply.text.clone(),
+            }
+            .into_payload(),
+        )
+    }
+
     fn screen(&mut self, record: MuseRecord) -> Vec<AgentOutput> {
         // Wire drift is never screened: a decode failure must persist and
         // be seen even if it happens to belong to a reminder task.
@@ -86,11 +169,14 @@ impl MuseClassifier {
         };
 
         match parsed {
+            MusePayload::RunOutputDelta(delta) => return vec![self.reply(&record, &delta)],
             MusePayload::RunUsage(usage) => {
                 self.pending_usage = Some(usage);
                 return vec![AgentOutput::Noop];
             }
             MusePayload::RunTerminal(terminal) => {
+                self.replies
+                    .retain(|r| r.stream != record.stream.id || r.run != terminal.run_stream.id);
                 let matches_usage = self.pending_usage.as_ref().is_some_and(|usage| {
                     usage.command_id == terminal.command_id
                         && usage.run_stream == terminal.run_stream
@@ -910,5 +996,114 @@ mod durability_contract {
             AgentOutput::Visible(v) => assert_eq!(v["type"], "muse_decode_error"),
             other => panic!("drift must persist, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod live_reply {
+    use super::*;
+    use serde_json::json;
+
+    fn record(sequence: u64, payload_type: &str, payload: serde_json::Value) -> MuseRecord {
+        serde_json::from_value(json!({
+            "schema_version": 1,
+            "id": format!("018f0000-0000-7000-8000-{sequence:012}"),
+            "stream": {"kind": "session", "id": "sess-1"},
+            "sequence": sequence,
+            "recorded_at": 1780531400000000u64,
+            "record_type": "status",
+            "durability": "ephemeral",
+            "causation_id": "cause-1",
+            "payload_type": payload_type,
+            "payload_schema_version": 1,
+            "payload": payload,
+        }))
+        .unwrap()
+    }
+
+    fn delta(sequence: u64, run: &str, text: &str) -> MuseRecord {
+        record(
+            sequence,
+            "run.output.delta",
+            json!({"kind": "run_output_delta", "command_id": "c",
+                   "run_stream": {"kind": "run", "id": run}, "text": text}),
+        )
+    }
+
+    fn terminal(sequence: u64, run: &str) -> MuseRecord {
+        record(
+            sequence,
+            "run.terminal.completed",
+            json!({"kind": "run_terminal", "command_id": "c", "terminal": "completed",
+                   "reason": null, "text": "final", "run_stream": {"kind": "run", "id": run}}),
+        )
+    }
+
+    fn snapshot(outputs: Vec<AgentOutput>) -> Option<LivePreview> {
+        match &outputs[..] {
+            [AgentOutput::Ephemeral(payload)] => LivePreview::from_payload(payload),
+            [AgentOutput::Noop] => None,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deltas_become_cumulative_per_run_snapshots_in_journal_order() {
+        let mut c = MuseClassifier::default();
+        let first = snapshot(c.classify(delta(1, "run-a", "Hello"))).unwrap();
+        assert_eq!(first.key.turn, "cause-1");
+        assert_eq!(first.key.item, "run-a");
+        assert_eq!(first.key.kind, LivePreviewKind::MuseReply);
+        assert_eq!(first.text, "Hello");
+        let other = snapshot(c.classify(delta(2, "run-b", "Other"))).unwrap();
+        assert_eq!(
+            (other.key.item.as_str(), other.text.as_str()),
+            ("run-b", "Other")
+        );
+        assert_eq!(
+            snapshot(c.classify(delta(3, "run-a", " world")))
+                .unwrap()
+                .text,
+            "Hello world"
+        );
+        // A replayed or older record is never appended twice.
+        assert!(snapshot(c.classify(delta(3, "run-a", " world"))).is_none());
+        assert!(snapshot(c.classify(delta(2, "run-a", "late"))).is_none());
+    }
+
+    #[test]
+    fn the_run_terminal_ends_its_snapshot() {
+        let mut c = MuseClassifier::default();
+        c.classify(delta(1, "run-a", "draft"));
+        c.classify(delta(2, "run-b", "child"));
+        assert!(matches!(
+            c.classify(terminal(3, "run-a")).last(),
+            Some(AgentOutput::Ephemeral(_))
+        ));
+        assert_eq!(
+            snapshot(c.classify(delta(4, "run-a", "next")))
+                .unwrap()
+                .text,
+            "next"
+        );
+        assert_eq!(
+            snapshot(c.classify(delta(5, "run-b", "+"))).unwrap().text,
+            "child+"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_is_a_bounded_prefix() {
+        let mut c = MuseClassifier::default();
+        let chunk = "é".repeat(LIVE_PREVIEW_BYTES / 3);
+        let mut last = String::new();
+        for sequence in 1..=4 {
+            if let Some(preview) = snapshot(c.classify(delta(sequence, "run-a", &chunk))) {
+                last = preview.text;
+            }
+        }
+        assert!(last.len() <= LIVE_PREVIEW_BYTES && last.len() > LIVE_PREVIEW_BYTES - 2);
+        assert!(chunk.repeat(4).starts_with(&last));
+        assert!(snapshot(c.classify(delta(5, "run-a", "more"))).is_none());
     }
 }

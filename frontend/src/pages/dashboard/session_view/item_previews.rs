@@ -18,6 +18,7 @@ impl ItemPreviews {
     pub fn push(&mut self, agent: AgentType, preview: LivePreview) -> bool {
         let expected_agent = match preview.key.kind {
             LivePreviewKind::AntigravityReply => AgentType::Antigravity,
+            LivePreviewKind::MuseReply => AgentType::Muse,
             _ => AgentType::Codex,
         };
         if agent != expected_agent {
@@ -92,6 +93,7 @@ fn render_item_preview(
     let (label, terminal) = match preview.key.kind {
         LivePreviewKind::CodexReply => ("Codex", false),
         LivePreviewKind::AntigravityReply => ("Antigravity", false),
+        LivePreviewKind::MuseReply => ("Muse", false),
         LivePreviewKind::CodexPlan => ("Plan", false),
         LivePreviewKind::CodexReasoningSummary => ("Reasoning summary", false),
         LivePreviewKind::CodexCommandOutput => ("Command output", true),
