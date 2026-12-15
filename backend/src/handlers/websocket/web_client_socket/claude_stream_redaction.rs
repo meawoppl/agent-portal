@@ -1,5 +1,6 @@
-//! Release only verified Claude text prefixes. Other delta payloads keep the
+//! Release verified Claude text and Bash command prefixes. Other delta payloads keep the
 //! normal transport redactor's suppression. Durable messages remain canonical.
+mod bash;
 use super::OutboundRules;
 use crate::secrets::redaction::{MASK, STREAM_PREFIX_BYTES};
 use serde_json::Value;
@@ -23,6 +24,7 @@ struct Message {
     id: String,
     parent: Option<String>,
     phase: Phase,
+    last_index: Option<u64>,
 }
 
 enum Phase {
@@ -32,6 +34,10 @@ enum Phase {
         pending: Zeroizing<String>,
         plain_text: bool,
     },
+    Bash {
+        index: u64,
+        command: bash::Bash,
+    },
     Finished,
 }
 
@@ -39,6 +45,7 @@ pub(super) enum Replacement {
     None,
     Start,
     Delta(String),
+    Argument(String),
 }
 
 impl Replacement {
@@ -49,6 +56,7 @@ impl Replacement {
         let (path, text) = match self {
             Self::None => return,
             Self::Start => ("/event/content_block/text", MASK.to_owned()),
+            Self::Argument(text) => ("/event/delta/partial_json", text),
             Self::Delta(text) => ("/event/delta/text", text),
         };
         if let Some(field) = payload.pointer_mut(path).filter(|field| field.is_string()) {
@@ -86,7 +94,16 @@ impl Stream {
                         && matches!(message.phase, Phase::AwaitingText)
                         && is_thinking_update(content, message)
                 });
-                if !thinking {
+                if let Some(message) = self.message.as_mut().filter(|m| {
+                    *agent_type == shared::AgentType::Claude
+                        && content["type"] == "assistant"
+                        && content["message"]["id"].as_str() == Some(&m.id)
+                        && content["parent_tool_use_id"].as_str() == m.parent.as_deref()
+                }) {
+                    if !thinking {
+                        message.phase = Phase::Finished;
+                    }
+                } else if !thinking {
                     self.message = None;
                 }
             }
@@ -109,6 +126,7 @@ impl Stream {
                     id: id.to_owned(),
                     parent: parent.map(str::to_owned),
                     phase: Phase::AwaitingText,
+                    last_index: None,
                 });
             return Replacement::None;
         }
@@ -128,12 +146,54 @@ impl Stream {
         if id.is_none() && parent == message.parent.as_deref() {
             // Older frames fall back to the most recent message in the
             // browser. Never resume a checked block across such a gap.
-            message.phase = Phase::Finished;
+            self.message = None;
+            return replacement;
         }
         if id != Some(&message.id) || parent != message.parent.as_deref() {
             return replacement;
         }
+        if kind == Some("message_stop") {
+            self.message = None;
+            return replacement;
+        }
         let index = event["index"].as_u64();
+        if kind == Some("content_block_start") {
+            let Some(index) = index.filter(|i| message.last_index.is_none_or(|last| *i > last))
+            else {
+                self.message = None;
+                return replacement;
+            };
+            message.last_index = Some(index);
+            let block = &event["content_block"];
+            if block["type"] == "tool_use"
+                && block["name"] == "Bash"
+                && block["input"].as_object().is_some_and(|o| o.is_empty())
+            {
+                message.phase = Phase::Bash {
+                    index,
+                    command: Default::default(),
+                };
+                return replacement;
+            }
+        }
+        if let Phase::Bash {
+            index: active,
+            command,
+        } = &mut message.phase
+        {
+            if kind == Some("content_block_delta")
+                && index == Some(*active)
+                && event["delta"]["type"] == "input_json_delta"
+            {
+                if let Some(safe) = event["delta"]["partial_json"]
+                    .as_str()
+                    .and_then(|s| command.push(s, rules))
+                {
+                    return Replacement::Argument(safe);
+                }
+            }
+            message.phase = Phase::Finished;
+        }
         match (&mut message.phase, kind, index) {
             (phase @ Phase::AwaitingText, Some("content_block_start"), Some(index))
                 if initial.is_some() =>
@@ -324,6 +384,86 @@ mod tests {
             assert_eq!(deliver(&mut stream, binding, finish, &rules), MASK);
             assert_eq!(deliver(&mut stream, binding, &public, &rules), MASK);
         }
+    }
+
+    fn tool_stream(rules: &OutboundRules, binding: Binding, name: &str) -> Stream {
+        let mut stream = Stream::default();
+        for event in [
+            json!({"type":"message_start"}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":name,"input":{}}}),
+        ] {
+            stream.observe(Some(binding), &frame(event), rules);
+        }
+        stream
+    }
+
+    fn argument(
+        stream: &mut Stream,
+        rules: &OutboundRules,
+        binding: Binding,
+        input: &str,
+    ) -> String {
+        let frame = frame(
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input}}),
+        );
+        let replacement = stream.observe(Some(binding), &frame, rules);
+        let mut output = super::super::redact_outbound(&frame, rules.clone()).unwrap();
+        replacement.apply(&mut output);
+        let ServerToClient::Ephemeral { payload } = output else {
+            panic!()
+        };
+        payload["event"]["delta"]["partial_json"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn bash_previews_only_the_decoded_command_across_every_split() {
+        let rules = rules("VALIDATION-CANARY");
+        let binding = (Uuid::new_v4(), None, 1);
+        let raw = r#"{"description":"VALIDATION-CANARY","extra":{"command":"private"},"command":"echo \"hi\" \ud83d\ude03","other":"private"}"#;
+        for split in 0..=raw.len() {
+            let mut stream = tool_stream(&rules, binding, "Bash");
+            let mut wire = argument(&mut stream, &rules, binding, &raw[..split]);
+            let next = argument(&mut stream, &rules, binding, &raw[split..]);
+            if next != MASK {
+                wire.push_str(&next);
+            }
+            assert_eq!(
+                serde_json::from_str::<Value>(&wire).unwrap(),
+                json!({"command":"echo \"hi\" 😃"}),
+                "split {split}"
+            );
+        }
+    }
+
+    #[test]
+    fn bash_shows_public_prefix_before_finish_and_holds_split_secret() {
+        let rules = rules("VALIDATION-CANARY");
+        let binding = (Uuid::new_v4(), None, 1);
+        let mut stream = tool_stream(&rules, binding, "Bash");
+        let public = argument(&mut stream, &rules, binding, r#"{"command":"echo VA"#);
+        assert_eq!(public, r#"{"command":"echo "#);
+        assert_eq!(
+            argument(&mut stream, &rules, binding, r#"L\u0049DATION-CANARY"}"#),
+            MASK
+        );
+        let mut stream = tool_stream(&rules, binding, "Read");
+        assert_eq!(
+            argument(&mut stream, &rules, binding, r#"{"command":"echo "#),
+            MASK
+        );
+        let mut stream = tool_stream(&rules, binding, "Bash");
+        assert_eq!(
+            argument(
+                &mut stream,
+                &rules,
+                (binding.0, None, 2),
+                r#"{"command":"echo "#
+            ),
+            MASK
+        );
     }
 
     #[test]
