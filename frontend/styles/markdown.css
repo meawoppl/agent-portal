@@ -138,7 +138,7 @@
     white-space: pre;
 }
 
-.code-copy-button {
+.md-code-block > .code-copy-button {
     position: absolute;
     top: 4px;
     right: 4px;
@@ -153,7 +153,8 @@
     transition: opacity 0.15s, background 0.15s;
 }
 
-.md-code-block:hover .code-copy-button {
+.md-code-block:hover .code-copy-button,
+.code-copy-button:focus-visible {
     opacity: 1;
 }
 
