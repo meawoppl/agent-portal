@@ -1120,12 +1120,39 @@ impl MuseLiveTurn {
         match events.iter_mut().find(|event| run(event)) {
             Some(event) => event["payload"]["text"] = serde_json::Value::String(text),
             None => {
-                events.push(serde_json::json!({
-                    "type": "muse_record",
-                    "payload_type": "run.output.delta",
-                    "causation_id": key.turn,
-                    "payload": {"run_stream": {"kind": "run", "id": key.item}, "text": text},
-                }));
+                #[derive(serde::Serialize)]
+                struct RunStream {
+                    kind: &'static str,
+                    id: String,
+                }
+                #[derive(serde::Serialize)]
+                struct Payload {
+                    run_stream: RunStream,
+                    text: String,
+                }
+                #[derive(serde::Serialize)]
+                struct Event {
+                    #[serde(rename = "type")]
+                    kind: &'static str,
+                    payload_type: &'static str,
+                    causation_id: String,
+                    payload: Payload,
+                }
+                events.push(
+                    serde_json::to_value(Event {
+                        kind: "muse_record",
+                        payload_type: "run.output.delta",
+                        causation_id: key.turn,
+                        payload: Payload {
+                            run_stream: RunStream {
+                                kind: "run",
+                                id: key.item,
+                            },
+                            text,
+                        },
+                    })
+                    .unwrap_or_default(),
+                );
                 if events.len() > Self::MAX_EVENTS {
                     events.remove(0);
                 }
