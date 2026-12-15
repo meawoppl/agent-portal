@@ -30,9 +30,20 @@ pub struct LivePreview {
     pub text: String,
 }
 
+#[derive(Serialize)]
+struct LivePreviewEnvelope {
+    #[serde(rename = "type")]
+    frame_type: &'static str,
+    preview: LivePreview,
+}
+
 impl LivePreview {
     pub fn into_payload(self) -> serde_json::Value {
-        serde_json::json!({"type": LIVE_PREVIEW_TYPE, "preview": self})
+        serde_json::to_value(LivePreviewEnvelope {
+            frame_type: LIVE_PREVIEW_TYPE,
+            preview: self,
+        })
+        .unwrap_or_default()
     }
 
     pub fn from_payload(payload: &serde_json::Value) -> Option<Self> {
