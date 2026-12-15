@@ -66,6 +66,22 @@ fn bash_tool(props: &BashToolProps) -> Html {
     }
 }
 
+pub(crate) fn render_live_bash(input: Option<Value>, partial_json: &str) -> Html {
+    if let Some(input) = input.filter(|v| v["command"].as_str().is_some_and(|s| !s.is_empty())) {
+        return render_bash_tool(&input);
+    }
+    use shared::bash_command_preview::{command_offset, decode_fragment};
+    if let Some((command, _, _)) = command_offset(partial_json)
+        .and_then(|start| decode_fragment(&partial_json[start..]))
+        .filter(|(s, _, _)| !s.is_empty())
+    {
+        return html! {<BashTool command={command.to_string()} background={false} />};
+    }
+    html! {<div class="tool-use live-tool-use">
+        <span class="tool-name">{"Bash"}</span><span class="muted">{" Receiving command…"}</span>
+    </div>}
+}
+
 pub fn render_bash_tool(input: &Value) -> Html {
     let bash = extract_tool_input::<BashInput>(input).unwrap_or(BashInput {
         command: String::new(),

@@ -240,15 +240,7 @@ pub fn render_live_assistant_parts(
             </div>
         },
         LiveContent::ToolUse { name, partial_json, .. } if name == "Bash" => {
-            let command = block.tool_input().or_else(|| {
-                let start = shared::bash_command_preview::command_offset(partial_json)?;
-                let (command, _, _) = shared::bash_command_preview::decode_fragment(&partial_json[start..])?;
-                Some(serde_json::json!({"command": command.as_str()}))
-            });
-            match command.filter(|input| input["command"].as_str().is_some_and(|s| !s.is_empty())) {
-                Some(input) => render_tool_use(name,&input),
-                None => html! {<div class="tool-use live-tool-use"><span class="tool-name">{"Bash"}</span><span class="muted">{" Receiving command…"}</span></div>},
-            }
+            crate::components::tool_renderers::bash::render_live_bash(block.tool_input(), partial_json)
         }
         LiveContent::ToolUse { name, partial_json, .. } => match block.tool_input() {
             Some(input) => render_tool_use(name, &input),
