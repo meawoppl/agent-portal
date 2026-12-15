@@ -45,11 +45,23 @@ pub fn render_askuserquestion_tool(input: &Value) -> Html {
             metadata: None,
         });
 
-    let answers = parsed.answers.as_ref();
+    // Unanswered questions are presented by the permission dialog instead.
     if !has_askuserquestion_answers(&parsed) {
         return html! {};
     }
+    render_question_card(&parsed)
+}
 
+/// The questions as they stream, before the permission dialog takes over.
+pub(crate) fn render_live_askuserquestion(input: &Value) -> Html {
+    match extract_tool_input::<AskUserQuestionInput>(input) {
+        Some(parsed) => render_question_card(&parsed),
+        None => html! {},
+    }
+}
+
+fn render_question_card(parsed: &AskUserQuestionInput) -> Html {
+    let answers = parsed.answers.as_ref();
     let questions = &parsed.questions;
 
     html! {

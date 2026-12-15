@@ -246,6 +246,9 @@ pub fn render_live_assistant_parts(
             .filter(|input| input.as_object().is_none_or(|o| !o.is_empty()))
             .or_else(|| shared::tool_input_preview::decode_preview(name, partial_json))
         {
+            Some(input) if name == "AskUserQuestion" => {
+                crate::components::tool_renderers::render_live_askuserquestion(&input)
+            }
             Some(input) => render_tool_use(name, &input),
             None => html! {
                 <div class="tool-use live-tool-use">
