@@ -239,10 +239,13 @@ pub fn render_live_assistant_parts(
                 <div class="thinking-content">{ crate::components::markdown::linkify_urls(thinking) }</div>
             </div>
         },
-        LiveContent::ToolUse { name, partial_json, .. } if name == "Bash" => {
-            crate::components::tool_renderers::bash::render_live_bash(block.tool_input(), partial_json)
-        }
-        LiveContent::ToolUse { name, partial_json, .. } => match block.tool_input() {
+        // Until the arguments complete, show the named fields that have
+        // streamed; the server releases only those, checked for secrets.
+        LiveContent::ToolUse { name, partial_json, .. } => match block
+            .tool_input()
+            .filter(|input| input.as_object().is_none_or(|o| !o.is_empty()))
+            .or_else(|| shared::tool_input_preview::decode_preview(name, partial_json))
+        {
             Some(input) => render_tool_use(name, &input),
             None => html! {
                 <div class="tool-use live-tool-use">

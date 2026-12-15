@@ -5,7 +5,6 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub mod bash_command_preview;
 pub mod claude_cost;
 pub mod claude_effort;
 
@@ -164,6 +163,9 @@ pub mod time;
 pub mod render_budget;
 
 pub mod system_reminder;
+
+// Live previews of selected Claude tool argument fields
+pub mod tool_input_preview;
 
 // Substantive-user-message detection (the history viewer's "User msgs" count)
 pub mod user_messages;
