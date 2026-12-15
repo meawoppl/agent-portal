@@ -558,6 +558,7 @@ pub(crate) async fn codex_io_task(
     // `TurnInterruptParams`): set when a `turn/started` notification arrives,
     // cleared when `turn/completed` arrives.
     let mut state = CodexIoState::default();
+    let mut classifier = crate::classifier::CodexClassifier::default();
     let mut latest_token_usage: Option<(String, CodexUsageEvent)> = None;
     // Per-turn metrics tracker. `start`ed inside `start_codex_turn`,
     // updated as `ItemStarted` / `ItemCompleted` notifications come in,
@@ -800,6 +801,7 @@ pub(crate) async fn codex_io_task(
                                     msg,
                                     &event_tx,
                                     latest_usage_for_msg,
+                                    &mut classifier,
                                 )
                             };
                             if turn_ended {
@@ -1135,7 +1137,7 @@ pub(crate) async fn codex_io_task(
                             let (ok, turn_ended) = if let Some(output) = generated {
                                 (event_tx.send(IoEvent::Classified(session_lib::AgentOutput::Visible(output))).is_ok(), false)
                             } else {
-                                handle_codex_server_message(msg, &event_tx, None)
+                                handle_codex_server_message(msg, &event_tx, None, &mut classifier)
                             };
                             if turn_ended {
                                 state.set_turn_active(false);

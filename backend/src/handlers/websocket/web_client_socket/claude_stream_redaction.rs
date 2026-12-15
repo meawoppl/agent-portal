@@ -252,6 +252,10 @@ fn is_thinking_update(content: &Value, message: &Message) -> bool {
             })
 }
 
+pub(super) fn checked_snapshot(text: &str, rules: &OutboundRules) -> String {
+    append(&mut Zeroizing::new(String::new()), &mut false, text, rules).unwrap_or_default()
+}
+
 fn append(
     pending: &mut Zeroizing<String>,
     plain_text: &mut bool,
@@ -364,6 +368,15 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned()
+    }
+
+    #[test]
+    fn cumulative_snapshot_holds_partial_owner_secret_and_releases_false_prefix() {
+        let rules = rules("secret-value");
+        assert_eq!(checked_snapshot("public sec", &rules), "public ");
+        assert_eq!(checked_snapshot("public section", &rules), "public section");
+        assert_eq!(checked_snapshot("public secret-value", &rules), "");
+        assert_eq!(checked_snapshot("public %73%65%63", &rules), "");
     }
 
     #[test]

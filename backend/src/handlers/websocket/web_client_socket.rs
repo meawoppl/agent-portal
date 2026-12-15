@@ -207,7 +207,21 @@ fn sanitize_delivery(
     let frame = match rules {
         Some(rules) => {
             let replacement = stream.observe(binding, frame, &rules);
-            let mut safe = redact_outbound(frame, rules)?;
+            // Check the whole cumulative snapshot against the current scopes.
+            // No prior browser frame is needed to validate its text.
+            let preview = match frame {
+                ServerToClient::Ephemeral { payload } if binding.is_some() => {
+                    shared::live_preview::LivePreview::from_payload(payload).map(|mut preview| {
+                        preview.text =
+                            claude_stream_redaction::checked_snapshot(&preview.text, &rules);
+                        ServerToClient::Ephemeral {
+                            payload: preview.into_payload(),
+                        }
+                    })
+                }
+                _ => None,
+            };
+            let mut safe = redact_outbound(preview.as_ref().unwrap_or(frame), rules)?;
             replacement.apply(&mut safe);
             redacted = safe;
             &redacted

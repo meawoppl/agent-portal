@@ -8,6 +8,7 @@
 //! `helpers.rs`; task-event derivation lives alongside its consumer in
 //! `tasks_panel.rs`.
 
+use super::item_previews::ItemPreviews;
 use crate::components::message_renderer::CredentialPromptHost;
 use crate::components::message_renderer::{
     reuse_unchanged_groups, MessageGroup, MessageRenderer, RenderedMessage,
@@ -636,6 +637,7 @@ pub struct SessionView {
     /// Claude's still-streaming reply, from ephemeral `stream_event` frames;
     /// rendered after the transcript until the durable frames replace it.
     claude_live_turn: ClaudeLiveTurn,
+    item_previews: ItemPreviews,
     /// Monotonic tick bumped on every `ForwardsChanged` frame; passed to the
     /// forward-chip strip as a prop so it refetches (docs/PORT_FORWARDING.md).
     forwards_refresh: u32,
@@ -798,6 +800,7 @@ impl Component for SessionView {
             agent_progress: Vec::new(),
             muse_live_turn: MuseLiveTurn::default(),
             claude_live_turn: ClaudeLiveTurn::default(),
+            item_previews: ItemPreviews::default(),
             forwards_refresh: 0,
             open_forward_on_load: false,
             pending_surface_restore: load_open_surface(session_id, &ctx.props().portal),
@@ -1771,6 +1774,7 @@ impl Component for SessionView {
                                         crate::components::message_renderer::render_live_assistant(live, masked, session_id)
                                     })}
                                 }
+                                { self.item_previews.view(session_id) }
                                 if let Some(tree) = unmatched_muse_tree {
                                     <div class="claude-message assistant-message muse-task-card muse-live-card">
                                         <div class="message-header">
@@ -1912,6 +1916,8 @@ impl SessionView {
             WsEvent::Connected(sender) => {
                 // Pending requests are replayed after registration. Reset first
                 // so a cancellation missed while offline cannot leave a dialog.
+                let had_item_previews = !self.item_previews.is_empty();
+                self.item_previews.clear();
                 self.last_permission_request = None;
                 if let Some(dispatcher) = &self.permission_dispatcher {
                     dispatcher.emit(PermissionUpdate::Reset);
@@ -1927,7 +1933,7 @@ impl SessionView {
                 }
                 ctx.link()
                     .send_message(SessionViewMsg::WebSocketConnected(sender));
-                false
+                had_item_previews
             }
             WsEvent::Incompatible(err) => self.handle_ws_error(ctx, err, false),
             WsEvent::Error(err) => {
@@ -1962,6 +1968,7 @@ impl SessionView {
                 // live-output cleanup path.
                 self.muse_live_turn = MuseLiveTurn::default();
                 self.claude_live_turn = ClaudeLiveTurn::default();
+                self.item_previews.clear();
                 for message in &messages {
                     if let Ok(output) =
                         serde_json::from_str::<shared::ClaudeOutput>(message.content())
@@ -2114,6 +2121,11 @@ impl SessionView {
                 true
             }
             WsEvent::Ephemeral(payload) => {
+                if let Some(preview) = shared::live_preview::LivePreview::from_payload(&payload) {
+                    return self
+                        .item_previews
+                        .push(ctx.props().session.agent_type, preview);
+                }
                 if let Ok(shared::ClaudeOutput::System(system)) =
                     serde_json::from_value(payload.clone())
                 {
@@ -2708,6 +2720,8 @@ impl SessionView {
         }
         self.muse_live_turn.clear_if_terminal(output.content());
         self.claude_live_turn.observe_durable(output.content());
+        self.item_previews
+            .observe_durable(ctx.props().session.agent_type, output.content());
 
         self.messages.edit().push(output);
         self.enforce_render_budget(ctx.props().session.agent_type);

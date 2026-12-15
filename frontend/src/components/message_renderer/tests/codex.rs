@@ -304,3 +304,23 @@ fn mixed_shape_reasoning_lifecycle_dedupes_to_completed() {
         "mixed-shape lifecycle must dedup, got {visible:?}"
     );
 }
+
+#[test]
+fn cumulative_checklists_replace_the_prior_snapshot_for_the_same_turn() {
+    let plan = |turn: &str| {
+        serde_json::json!({
+            "type": "turn/plan/updated",
+            "params": { "threadId": "thread", "turnId": turn, "plan": [] },
+        })
+        .to_string()
+    };
+    let messages = [plan("turn-a"), plan("turn-b"), plan("turn-a")];
+    let visible = visible_group_indices(GroupCategory::Codex, &rendered_vec(&messages));
+    assert_eq!(
+        visible,
+        vec![
+            (1, Some("plan:turn-b".into())),
+            (2, Some("plan:turn-a".into()))
+        ]
+    );
+}

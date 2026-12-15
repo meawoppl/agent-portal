@@ -1,5 +1,5 @@
 use crate::components::agent_frame::{AgentFrame, AgentFrameKind, AgentFrameRegistry};
-use crate::components::codex_renderer::codex_event_item_id;
+use crate::components::codex_renderer::{codex_event_item_id, CodexEvent};
 
 use std::rc::Rc;
 
@@ -298,6 +298,12 @@ pub(super) enum IdentityRule {
     Never,
 }
 
+#[derive(Debug, Clone, Eq, Hash, PartialEq)]
+pub(super) enum CodexCardKey {
+    Item(String),
+    Plan(String),
+}
+
 /// Everything grouping and the transcript view derive from one wire frame,
 /// computed from a single parse and cached on the [`RenderedMessage`] (see
 /// [`RenderedMessage::facts`]). Every helper here used to re-parse the JSON,
@@ -314,8 +320,8 @@ pub(super) struct FrameFacts {
     /// block (see [`super::renderers::bare_thinking`]). Consecutive thinking
     /// frames render as one line with the token estimates around them.
     pub(crate) bare_thinking: Option<super::renderers::BareThinking>,
-    /// Codex item id, for collapsing an item's lifecycle frames.
-    pub(crate) codex_item_id: Option<String>,
+    /// Stable key for an item lifecycle or cumulative checklist.
+    pub(crate) codex_card_key: Option<CodexCardKey>,
     /// Muse `causation_id`, which joins live records to a turn.
     pub(crate) muse_causation_id: Option<String>,
     /// Whether the frame counts toward the live transcript's render budget
@@ -390,8 +396,11 @@ impl FrameFacts {
                 }
                 _ => None,
             },
-            codex_item_id: match &frame {
-                AgentFrame::Codex(event) => codex_event_item_id(event),
+            codex_card_key: match &frame {
+                AgentFrame::Codex(CodexEvent::TurnPlanUpdated {
+                    params: Some(params),
+                }) => params.turn_id.clone().map(CodexCardKey::Plan),
+                AgentFrame::Codex(event) => codex_event_item_id(event).map(CodexCardKey::Item),
                 _ => None,
             },
             muse_causation_id: match &frame {
@@ -873,27 +882,33 @@ pub(super) fn visible_group_indices(
     use std::collections::HashMap;
     // Codex groups only form in Codex sessions, so the frames' cached facts
     // are keyed by that agent type.
-    let ids: Vec<Option<String>> = messages
+    let ids: Vec<Option<CodexCardKey>> = messages
         .iter()
         .map(|message| {
             message
                 .facts(shared::AgentType::Codex)
-                .codex_item_id
+                .codex_card_key
                 .clone()
         })
         .collect();
-    let mut last_idx: HashMap<&str, usize> = HashMap::new();
+    let mut last_idx: HashMap<&CodexCardKey, usize> = HashMap::new();
     for (i, id) in ids.iter().enumerate() {
         if let Some(id) = id {
-            last_idx.insert(id.as_str(), i);
+            last_idx.insert(id, i);
         }
     }
     ids.iter()
         .enumerate()
         .filter(|(i, id)| match id {
-            Some(id) => last_idx.get(id.as_str()) == Some(i),
+            Some(id) => last_idx.get(id) == Some(i),
             None => true,
         })
-        .map(|(i, id)| (i, id.clone()))
+        .map(|(i, id)| {
+            let key = id.as_ref().map(|id| match id {
+                CodexCardKey::Item(item) => format!("item:{item}"),
+                CodexCardKey::Plan(turn) => format!("plan:{turn}"),
+            });
+            (i, key)
+        })
         .collect()
 }

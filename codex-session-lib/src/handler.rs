@@ -29,12 +29,14 @@ pub(crate) fn handle_codex_server_message(
     msg: ServerMessage,
     event_tx: &mpsc::UnboundedSender<IoEvent>,
     latest_token_usage: Option<&CodexUsageEvent>,
+    classifier: &mut CodexClassifier,
 ) -> (bool, bool) {
     // Turn completion stays here: it carries token usage + drives per-turn
     // metrics, which is turn/token orchestration owned by the I/O task.
     // `CodexClassifier` deliberately returns `Noop` for it, so shape the
     // user-visible `turn.completed` event here and emit it as `Visible`.
     if let ServerMessage::Notification(Notification::TurnCompleted(p)) = &msg {
+        classifier.end_turn(&p.turn.id);
         // Interrupted turns can carry an error too (Guardian's denial limit).
         // Surface the terminal explanation regardless of status, while keeping
         // the completion event that drives usage and turn lifecycle handling.
@@ -66,7 +68,6 @@ pub(crate) fn handle_codex_server_message(
     // Everything else: the classifier is the single mapping source; forward its
     // neutral decisions straight through (`Session` maps Visible→RawOutput,
     // PermissionRequest→PermissionRequest, Noop→skip — same as Claude).
-    let mut classifier = CodexClassifier;
     let mut ok = true;
     for output in classifier.classify(msg) {
         if event_tx.send(IoEvent::Classified(output)).is_err() {
@@ -102,7 +103,8 @@ mod tests {
         usage: Option<&CodexUsageEvent>,
     ) -> (Vec<AgentOutput>, bool, bool) {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let (sent, ended) = handle_codex_server_message(msg, &tx, usage);
+        let (sent, ended) =
+            handle_codex_server_message(msg, &tx, usage, &mut CodexClassifier::default());
         drop(tx);
         let mut out = Vec::new();
         while let Ok(ev) = rx.try_recv() {

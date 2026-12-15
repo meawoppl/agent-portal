@@ -22,34 +22,34 @@
 //! subagent-token tracker, and the `latest_token_usage` feed). The classifier
 //! is concerned only with user-visible output mapping.
 //!
-//! This is the additive (unwired) first cut, introduced alongside the still-
-//! live `handle_codex_server_message` path exactly as `ClaudeAdapter` was
-//! introduced before `session.rs` was wired to it. The follow-up slice routes
-//! `codex_io_task` through this classifier and deletes the duplicate mapping
-//! in `handler.rs`.
+//! Live text snapshots are scoped to the active turn. Completed items still use
+//! the durable output path.
 
 use codex_codes::{Notification, ServerMessage, ServerRequest};
 use session_lib::{AgentOutput, AgentOutputClassifier};
+use shared::live_preview::{
+    LivePreview, LivePreviewKey, LivePreviewKind, LIVE_PREVIEW_BYTES, LIVE_PREVIEW_ITEMS,
+};
 use shared::CodexPermissionInput;
 
 use crate::events::{to_raw_output, ErrorEvent, ItemEvent, PassthroughEvent};
 use crate::helpers::format_request_id;
 
-/// Stateless classifier for Codex `ServerMessage`s. A unit struct today;
-/// `&mut self` on `classify` leaves room for a future request-id ↔ tool map.
-///
-/// Its [`Raw`](AgentOutputClassifier::Raw) is the typed `ServerMessage` rather
-/// than `serde_json::Value`. The I/O task holds the typed message and hands it
-/// straight here — no JSON round-trip.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CodexClassifier;
+/// Holds bounded cumulative text per item so new subscribers can use the next
+/// snapshot even after missing earlier live frames.
+#[derive(Debug, Default)]
+pub struct CodexClassifier {
+    turn: Option<String>,
+    previews: std::collections::HashMap<LivePreviewKey, (String, bool)>,
+    saturated: bool,
+}
 
 impl AgentOutputClassifier for CodexClassifier {
     type Raw = ServerMessage;
 
     fn classify(&mut self, msg: ServerMessage) -> Vec<AgentOutput> {
         match msg {
-            ServerMessage::Notification(notif) => classify_notification(notif),
+            ServerMessage::Notification(notif) => classify_notification(self, notif),
             ServerMessage::Request { id, request } => {
                 classify_request(format_request_id(&id), request)
             }
@@ -57,16 +57,94 @@ impl AgentOutputClassifier for CodexClassifier {
     }
 }
 
-fn classify_notification(notif: Notification) -> Vec<AgentOutput> {
+impl CodexClassifier {
+    fn preview(
+        &mut self,
+        kind: LivePreviewKind,
+        turn: String,
+        item: String,
+        part: i64,
+        delta: &str,
+    ) -> Vec<AgentOutput> {
+        if self.turn.as_deref() != Some(turn.as_str())
+            || turn.is_empty()
+            || turn.len() > 512
+            || item.is_empty()
+            || item.len() > 512
+            || delta.is_empty()
+        {
+            return vec![];
+        }
+        let key = LivePreviewKey {
+            turn,
+            item,
+            kind,
+            part,
+        };
+        if !self.previews.contains_key(&key) {
+            // After skipping a stream, its next fragment is no longer a
+            // trusted start. Keep admitting only existing streams this turn.
+            self.saturated |= self.previews.len() >= LIVE_PREVIEW_ITEMS;
+            if self.saturated {
+                return vec![];
+            }
+        }
+        let (text, capped) = self.previews.entry(key.clone()).or_default();
+        if *capped {
+            return vec![];
+        }
+        // Never skip an overflowing fragment and append text that follows it.
+        if delta.len() > LIVE_PREVIEW_BYTES - text.len() {
+            let mut cut = LIVE_PREVIEW_BYTES - text.len();
+            while !delta.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.push_str(&delta[..cut]);
+            let payload = LivePreview {
+                key,
+                text: text.clone(),
+            }
+            .into_payload();
+            *capped = true;
+            return vec![AgentOutput::Ephemeral(payload)];
+        }
+        text.push_str(delta);
+        vec![AgentOutput::Ephemeral(
+            LivePreview {
+                key,
+                text: text.clone(),
+            }
+            .into_payload(),
+        )]
+    }
+
+    pub(crate) fn end_turn(&mut self, turn: &str) {
+        if self.turn.as_deref() == Some(turn) {
+            *self = Self::default();
+        }
+    }
+}
+
+fn classify_notification(
+    classifier: &mut CodexClassifier,
+    notif: Notification,
+) -> Vec<AgentOutput> {
     match notif {
         // Pure lifecycle — no user-facing output (handler returns no event).
         Notification::ThreadStarted(_)
         | Notification::ThreadStatusChanged(_)
-        | Notification::TurnStarted(_)
         | Notification::ThreadTokenUsageUpdated(_) => vec![AgentOutput::Noop],
 
         // Turn completion is turn/token orchestration owned by `codex_io_task`
         // (status + usage + metrics finalize). The classifier does not shape it.
+        Notification::TurnStarted(p) => {
+            if classifier.turn.as_deref() != Some(&p.turn.id) {
+                classifier.previews.clear();
+                classifier.saturated = false;
+                classifier.turn = Some(p.turn.id);
+            }
+            vec![AgentOutput::Noop]
+        }
         Notification::TurnCompleted(_) => vec![AgentOutput::Noop],
 
         Notification::ItemStarted(p) => {
@@ -78,9 +156,14 @@ fn classify_notification(notif: Notification) -> Vec<AgentOutput> {
 
         Notification::ItemCompleted(p) => {
             let item = serde_json::to_value(&p.item).unwrap_or(serde_json::Value::Null);
-            vec![AgentOutput::Visible(to_raw_output(&ItemEvent::completed(
-                item,
-            )))]
+            if let Some(id) = item["id"].as_str() {
+                classifier
+                    .previews
+                    .retain(|key, _| key.turn != p.turn_id || key.item != id);
+            }
+            let mut final_item = ItemEvent::completed(item);
+            final_item.turn_id = Some(p.turn_id);
+            vec![AgentOutput::Visible(to_raw_output(&final_item))]
         }
 
         Notification::Error(p) => {
@@ -125,14 +208,43 @@ fn classify_notification(notif: Notification) -> Vec<AgentOutput> {
             .map(|notification| passthrough("hook/completed", &notification))
             .unwrap_or_else(|| vec![AgentOutput::Noop]),
 
-        // Streaming/plan/diff notifications — emit a typed passthrough block.
-        Notification::PlanDelta(p) => passthrough("item/plan/delta", &p),
+        Notification::AgentMessageDelta(p) => classifier.preview(
+            LivePreviewKind::CodexReply,
+            p.turn_id,
+            p.item_id,
+            0,
+            &p.delta,
+        ),
+        Notification::PlanDelta(p) => classifier.preview(
+            LivePreviewKind::CodexPlan,
+            p.turn_id,
+            p.item_id,
+            0,
+            &p.delta,
+        ),
+        Notification::ReasoningDelta(p) => classifier.preview(
+            LivePreviewKind::CodexReasoningSummary,
+            p.turn_id,
+            p.item_id,
+            p.summary_index,
+            &p.delta,
+        ),
+        Notification::CmdOutputDelta(p) => classifier.preview(
+            LivePreviewKind::CodexCommandOutput,
+            p.turn_id,
+            p.item_id,
+            0,
+            &p.delta,
+        ),
+        Notification::FileChangeOutputDelta(p) => classifier.preview(
+            LivePreviewKind::CodexFileOutput,
+            p.turn_id,
+            p.item_id,
+            0,
+            &p.delta,
+        ),
         Notification::TurnPlanUpdated(p) => passthrough("turn/plan/updated", &p),
         Notification::TurnDiffUpdated(p) => passthrough("turn/diff/updated", &p),
-        Notification::ReasoningSummaryPartAdded(p) => {
-            passthrough("item/reasoning/summaryPartAdded", &p)
-        }
-        Notification::ReasoningTextDelta(p) => passthrough("item/reasoning/textDelta", &p),
         Notification::FileChangePatchUpdated(p) => passthrough("item/fileChange/patchUpdated", &p),
         Notification::ContextCompacted(p) => passthrough("thread/compacted", &p),
 
@@ -329,7 +441,53 @@ mod tests {
     use serde_json::json;
 
     fn classify(msg: ServerMessage) -> Vec<AgentOutput> {
-        CodexClassifier.classify(msg)
+        CodexClassifier::default().classify(msg)
+    }
+
+    #[test]
+    fn five_live_surfaces_accumulate_by_item_and_summary_part() {
+        let mut classifier = CodexClassifier::default();
+        classifier.classify(
+            ServerMessage::from_value(json!({
+                "method": "turn/started", "params": {"threadId": "thread",
+                "turn": {"id": "turn", "items": [], "status": "inProgress"}}
+            }))
+            .unwrap(),
+        );
+        use LivePreviewKind::*;
+        for (method, kind) in [
+            ("item/agentMessage/delta", CodexReply),
+            ("item/plan/delta", CodexPlan),
+            ("item/reasoning/summaryTextDelta", CodexReasoningSummary),
+            ("item/commandExecution/outputDelta", CodexCommandOutput),
+            ("item/fileChange/outputDelta", CodexFileOutput),
+        ] {
+            for (part, delta, expected) in [
+                (0, "hel", "hel"),
+                (0, "lo", "hello"),
+                (
+                    1,
+                    "!",
+                    if kind == CodexReasoningSummary {
+                        "!"
+                    } else {
+                        "hello!"
+                    },
+                ),
+            ] {
+                let raw = serde_json::json!({"method": method, "params": {
+                    "threadId": "thread", "turnId": "turn", "itemId": "item",
+                    "summaryIndex": part, "delta": delta,
+                }});
+                let output = classifier.classify(ServerMessage::from_value(raw).unwrap());
+                let [AgentOutput::Ephemeral(payload)] = output.as_slice() else {
+                    panic!("expected live snapshot for {method}: {output:?}");
+                };
+                let preview = LivePreview::from_payload(payload).unwrap();
+                assert_eq!(preview.key.kind, kind);
+                assert_eq!(preview.text, expected);
+            }
+        }
     }
 
     #[test]

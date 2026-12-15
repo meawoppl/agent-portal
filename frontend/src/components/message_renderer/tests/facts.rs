@@ -68,15 +68,12 @@ fn clones_share_one_parse() {
 fn facts_follow_the_requested_agent_type() {
     let message = rendered(codex_command_event("item.completed", "cmd-1", "completed"));
     assert_eq!(
-        message.facts(shared::AgentType::Claude).codex_item_id,
+        message.facts(shared::AgentType::Claude).codex_card_key,
         None,
         "a Codex frame does not parse as Codex in a Claude session"
     );
     assert_eq!(
-        message
-            .facts(shared::AgentType::Codex)
-            .codex_item_id
-            .as_deref(),
-        Some("cmd-1")
+        message.facts(shared::AgentType::Codex).codex_card_key,
+        Some(super::super::grouping::CodexCardKey::Item("cmd-1".into()))
     );
 }

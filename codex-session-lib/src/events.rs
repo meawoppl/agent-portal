@@ -74,6 +74,8 @@ pub(crate) struct ItemEvent {
     #[serde(rename = "type")]
     pub event_type: &'static str,
     pub item: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 impl ItemEvent {
@@ -81,6 +83,7 @@ impl ItemEvent {
         Self {
             event_type: "item.started",
             item,
+            turn_id: None,
         }
     }
 
@@ -88,6 +91,7 @@ impl ItemEvent {
         Self {
             event_type: "item.completed",
             item,
+            turn_id: None,
         }
     }
 }
