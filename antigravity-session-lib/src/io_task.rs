@@ -1,12 +1,13 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use antigravity_codes::protocol::{
     CallHookResponse, EmptyResult, FileEditToolConfig, HarnessSideTools, InputEvent,
     OutputEventEvent, PolicyConfig, PolicyConfigWorkspaceContainment, PolicyDecisionResponse,
-    PolicyEvaluationOutcome, RunCommandToolConfig, StepUpdate, ToolConfirmation, ToolResponse,
-    TrajectoryStateUpdateState, UsageMetadata, UserQuestionsResponse, WriteToFileToolConfig,
+    PolicyEvaluationOutcome, RunCommandToolConfig, StepUpdate, StepUpdateSource, StepUpdateTarget,
+    ToolConfirmation, ToolResponse, TrajectoryStateUpdateState, UsageMetadata,
+    UserQuestionsResponse, WriteToFileToolConfig,
 };
 use antigravity_codes::steps::{Step, StepAssembler, StepKind};
 use antigravity_codes::{HarnessOptions, ModelBuilder, RawClient};
@@ -14,6 +15,9 @@ use serde::Serialize;
 use session_lib::io::{IoCommand, IoEvent};
 use session_lib::snapshot::SessionConfig;
 use session_lib::turn_tracker::{TurnOutcome, TurnTracker};
+use shared::live_preview::{
+    LivePreview, LivePreviewKey, LivePreviewKind, LIVE_PREVIEW_BYTES, LIVE_PREVIEW_ITEMS,
+};
 use shared::LocalFrame;
 use tokio::sync::{mpsc, oneshot};
 
@@ -143,6 +147,7 @@ async fn run_turn(
     }
     let mut assembler = StepAssembler::new(Some(cascade_id.clone()));
     warm_assembler(&mut assembler, &client);
+    let mut reply_routes = HashSet::new();
 
     if let Err(e) = client.send(&InputEvent::user(&pending.text)).await {
         let message = format!("Antigravity input failed: {e}");
@@ -202,6 +207,7 @@ async fn run_turn(
                                 if let Some(step) = handle_step_update(
                                     update,
                                     &mut assembler,
+                                    &mut reply_routes,
                                     &mut client,
                                     turn_tracker,
                                     event_tx,
@@ -371,11 +377,13 @@ fn append_after_existing(
 async fn handle_step_update(
     update: StepUpdate,
     assembler: &mut StepAssembler,
+    reply_routes: &mut HashSet<(String, u32)>,
     client: &mut RawClient,
     turn_tracker: &mut TurnTracker,
     event_tx: &mpsc::UnboundedSender<IoEvent>,
 ) -> Option<Step> {
-    let step = assembler.ingest(update);
+    let mut step = assembler.ingest(update);
+    let reply = route_reply(&mut step, reply_routes, event_tx);
     if step.text().is_some() && step.user_facing_text().is_some() {
         turn_tracker.record_content_frame(Instant::now());
     }
@@ -412,6 +420,10 @@ async fn handle_step_update(
             })
             .await;
     }
+    if reply && !step.is_final() {
+        emit_live_reply(event_tx, &step, &step.text);
+        return Some(step);
+    }
     let kind = format!("{:?}", step.kind);
     let state = step.state.as_str().to_string();
     let source = step.source.as_str().to_string();
@@ -432,13 +444,93 @@ async fn handle_step_update(
             is_main,
             is_final,
             text: step.text.clone(),
-            text_delta: step.text_delta.clone(),
+            text_delta: if reply {
+                String::new()
+            } else {
+                step.text_delta.clone()
+            },
             thinking: step.thinking.clone(),
             error_message: step.error_message.clone(),
-            update: step.update.clone(),
+            update: if reply {
+                StepUpdate {
+                    text_delta: None,
+                    ..step.update.clone()
+                }
+            } else {
+                step.update.clone()
+            },
         }),
     );
     Some(step)
+}
+
+/// Sparse snapshots inherit the route of a previously observed public reply.
+/// Never promote accumulated text from a different route into a live reply.
+fn route_reply(
+    step: &mut Step,
+    routes: &mut HashSet<(String, u32)>,
+    event_tx: &mpsc::UnboundedSender<IoEvent>,
+) -> bool {
+    if step.trajectory_id.is_empty()
+        || step.trajectory_id.len() > 512
+        || step.update.step_index.is_none()
+    {
+        return false;
+    }
+    let key = (step.trajectory_id.clone(), step.step_index);
+    let known = routes.contains(&key);
+    let public = step.kind == StepKind::Message
+        && step.error_message.is_none()
+        && step
+            .update
+            .source
+            .as_ref()
+            .map_or(known, |source| *source == StepUpdateSource::Model)
+        && step
+            .update
+            .target
+            .as_ref()
+            .map_or(known, |target| *target == StepUpdateTarget::User);
+    if !public {
+        if routes.remove(&key) {
+            emit_live_reply(event_tx, step, "");
+        }
+        return false;
+    }
+    if !known
+        && step.update.text.as_deref() != Some(step.text.as_str())
+        && step.text != step.text_delta
+    {
+        return false;
+    }
+    if step.is_final() {
+        routes.remove(&key);
+    } else if !known {
+        if routes.len() >= LIVE_PREVIEW_ITEMS {
+            return false;
+        }
+        routes.insert(key);
+    }
+    step.source = StepUpdateSource::Model;
+    step.target = StepUpdateTarget::User;
+    true
+}
+
+fn emit_live_reply(event_tx: &mpsc::UnboundedSender<IoEvent>, step: &Step, text: &str) {
+    let text = text[..text.floor_char_boundary(LIVE_PREVIEW_BYTES)].to_owned();
+    let payload = LivePreview {
+        key: LivePreviewKey {
+            turn: step.trajectory_id.clone(),
+            item: step.step_index.to_string(),
+            part: i64::from(step.step_index),
+            kind: LivePreviewKind::AntigravityReply,
+        },
+        text,
+    }
+    .into_payload();
+    let _ = event_tx.send(IoEvent::Classified(session_lib::AgentOutput::Ephemeral(
+        payload,
+    )));
 }
 
 fn build_harness_options(config: &SessionConfig, model: &str) -> Result<HarnessOptions, String> {
@@ -785,6 +877,79 @@ mod tests {
         let path = storage_dir(id);
         assert!(path.ends_with(id.to_string()));
         assert!(path.to_string_lossy().contains("antigravity"));
+    }
+
+    #[test]
+    fn reply_preview_uses_cumulative_text_and_sparse_final_keeps_its_route() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut assembler = StepAssembler::new(Some("trajectory".into()));
+        let mut routes = HashSet::new();
+        let update = || StepUpdate {
+            trajectory_id: Some("trajectory".into()),
+            step_index: Some(7),
+            ..Default::default()
+        };
+
+        let mut first = assembler.ingest(StepUpdate {
+            state: Some(StepUpdateState::Active),
+            source: Some(StepUpdateSource::Model),
+            target: Some(StepUpdateTarget::User),
+            text_delta: Some("one".into()),
+            ..update()
+        });
+        assert!(route_reply(&mut first, &mut routes, &tx));
+        let mut cumulative = assembler.ingest(StepUpdate {
+            state: Some(StepUpdateState::Active),
+            text_delta: Some(" two".into()),
+            text: Some("one two".into()),
+            ..update()
+        });
+        assert!(route_reply(&mut cumulative, &mut routes, &tx));
+        emit_live_reply(&tx, &cumulative, &cumulative.text);
+        let IoEvent::Classified(session_lib::AgentOutput::Ephemeral(payload)) =
+            rx.try_recv().unwrap()
+        else {
+            panic!("expected a live reply snapshot");
+        };
+        let snapshot = LivePreview::from_payload(&payload).unwrap();
+        assert_eq!(snapshot.key.turn, "trajectory");
+        assert_eq!(snapshot.key.part, 7);
+        assert_eq!(snapshot.text, "one two");
+
+        let mut final_step = assembler.ingest(StepUpdate {
+            state: Some(StepUpdateState::Done),
+            text: Some("settled".into()),
+            ..update()
+        });
+        assert!(route_reply(&mut final_step, &mut routes, &tx));
+        assert_eq!(final_step.user_facing_text(), Some("settled"));
+        assert!(routes.is_empty());
+    }
+
+    #[test]
+    fn a_user_route_cannot_promote_prior_model_only_text() {
+        let (tx, _) = mpsc::unbounded_channel();
+        let mut assembler = StepAssembler::new(Some("trajectory".into()));
+        let mut routes = HashSet::new();
+        let update = || StepUpdate {
+            trajectory_id: Some("trajectory".into()),
+            step_index: Some(7),
+            state: Some(StepUpdateState::Active),
+            source: Some(StepUpdateSource::Model),
+            ..Default::default()
+        };
+        let mut private = assembler.ingest(StepUpdate {
+            target: Some(StepUpdateTarget::Model),
+            text_delta: Some("model-only text".into()),
+            ..update()
+        });
+        assert!(!route_reply(&mut private, &mut routes, &tx));
+        let mut changed = assembler.ingest(StepUpdate {
+            target: Some(StepUpdateTarget::User),
+            text_delta: Some("visible".into()),
+            ..update()
+        });
+        assert!(!route_reply(&mut changed, &mut routes, &tx));
     }
 
     #[test]
