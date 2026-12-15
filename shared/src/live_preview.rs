@@ -15,12 +15,14 @@ pub enum LivePreviewKind {
     CodexCommandOutput,
     CodexFileOutput,
     AntigravityReply,
+    MuseReply,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct LivePreviewKey {
-    /// Codex turn ID or Antigravity trajectory ID.
+    /// Codex turn ID, Antigravity trajectory ID or Muse causation ID.
     pub turn: String,
+    /// Codex item ID, Antigravity step index or Muse run stream ID.
     pub item: String,
     pub kind: LivePreviewKind,
     /// Codex summary index or Antigravity step index.

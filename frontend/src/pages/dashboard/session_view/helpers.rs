@@ -1103,6 +1103,36 @@ impl MuseLiveTurn {
         }
     }
 
+    /// Apply a run's checked reply snapshot. It replaces that run's live
+    /// answer text rather than appending, so a withheld snapshot never
+    /// leaves fragments behind.
+    pub(crate) fn set_reply(&mut self, preview: shared::live_preview::LivePreview) {
+        let shared::live_preview::LivePreview { key, text } = preview;
+        if self.causation_id.as_deref() != Some(key.turn.as_str()) {
+            self.events = Rc::default();
+            self.causation_id = Some(key.turn.clone());
+        }
+        let events = Rc::make_mut(&mut self.events);
+        let run = |event: &serde_json::Value| {
+            event["payload_type"] == "run.output.delta"
+                && event["payload"]["run_stream"]["id"].as_str() == Some(key.item.as_str())
+        };
+        match events.iter_mut().find(|event| run(event)) {
+            Some(event) => event["payload"]["text"] = serde_json::Value::String(text),
+            None => {
+                events.push(serde_json::json!({
+                    "type": "muse_record",
+                    "payload_type": "run.output.delta",
+                    "causation_id": key.turn,
+                    "payload": {"run_stream": {"kind": "run", "id": key.item}, "text": text},
+                }));
+                if events.len() > Self::MAX_EVENTS {
+                    events.remove(0);
+                }
+            }
+        }
+    }
+
     pub(crate) fn clear_if_terminal(&mut self, durable: &str) {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(durable) else {
             return;
@@ -1369,6 +1399,40 @@ mod tests {
         assert_eq!(live.events.len(), 2);
         assert_eq!(live.events[0]["payload"]["event"]["message"], "running");
         assert_eq!(live.events[1]["payload"]["text"], "hello world");
+    }
+
+    #[test]
+    fn muse_reply_snapshots_replace_per_run_and_feed_the_task_tree() {
+        use shared::live_preview::{LivePreview, LivePreviewKey, LivePreviewKind};
+        let reply = |turn: &str, run: &str, text: &str| LivePreview {
+            key: LivePreviewKey {
+                turn: turn.into(),
+                item: run.into(),
+                kind: LivePreviewKind::MuseReply,
+                part: 0,
+            },
+            text: text.into(),
+        };
+        let mut live = MuseLiveTurn::default();
+        live.push(json!({
+            "payload_type": "task.lifecycle.status",
+            "causation_id": "turn-1",
+            "payload": {"event": {"task_id": "task-1", "message": "running"}}
+        }));
+        live.set_reply(reply("turn-1", "run-a", "Hel"));
+        live.set_reply(reply("turn-1", "run-a", "Hello"));
+        live.set_reply(reply("turn-1", "run-b", "child"));
+        assert_eq!(live.events.len(), 3);
+        assert_eq!(live.events[1]["payload"]["text"], "Hello");
+        assert_eq!(live.events[2]["payload"]["text"], "child");
+
+        let mut tree = crate::components::muse_renderer::TaskTree::default();
+        live.events.iter().for_each(|event| tree.apply(event));
+        assert_eq!(tree.answer(), Some("Hellochild"));
+
+        live.set_reply(reply("turn-2", "run-c", "next"));
+        assert_eq!(live.causation_id.as_deref(), Some("turn-2"));
+        assert_eq!(live.events.len(), 1);
     }
 
     #[test]
