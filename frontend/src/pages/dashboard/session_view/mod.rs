@@ -20,6 +20,7 @@ mod forward_surface;
 pub(super) mod helpers;
 mod history;
 mod input_bar;
+mod item_previews;
 mod live_status;
 mod outbox;
 mod permission_handler;
