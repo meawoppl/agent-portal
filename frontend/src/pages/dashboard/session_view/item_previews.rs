@@ -1,4 +1,4 @@
-use shared::live_preview::{LivePreview, LIVE_PREVIEW_ITEMS};
+use shared::live_preview::{LivePreview, LivePreviewKind, LIVE_PREVIEW_ITEMS};
 use shared::AgentType;
 use uuid::Uuid;
 use yew::prelude::*;
@@ -16,7 +16,11 @@ impl ItemPreviews {
     }
 
     pub fn push(&mut self, agent: AgentType, preview: LivePreview) -> bool {
-        if agent != AgentType::Codex {
+        let expected_agent = match preview.key.kind {
+            LivePreviewKind::AntigravityReply => AgentType::Antigravity,
+            _ => AgentType::Codex,
+        };
+        if agent != expected_agent {
             return false;
         }
         if let Some(previous) = self.0.iter_mut().find(|p| p.key == preview.key) {
@@ -34,12 +38,30 @@ impl ItemPreviews {
     }
 
     pub fn observe_durable(&mut self, agent: AgentType, content: &str) {
-        if self.is_empty() || agent != AgentType::Codex {
+        if self.is_empty() {
             return;
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(content) else {
             return;
         };
+        if agent == AgentType::Antigravity {
+            match value["type"].as_str() {
+                Some("antigravity_turn_completed") => self.clear(),
+                Some("antigravity_event")
+                    if value["event"] == "step_update" && value["is_final"] == true =>
+                {
+                    if let (Some(trajectory), Some(step)) = (
+                        value["trajectory_id"].as_str(),
+                        value["step_index"].as_i64(),
+                    ) {
+                        self.0
+                            .retain(|p| p.key.turn != trajectory || p.key.part != step);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         let turn = value["turn_id"].as_str();
         match value["type"].as_str() {
             Some("item.completed") => {
@@ -67,9 +89,9 @@ fn render_item_preview(
     preview: &shared::live_preview::LivePreview,
     session_id: uuid::Uuid,
 ) -> Html {
-    use shared::live_preview::LivePreviewKind;
     let (label, terminal) = match preview.key.kind {
         LivePreviewKind::CodexReply => ("Codex", false),
+        LivePreviewKind::AntigravityReply => ("Antigravity", false),
         LivePreviewKind::CodexPlan => ("Plan", false),
         LivePreviewKind::CodexReasoningSummary => ("Reasoning summary", false),
         LivePreviewKind::CodexCommandOutput => ("Command output", true),
@@ -95,6 +117,33 @@ fn render_item_preview(
 mod tests {
     use super::*;
     use shared::live_preview::{LivePreviewKey, LivePreviewKind};
+
+    #[test]
+    fn antigravity_final_step_only_retires_its_trajectory_and_index() {
+        let mut state = ItemPreviews::default();
+        for trajectory in ["one", "two"] {
+            state.push(
+                AgentType::Antigravity,
+                LivePreview {
+                    key: LivePreviewKey {
+                        turn: trajectory.into(),
+                        item: "7".into(),
+                        kind: LivePreviewKind::AntigravityReply,
+                        part: 7,
+                    },
+                    text: "draft".into(),
+                },
+            );
+        }
+        state.observe_durable(AgentType::Antigravity, r#"{"type":"antigravity_event","event":"step_update","trajectory_id":"one","step_index":7,"is_final":true}"#);
+        assert_eq!(state.0.len(), 1);
+        assert_eq!(state.0[0].key.turn, "two");
+        state.observe_durable(
+            AgentType::Antigravity,
+            r#"{"type":"antigravity_turn_completed"}"#,
+        );
+        assert!(state.is_empty());
+    }
 
     #[test]
     fn snapshots_replace_and_only_matching_final_item_retires() {
