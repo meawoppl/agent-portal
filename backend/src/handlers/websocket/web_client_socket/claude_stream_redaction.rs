@@ -205,10 +205,10 @@ impl Stream {
                     {
                         block["name"]
                             .as_str()
-                            .and_then(shared::tool_input_preview::preview_fields)
-                            .map_or(Phase::Idle, |fields| Phase::Tool {
+                            .and_then(shared::tool_input_preview::preview_shape)
+                            .map_or(Phase::Idle, |shape| Phase::Tool {
                                 index,
-                                tool: tool::Tool::new(fields),
+                                tool: tool::Tool::new(shape),
                             })
                     }
                     _ => Phase::Idle,
@@ -481,7 +481,7 @@ mod tests {
         let mut stream = tool_stream(&rules, binding, "Read");
         assert_eq!(
             argument(&mut stream, &rules, binding, r#"{"command":"echo "#),
-            ""
+            "{"
         );
         let mut stream = tool_stream(&rules, binding, "mcp__private__tool");
         assert_eq!(
@@ -524,6 +524,43 @@ mod tests {
             r#"{"content":"a "#
         );
         assert_eq!(argument(&mut stream, &rules, binding, r#"-CANARY"}"#), MASK);
+    }
+
+    #[test]
+    fn nested_display_fields_preview_by_array_index_and_hold_secrets() {
+        let rules = rules("VALIDATION-CANARY");
+        let binding = (Uuid::new_v4(), None, 1);
+        let raw = r#"{"todos":[{"content":"Build","status":"pending","activeForm":"Building","note":"VALIDATION-CANARY"},{"content":"Ship \"it\"","status":"completed","activeForm":"Shipping"}]}"#;
+        for split in 0..=raw.len() {
+            let mut stream = tool_stream(&rules, binding, "TodoWrite");
+            let mut wire = argument(&mut stream, &rules, binding, &raw[..split]);
+            let next = argument(&mut stream, &rules, binding, &raw[split..]);
+            if next != MASK {
+                wire.push_str(&next);
+            }
+            assert_eq!(
+                serde_json::from_str::<Value>(&wire).unwrap(),
+                json!({"todos":[
+                    {"content":"Build","status":"pending","activeForm":"Building"},
+                    {"content":"Ship \"it\"","status":"completed","activeForm":"Shipping"}
+                ]}),
+                "split {split}"
+            );
+        }
+        let mut stream = tool_stream(&rules, binding, "AskUserQuestion");
+        assert_eq!(
+            argument(
+                &mut stream,
+                &rules,
+                binding,
+                r#"{"questions":[{"question":"Use VALID"#
+            ),
+            r#"{"questions":[{"question":"Use "#
+        );
+        assert_eq!(
+            argument(&mut stream, &rules, binding, r#"ATION-CANARY?"}]}"#),
+            MASK
+        );
     }
 
     fn event(stream: &mut Stream, binding: Binding, rules: &OutboundRules, event: Value) -> Value {
