@@ -109,13 +109,7 @@ fn checked_value(mut value: SecretValue) -> Result<SensitiveValue, AppError> {
     Ok(sensitive)
 }
 fn validated_name(name: &str, description: &str) -> Result<(), AppError> {
-    if name.is_empty()
-        || name.len() > 128
-        || !name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_- .".contains(&c))
-        || description.len() > 2048
-    {
+    if !shared::api::valid_secret_name(name) || description.len() > 2048 {
         return Err(AppError::BadRequest("Invalid secret name or description"));
     };
     Ok(())

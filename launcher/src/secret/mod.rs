@@ -20,6 +20,8 @@ pub enum Action {
     Set(proposals::SetArgs),
     /// Ask the session owner to approve soft deletion of one secret.
     Delete(proposals::DeleteArgs),
+    /// Ask the owner to rename a secret within its namespace, retaining all versions.
+    Rename(proposals::RenameArgs),
     /// Ask the session owner in the web UI to approve pinned secret access.
     Request(requests::RequestArgs),
     /// Render a template using an approved credential group; never prints values.
@@ -48,6 +50,7 @@ pub async fn run(action: Action, backend: Option<String>, dev: bool) -> anyhow::
     match action {
         Action::List => list(dev).await,
         Action::Set(args) => proposals::run(&args, dev).await,
+        Action::Rename(args) => proposals::rename(args, dev).await,
         Action::Delete(args) => proposals::delete(args, dev).await,
         Action::Request(args) => requests::run(&args, dev).await,
         Action::Run { binding, command } => bindings::execute(&binding, &command, dev).await,

@@ -14,7 +14,7 @@ impl std::str::FromStr for Reference {
         let (namespace, name) = value
             .split_once('/')
             .ok_or("Use personal/NAME, org/NAME, or id/UUID")?;
-        if name.is_empty() || name.contains('/') || name.chars().any(char::is_control) {
+        if !shared::api::valid_secret_name(name) {
             return Err("Invalid secret reference".into());
         }
         match namespace {
@@ -78,7 +78,7 @@ mod tests {
             "TOKEN",
             "shared/TOKEN",
             "personal/",
-            "personal/a/b",
+            "personal/a//b",
             "id/TOKEN",
             "org/a\n",
         ] {
@@ -87,6 +87,7 @@ mod tests {
         for good in [
             "personal/TOKEN",
             "org/TOKEN",
+            "personal/a/b",
             "id/00000000-0000-0000-0000-000000000001",
         ] {
             assert_eq!(good.parse::<Reference>().unwrap().to_string(), good);

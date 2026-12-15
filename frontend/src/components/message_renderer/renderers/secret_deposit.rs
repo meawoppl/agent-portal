@@ -167,7 +167,13 @@ fn review(props: &ReviewProps) -> Html {
                 .as_ref()
                 .and_then(|v| v.items.iter().find(|item| item.delete))
                 .map(|item| item.secret_id);
+            let confirm_rename_to = info
+                .as_ref()
+                .and_then(|v| v.items.first())
+                .and_then(|item| item.rename_to.clone());
+            let editing = approve && confirm_delete.is_none() && confirm_rename_to.is_none();
             let decision = SecretDepositDecision {
+                confirm_rename_to,
                 confirm_delete,
                 approve,
                 confirm_updates: info
@@ -175,12 +181,14 @@ fn review(props: &ReviewProps) -> Html {
                     .map(|v| {
                         v.items
                             .iter()
-                            .filter(|item| item.update.is_some() && !item.delete)
+                            .filter(|item| {
+                                item.update.is_some() && !item.delete && item.rename_to.is_none()
+                            })
                             .map(|item| item.secret_id)
                             .collect()
                     })
                     .unwrap_or_default(),
-                items: (approve && confirm_delete.is_none()).then(|| (*draft).clone()),
+                items: editing.then(|| (*draft).clone()),
             };
             wasm_bindgen_futures::spawn_local(async move {
                 let result = async {
@@ -206,7 +214,9 @@ fn review(props: &ReviewProps) -> Html {
                         .await
                         .map_err(|_| "Could not confirm the decision. Checking status…")?;
                     if response.status() == 409 {
-                        return Err("A secret changed or a name is unavailable. Nothing was saved; submit a new set request.");
+                        return Err(
+                            "A secret changed or a name is unavailable. Submit a new proposal.",
+                        );
                     }
                     if !response.ok() {
                         return Err("The decision was not accepted. Check your account and proposal status.");
@@ -246,16 +256,23 @@ fn review(props: &ReviewProps) -> Html {
     let expired = *expiry_seen.borrow();
     let pending = info.as_ref().is_some_and(|i| i.state == "pending") && !expired;
     let disabled = !pending || progress.is_some() || error.is_some();
+    let renaming = info
+        .as_ref()
+        .is_some_and(|v| v.items.iter().any(|item| item.rename_to.is_some()));
     let deleting = info
         .as_ref()
         .is_some_and(|v| v.items.iter().any(|item| item.delete));
     html! {
         <section class="permission-prompt secret-access-request secret-deposit-card" aria-busy={progress.is_some().to_string()}>
-            <strong>{if deleting {"Delete secret"} else {"Set secrets"}}</strong>
-            <p class="secret-access-summary">{if deleting {"Approval revokes access and retains encrypted version history."} else {"Values are encrypted and hidden. Approval saves the entire batch; it does not grant the agent read access."}}</p>
+            <strong>{if renaming {"Rename secret"} else if deleting {"Delete secret"} else {"Set secrets"}}</strong>
+            <p class="secret-access-summary">{if renaming {"Version history and sharing are retained. References using the old name must be updated."} else if deleting {"Approval revokes access and retains encrypted version history."} else {"Values are encrypted and hidden. Approval saves the entire batch; it does not grant the agent read access."}}</p>
             {if let Some(value)=info.as_ref() {html!{
                 <>
                 {for value.items.iter().enumerate().map(|(index,item)| {
+                    if let Some(name) = &item.rename_to {
+                        let ns = if item.namespace == SecretNamespace::Personal {"personal"} else {"org"};
+                        return html!{<div class="secret-deposit-item"><p>{format!("From {ns}/{}",item.name)}</p><p>{format!("To {ns}/{name}")}</p></div>};
+                    }
                     if item.delete {
                         let namespace = if item.namespace == SecretNamespace::Personal { "personal" } else { "org" };
                         return html! {<div class="secret-deposit-item"><strong>{format!("{namespace}/{}", item.name)}</strong><p>{&item.description}</p></div>};
@@ -279,7 +296,7 @@ fn review(props: &ReviewProps) -> Html {
                     </div>}
                 })}
                 {if pending {html!{<div class="secret-access-actions">
-                    <button class="secret-button secret-button--primary" {disabled} onclick={let decide=decide.clone();Callback::from(move |_|decide.emit(true))}>{if deleting {"Approve deletion".to_string()} else {format!("Approve {} secret{}",value.items.len(),if value.items.len()==1 {""}else{"s"})}}</button>
+                    <button class="secret-button secret-button--primary" {disabled} onclick={let decide=decide.clone();Callback::from(move |_|decide.emit(true))}>{if renaming {"Approve rename".to_string()} else if deleting {"Approve deletion".to_string()} else {format!("Approve {} secret{}",value.items.len(),if value.items.len()==1 {""}else{"s"})}}</button>
                     <button class="secret-button" {disabled} onclick={Callback::from(move |_|decide.emit(false))}>{"Deny"}</button>
                 </div>}} else {html!{<p role="status">{if value.state=="pending" && expired {"Expired".to_string()} else {value.state.clone()}}</p>}}}
                 </>

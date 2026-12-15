@@ -171,6 +171,7 @@ pub enum Msg {
     AccessChecked(Result<(), &'static str>),
     ShowDeleted(bool),
     Sort(SortColumn),
+    ToggleFolder(String),
     Loaded(u64, Result<SecretListResponse, String>),
     Select(Uuid),
     Versions(Uuid, Result<SecretVersionsResponse, String>),
@@ -194,6 +195,7 @@ pub struct SecretsPage {
     show_deleted: bool,
     sort_column: SortColumn,
     sort_descending: bool,
+    open_folders: std::collections::HashSet<String>,
     checking_access: bool,
     list_loading: bool,
     load_generation: u64,
@@ -245,6 +247,7 @@ impl Component for SecretsPage {
             show_deleted: false,
             sort_column: SortColumn::Name,
             sort_descending: false,
+            open_folders: Default::default(),
             checking_access: false,
             list_loading: false,
             load_generation: 0,
@@ -325,6 +328,14 @@ impl Component for SecretsPage {
                 ctx.link().send_future(async move {
                     Msg::Loaded(generation, load_secrets(show_deleted).await)
                 });
+                true
+            }
+            Msg::ToggleFolder(path) => {
+                self.confirm_delete = false;
+                self.confirm_restore = false;
+                if !self.open_folders.remove(&path) {
+                    self.open_folders.insert(path);
+                }
                 true
             }
             Msg::Sort(column) => {
@@ -668,16 +679,56 @@ impl SecretsPage {
             <tbody>{match rows {
                 None => html!{<tr><td colspan="6">{if self.error.is_some(){"Secrets could not be loaded."}else{"Loading secrets…"}}</td></tr>},
                 Some(rows) if rows.is_empty() => html!{<tr><td colspan="6" class="secrets-empty">{"No secrets to show."}</td></tr>},
-                Some(rows) => html!{<>{for rows.into_iter().map(|secret| {
+                Some(rows) => self.folder_rows(ctx, &rows, 0, ""),
+            }}</tbody>
+        </table></div>}
+    }
+    fn folder_rows(
+        &self,
+        ctx: &Context<Self>,
+        rows: &[&SecretMetadata],
+        depth: usize,
+        prefix: &str,
+    ) -> Html {
+        let mut folders = std::collections::BTreeMap::<String, Vec<&SecretMetadata>>::new();
+        let mut leaves = Vec::new();
+        for &secret in rows {
+            let parts: Vec<_> = secret.name.split('/').collect();
+            if depth + 1 < parts.len() {
+                let folder = if depth == 0 {
+                    let scope = if secret.namespace == SecretNamespace::Personal {
+                        "personal"
+                    } else {
+                        "org"
+                    };
+                    format!("{scope}/{}", parts[depth])
+                } else {
+                    parts[depth].to_string()
+                };
+                folders.entry(folder).or_default().push(secret);
+            } else {
+                leaves.push(secret);
+            }
+        }
+        html! {<>
+            {for leaves.into_iter().map(|secret|{
                     let id = secret.id;
                     let owner = owner_label(secret, &self.members);
                     html!{<key={id.to_string()}>
                         {metadata_row(secret,&owner,self.selected==Some(id),&shared_with(secret, &self.members),ctx.link().callback(move |_|Msg::Select(id)))}
                         if self.selected == Some(id) {<tr class="secret-expanded-row"><td colspan="6">{self.detail(ctx)}</td></tr>}
                     </>}
-                })}</>},
-            }}</tbody>
-        </table></div>}
+            })}
+            {for folders.into_iter().map(|(folder, children)|{
+                let path = format!("{prefix}/{folder}");
+                let open = self.open_folders.contains(&path);
+                let toggle = path.clone();
+                html!{<key={path.clone()}>
+                    <tr><td colspan="6"><button type="button" class="secret-sort" style={format!("margin-inline-start: {}em",depth)} aria-expanded={open.to_string()} onclick={ctx.link().callback(move |_|Msg::ToggleFolder(toggle.clone()))}><span aria-hidden="true">{if open {"▾ "} else {"▸ "}}</span>{folder}{"/"}</button></td></tr>
+                    if open {{self.folder_rows(ctx,&children,depth+1,&path)}}
+                </>}
+            })}
+        </>}
     }
     fn detail(&self, ctx: &Context<Self>) -> Html {
         let Some(secret) = self.current() else {

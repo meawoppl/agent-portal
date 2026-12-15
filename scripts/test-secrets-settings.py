@@ -52,7 +52,7 @@ async def exercise(browser, base, output, width):
             data = dict(verified=True,providers=['google'])
         elif path == '/api/secrets':
             removed = parse_qs(url.query).get('deleted') == ['true']
-            data = dict(secrets=[secret(4,'Beta',deleted=True)] if removed else [secret(1,'Zulu'),secret(2,'bravo','organization')] + ([] if alpha_deleted else [secret(3,'Alpha')]),can_manage_organization=True)
+            data = dict(secrets=[secret(4,'Beta',deleted=True)] if removed else [secret(1,'Zulu'),secret(2,'bravo','organization'),secret(5,'deploy/prod/API_TOKEN','organization')] + ([] if alpha_deleted else [secret(3,'Alpha')]),can_manage_organization=True)
         elif path == '/api/secrets/members': data = dict(members=[dict(user_id=USER,display_name='Fixture',email='fixture@example.invalid',identities=[])])
         elif path.endswith('/delete'):
             assert path == '/api/secrets/00000000-0000-4000-8000-000000000003/delete'
@@ -87,6 +87,17 @@ async def exercise(browser, base, output, width):
     await check.click()
     names = page.locator('.secrets-table .secret-name')
     await expect(names).to_have_text(['▸Alpha','▸bravo','▸Zulu'])
+    folder = page.get_by_role('button',name='org/deploy/',exact=True)
+    child = page.get_by_role('button',name='prod/',exact=True)
+    leaf = page.get_by_role('button',name='deploy/prod/API_TOKEN',exact=True)
+    await expect(child).to_have_count(0)
+    await folder.click()
+    await expect(leaf).to_have_count(0)
+    await child.press('Enter')
+    await leaf.click()
+    await expect(page.locator('.secret-expanded-row')).to_be_visible()
+    await folder.click()
+    await expect(leaf).to_have_count(0)
     assert 'Configured' not in await page.locator('.secrets-page').inner_text()
     alpha = page.get_by_role('button',name='Alpha',exact=True)
     await alpha.click()

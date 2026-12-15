@@ -72,15 +72,6 @@ impl Template {
                     .context("Unclosed secret placeholder in template")?;
             let uri = source[content_start..end].trim();
             let reference: Reference = uri.parse().map_err(|_| anyhow::anyhow!("Invalid secret placeholder; use secret://personal/NAME, secret://org/NAME or secret://id/UUID"))?;
-            if let Reference::Personal(name) | Reference::Organization(name) = &reference {
-                if name.len() > 128
-                    || !name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_- .".contains(&b))
-                {
-                    bail!("Invalid secret name in template placeholder");
-                }
-            }
             let index = if let Some(index) = references.iter().position(|r| r == &reference) {
                 index
             } else {
@@ -326,7 +317,7 @@ mod tests {
     }
     #[test]
     fn substitutes_literals_once_and_preserves_other_template_syntax() {
-        let input = template("π {{ other }}\r\nA={{ secret://org/KEY }}\nB={{secret://org/KEY}}\n");
+        let input = template("π {{ other }}\r\nA={{ secret://org/deploy/prod/KEY }}\nB={{secret://org/deploy/prod/KEY}}\n");
         assert_eq!(input.references.len(), 1);
         let value = SecretString::new("$HOME\n{{secret://personal/NOT_READ}}".into());
         let rendered = input.render(&[value]).unwrap();
