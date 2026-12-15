@@ -135,7 +135,12 @@ async fn create(
     headers: HeaderMap,
     DepositBody(request): DepositBody,
 ) -> Result<Json<SecretDepositInfo>, AppError> {
-    if request.items.len() > 16 || request.items.is_empty() != request.delete_reference.is_some() {
+    if request.items.len() > 16
+        || usize::from(!request.items.is_empty())
+            + usize::from(request.delete_reference.is_some())
+            + usize::from(request.rename.is_some())
+            != 1
+    {
         return Err(AppError::BadRequest("Propose between 1 and 16 secrets"));
     }
     let _permit = state
@@ -260,6 +265,7 @@ async fn create(
         };
         let item = SecretDepositItem {
             delete: false,
+            rename_to: None,
             update,
             secret_id: existing
                 .as_ref()
@@ -287,7 +293,11 @@ async fn create(
         items.push(item);
         envelopes.push(envelope);
     }
-    if let Some(reference) = &request.delete_reference {
+    if let Some(reference) = request
+        .delete_reference
+        .as_ref()
+        .or_else(|| request.rename.as_ref().map(|r| &r.reference))
+    {
         let mut conn = state.conn()?;
         let row = access_requests::resolve_for_manage(&mut conn, process.user, reference)?;
         if row.organization_id != organization {
@@ -300,8 +310,29 @@ async fn create(
             .find(version_id)
             .select(secret_versions::ordinal)
             .first(&mut conn)?;
+        let rename_to = if let Some(rename) = &request.rename {
+            let prefix = if row.namespace == "personal" {
+                "personal/"
+            } else {
+                "org/"
+            };
+            let name = rename
+                .destination
+                .strip_prefix(prefix)
+                .ok_or(AppError::BadRequest("Rename within the same namespace"))?;
+            validated_name(name, "")?;
+            if !reference.starts_with(prefix) || row.name == name {
+                return Err(AppError::BadRequest(
+                    "Provide two different named references in the same namespace",
+                ));
+            }
+            Some(name.to_owned())
+        } else {
+            None
+        };
         items.push(SecretDepositItem {
-            delete: true,
+            delete: request.delete_reference.is_some(),
+            rename_to,
             update: Some(SecretDepositUpdate {
                 version_id,
                 version,
@@ -644,7 +675,10 @@ async fn decision(
         };
         if row.state == "pending" {
             let items = row.info()?.items;
-            if items.iter().all(|item| !item.delete) {
+            if items
+                .iter()
+                .all(|item| !item.delete && item.rename_to.is_none())
+            {
                 let envelopes: Vec<Envelope> = serde_json::from_value(
                     row.envelopes
                         .ok_or(AppError::Conflict("Proposal values unavailable"))?,
@@ -682,7 +716,65 @@ async fn decision(
             }
             let items = row.info()?.items;
             let deleting = items.iter().any(|item| item.delete);
-            let items = if request.approve && !deleting {
+            let renaming = items.iter().any(|item| item.rename_to.is_some());
+            if request.approve && renaming {
+                let [item] = items.as_slice() else {
+                    return Err(AppError::Conflict("Invalid rename proposal"));
+                };
+                let name = item
+                    .rename_to
+                    .as_deref()
+                    .ok_or(AppError::Conflict("Missing rename destination"))?;
+                if request.confirm_rename_to.as_deref() != Some(name) {
+                    return Err(AppError::BadRequest(
+                        "Explicitly confirm the new secret name",
+                    ));
+                }
+                current(&state, conn, &row)?;
+                let secret = lock(conn, item.secret_id)?;
+                store::require_live(&secret)?;
+                let target = item
+                    .update
+                    .as_ref()
+                    .ok_or(AppError::Conflict("Missing rename target"))?;
+                store::require_generation(&secret, target.generation)?;
+                if secret.current_version_id != Some(target.version_id) || secret.name != item.name
+                {
+                    return Err(AppError::Conflict(
+                        "Secret changed since the rename request",
+                    ));
+                }
+                if !store::rights(conn, &secret, user)?.manage {
+                    return Err(AppError::Forbidden);
+                }
+                diesel::update(secrets::table.find(item.secret_id))
+                    .set((secrets::name.eq(name), secrets::updated_at.eq(Utc::now())))
+                    .execute(conn)
+                    .map_err(|error| match error {
+                        diesel::result::Error::DatabaseError(
+                            diesel::result::DatabaseErrorKind::UniqueViolation,
+                            _,
+                        ) => AppError::Conflict("The destination name is unavailable"),
+                        other => other.into(),
+                    })?;
+                store::audit_context(
+                    conn,
+                    user,
+                    Some(item.secret_id),
+                    "rename",
+                    "allowed",
+                    crate::audit::Context {
+                        session: Some(row.session_id),
+                        launcher: Some(row.launcher_id),
+                        operation: Some(id),
+                        agent: false,
+                    },
+                )?;
+                if row.expires_at <= Utc::now() {
+                    return Err(AppError::Conflict("Proposal expired"));
+                }
+            }
+            let items = if request.approve && !deleting && !renaming {
                 edited(items, request.items)?
             } else {
                 items
@@ -701,15 +793,18 @@ async fn decision(
                 current(&state, conn, &row)?;
                 let secret = lock(conn, item.secret_id)?;
                 store::require_live(&secret)?;
-                if secret.current_version_id != Some(target.version_id) {
-                    return Err(AppError::Conflict("Secret version changed"));
+                if secret.current_version_id != Some(target.version_id) || secret.name != item.name
+                {
+                    return Err(AppError::Conflict(
+                        "Secret changed since the deletion request",
+                    ));
                 }
                 delete_locked(conn, &secret, target.generation, user)?;
                 if row.expires_at <= Utc::now() {
                     return Err(AppError::Conflict("Proposal expired"));
                 }
             }
-            if request.approve && !deleting {
+            if request.approve && !deleting && !renaming {
                 let updates: std::collections::BTreeSet<_> = items
                     .iter()
                     .filter(|item| item.update.is_some())
@@ -784,7 +879,7 @@ async fn decision(
             load(conn, id)?.info()
         })?
     };
-    if info.state == "approved" {
+    if info.state == "approved" && info.items.iter().all(|item| item.rename_to.is_none()) {
         state.secrets.refresh_redaction(&state.db_pool).await?;
     }
     Ok(Json(info))

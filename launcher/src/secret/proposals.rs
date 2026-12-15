@@ -136,6 +136,7 @@ fn payload(args: &SetArgs) -> anyhow::Result<SecretDepositCreate> {
         request_id: args.request_id.unwrap_or_else(Uuid::new_v4),
         items,
         delete_reference: None,
+        rename: None,
     })
 }
 pub(super) fn proposal_error(error: anyhow::Error, submitting: bool) -> anyhow::Error {
@@ -187,6 +188,47 @@ pub struct DeleteArgs {
     wait: bool,
 }
 
+#[derive(Debug, Args)]
+pub struct RenameArgs {
+    reference: Reference,
+    destination: Reference,
+    #[arg(long)]
+    request_id: Option<Uuid>,
+    #[arg(long)]
+    wait: bool,
+}
+
+pub(super) async fn rename(args: RenameArgs, dev: bool) -> anyhow::Result<()> {
+    let (namespace, source, destination) = match (&args.reference, &args.destination) {
+        (Reference::Personal(a), Reference::Personal(b)) => (SecretNamespace::Personal, a, b),
+        (Reference::Organization(a), Reference::Organization(b)) => {
+            (SecretNamespace::Organization, a, b)
+        }
+        _ => bail!("Provide two named references in the same namespace"),
+    };
+    let agent = BoundAgent::from_env(dev)?;
+    let id = args.request_id.unwrap_or_else(Uuid::new_v4);
+    let request = SecretDepositCreate {
+        request_id: id,
+        items: Vec::new(),
+        delete_reference: None,
+        rename: Some(SecretRename {
+            reference: args.reference.to_string(),
+            destination: args.destination.to_string(),
+        }),
+    };
+    eprintln!("Secret rename proposal {id}; check: agent-portal secret set --status {id}");
+    let info: SecretDepositInfo = agent
+        .client
+        .request(Method::POST, "/deposits", Some(&request))
+        .await?;
+    if !matches!(info.items.as_slice(), [item] if item.namespace == namespace && item.name == *source && item.rename_to.as_ref() == Some(destination))
+    {
+        bail!("Proposal does not match this rename; use a new request ID");
+    }
+    wait_for_decision(&agent, id, info, args.wait).await
+}
+
 pub(super) async fn delete(args: DeleteArgs, dev: bool) -> anyhow::Result<()> {
     let agent = BoundAgent::from_env(dev)?;
     let id = args.request_id.unwrap_or_else(Uuid::new_v4);
@@ -194,6 +236,7 @@ pub(super) async fn delete(args: DeleteArgs, dev: bool) -> anyhow::Result<()> {
         request_id: id,
         items: Vec::new(),
         delete_reference: Some(args.reference.to_string()),
+        rename: None,
     };
     eprintln!("Secret deletion proposal {id}; check: agent-portal secret set --status {id}");
     let info: SecretDepositInfo = agent

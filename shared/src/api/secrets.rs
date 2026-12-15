@@ -347,6 +347,23 @@ pub struct SecretVerificationRedirect {
     pub url: String,
 }
 
+/// Slash-delimited display paths retain the existing flat-name alphabet and limit.
+pub fn valid_secret_name(name: &str) -> bool {
+    name.len() <= 128
+        && name.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_- .".contains(&b))
+        })
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SecretRename {
+    pub reference: String,
+    pub destination: String,
+}
+
 /// A write-only submission: values never appear in proposal/status responses.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SecretDepositCreate {
@@ -354,6 +371,8 @@ pub struct SecretDepositCreate {
     pub items: Vec<SecretDepositInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete_reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rename: Option<SecretRename>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SecretDepositInput {
@@ -385,6 +404,8 @@ pub struct SecretDepositItem {
     pub update: Option<SecretDepositUpdate>,
     #[serde(default)]
     pub delete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rename_to: Option<String>,
     pub secret_id: Uuid,
     pub version_id: Uuid,
     pub namespace: SecretNamespace,
@@ -408,6 +429,8 @@ pub struct SecretDepositDecision {
     pub confirm_updates: Vec<Uuid>,
     #[serde(default)]
     pub confirm_delete: Option<Uuid>,
+    #[serde(default)]
+    pub confirm_rename_to: Option<String>,
     /// Optional owner edits, in original item order. Recipient IDs may only be removed.
     pub items: Option<Vec<SecretDepositEdit>>,
 }

@@ -757,3 +757,103 @@ async fn deletion_requires_explicit_owner_approval_and_keeps_the_version() {
         "canary-first-DO-NOT-LOG"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rename_requires_owner_confirmation_and_preserves_versions_and_sharing() {
+    let Some((_db, state, router, _owner, other, _session, human, bound)) = setup() else {
+        return;
+    };
+    let deposits = "/api/secrets/deposits";
+    let set = Uuid::new_v4();
+    let (status, info) = send(&router, &bound, deposits, batch(set, true)).await;
+    assert!(status.is_success());
+    let id: Uuid = serde_json::from_value(info["items"][0]["secret_id"].clone()).unwrap();
+    assert!(send(
+        &router,
+        &human,
+        &format!("{deposits}/{set}/decision"),
+        json!({"approve":true})
+    )
+    .await
+    .0
+    .is_success());
+    let update = Uuid::new_v4();
+    assert!(send(&router,&bound,deposits,json!({"request_id":update,"items":[{"namespace":"personal","name":"FIRST","value":"new test fixture"}]})).await.0.is_success());
+    assert!(send(
+        &router,
+        &human,
+        &format!("{deposits}/{update}/decision"),
+        json!({"approve":true,"confirm_updates":[id]})
+    )
+    .await
+    .0
+    .is_success());
+    let versions = || {
+        secret_versions::table
+            .filter(secret_versions::secret_id.eq(id))
+            .order(secret_versions::ordinal)
+            .select(secret_versions::id)
+            .load::<Uuid>(&mut state.conn().unwrap())
+            .unwrap()
+    };
+    let before = versions();
+    assert_eq!(before.len(), 2);
+    let propose = |destination: &str| json!({"request_id":Uuid::new_v4(),"items":[],"rename":{"reference":"personal/FIRST","destination":destination}});
+    assert_eq!(
+        send(&router, &bound, deposits, propose("org/deploy/API"))
+            .await
+            .0,
+        400
+    );
+    let (status, collision) = send(&router, &bound, deposits, propose("personal/SECOND")).await;
+    assert!(status.is_success());
+    assert_eq!(
+        send(
+            &router,
+            &human,
+            &format!("{deposits}/{}/decision", collision["id"].as_str().unwrap()),
+            json!({"approve":true,"confirm_rename_to":"SECOND"})
+        )
+        .await
+        .0,
+        409
+    );
+    let (status, info) = send(
+        &router,
+        &bound,
+        deposits,
+        propose("personal/deploy/prod/API"),
+    )
+    .await;
+    assert!(status.is_success());
+    assert_eq!(info["items"][0]["rename_to"], "deploy/prod/API");
+    let path = format!("{deposits}/{}/decision", info["id"].as_str().unwrap());
+    let confirm = json!({"approve":true,"confirm_rename_to":"deploy/prod/API"});
+    assert_eq!(send(&router, &bound, &path, confirm.clone()).await.0, 403);
+    assert_eq!(
+        send(
+            &router,
+            &human,
+            &path,
+            json!({"approve":true,"confirm_updates":[id]})
+        )
+        .await
+        .0,
+        400
+    );
+    for _ in 0..2 {
+        assert!(send(&router, &human, &path, confirm.clone())
+            .await
+            .0
+            .is_success());
+    }
+    let row = lock(&mut state.conn().unwrap(), id).unwrap();
+    assert_eq!(row.name, "deploy/prod/API");
+    assert_eq!(row.current_version_id, before.last().copied());
+    assert_eq!(versions(), before);
+    assert!(
+        store::rights(&mut state.conn().unwrap(), &row, other)
+            .unwrap()
+            .read
+    );
+}
