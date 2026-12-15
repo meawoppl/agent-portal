@@ -239,6 +239,9 @@ pub fn render_live_assistant_parts(
                 <div class="thinking-content">{ crate::components::markdown::linkify_urls(thinking) }</div>
             </div>
         },
+        LiveContent::ToolUse { name, partial_json, .. } if name == "Bash" => {
+            crate::components::tool_renderers::bash::render_live_bash(block.tool_input(), partial_json)
+        }
         LiveContent::ToolUse { name, partial_json, .. } => match block.tool_input() {
             Some(input) => render_tool_use(name, &input),
             None => html! {

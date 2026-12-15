@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 
 [dependencies]
+zeroize = "1"
 # Serialization - must be WASM compatible
 serde = { workspace = true }
 serde_json = { workspace = true }

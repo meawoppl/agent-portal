@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod bash_command_preview;
 pub mod claude_cost;
 pub mod claude_effort;
 
