@@ -4940,9 +4940,9 @@ dependencies = [
 
 [[package]]
 name = "muse-codes"
-version = "1.4.28"
+version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf664c51f2338abadf976d3c5f9bf3c8dac46209c15445b0b92dbd31d9244850"
+checksum = "816cc00bae001775008684119d756378348f722a1844210c626b4447d3dd6e1d"
 dependencies = [
  "log",
  "serde",
