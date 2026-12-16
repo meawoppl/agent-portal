@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn muse_catalog_models_are_selectable_and_round_trip_schedule_args() {
         // The SDK catalog drives the picker; new models must survive schedule editing.
-        for model in ["muse-wonder-1.0", "muse-ember-1.0"] {
+        for model in ["muse-wonder-1.0", "muse-ember-1.0", "muse-ember-1.1"] {
             assert!(model_catalog(AgentType::Muse)
                 .iter()
                 .any(|entry| entry.0 == model));
