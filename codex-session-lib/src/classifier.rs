@@ -667,6 +667,28 @@ mod tests {
     }
 
     #[test]
+    fn sandbox_retry_requests_fresh_approval_for_the_same_item() {
+        // Codex reuses itemId on a sandbox retry. Each decision must route
+        // back to its own JSON-RPC request, including the initial approval.
+        for (id, approval) in [(1, None), (2, Some("retry"))] {
+            let mut params = json!({
+                "itemId": "same-item", "command": "echo hello", "cwd": "/work",
+                "startedAtMs": 0, "threadId": "t", "turnId": "tu"
+            });
+            if let Some(approval) = approval {
+                params["approvalId"] = json!(approval);
+            }
+            let out = classify(ServerMessage::Request {
+                id: RequestId::Integer(id),
+                request: ServerRequest::CmdExecApproval(serde_json::from_value(params).unwrap()),
+            });
+            assert!(matches!(out.as_slice(),
+                [AgentOutput::PermissionRequest { request_id, .. }] if request_id == &id.to_string()
+            ));
+        }
+    }
+
+    #[test]
     fn cmd_exec_approval_unwraps_options() {
         let req: codex_codes::CommandExecutionRequestApprovalParams =
             serde_json::from_value(json!({
