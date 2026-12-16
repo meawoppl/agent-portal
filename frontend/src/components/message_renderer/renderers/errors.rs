@@ -166,6 +166,26 @@ fn render_overload_error(msg: &shared::AnthropicError, timestamp: Option<&str>) 
     }
 }
 
+pub(super) fn reset_time(epoch: u64) -> Option<String> {
+    i64::try_from(epoch)
+        .ok()
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        .map(|reset| reset.format("%Y-%m-%d %H:%M UTC").to_string())
+}
+
+fn render_scope(label: &str, usage: &claude_codes::io::UsageScopeUsage) -> Html {
+    // A model can be at its limit even when the overall status is allowed.
+    let status = if usage.at_limit { " (at limit)" } else { "" };
+    let reset = reset_time(usage.resets_at)
+        .map(|time| format!(", resets at {time}"))
+        .unwrap_or_default();
+    html! {
+        <span class="rate-limit-window">
+            { format!("{label}: {:.0}%{status}{reset}", usage.utilization * 100.0) }
+        </span>
+    }
+}
+
 pub fn render_rate_limit_event(msg: &shared::RateLimitEvent, timestamp: Option<&str>) -> Html {
     let info = &msg.rate_limit_info;
     let status = info.status.as_str();
@@ -216,6 +236,14 @@ pub fn render_rate_limit_event(msg: &shared::RateLimitEvent, timestamp: Option<&
                     }
                 </span>
             </div>
+            if let Some(scopes) = &info.usage_scopes {
+                <div class="rate-limit-windows">
+                    if let Some(claimed) = &scopes.claimed {
+                        { render_scope(claimed.usage_scope.as_deref().unwrap_or("Current model"), &claimed.usage) }
+                    }
+                    { for scopes.others.iter().map(|(label, usage)| render_scope(label, usage)) }
+                </div>
+            }
             if let Some(windows) = &info.unified_windows {
                 <div class="rate-limit-windows">
                     { render_usage_window("5h", windows.five_hour.as_ref()) }
@@ -256,15 +284,14 @@ pub(super) fn render_assistant_api_error(msg: &shared::AssistantMessage) -> Opti
     let reset = params
         .and_then(|p| p.rate_limit_info.as_ref())
         .and_then(|i| i.resets_at)
-        .and_then(|epoch| i64::try_from(epoch).ok())
-        .and_then(|epoch| chrono::DateTime::from_timestamp(epoch, 0));
+        .and_then(reset_time);
     Some(html! {
         <div class="anthropic-error-content typed-api-error" role="status">
             <div class="error-details">
                 <div class="error-type-display">{ title }</div>
                 <div class="error-recovery-hint">{ guidance }</div>
                 if let Some(reset) = reset {
-                    <div class="rate-limit-detail">{ format!("Resets {}", reset.format("%Y-%m-%d %H:%M UTC")) }</div>
+                    <div class="rate-limit-detail">{ format!("Resets {reset}") }</div>
                 }
                 if let Some(info) = params.and_then(|p| p.rate_limit_info.as_ref()) {
                     <div class="rate-limit-detail">{ limit_scope_label(info.limit_scope.as_ref()) }</div>
@@ -449,6 +476,24 @@ pub fn render_local_error(msg: &shared::ErrorMessage, timestamp: Option<&str>) -
 #[cfg(test)]
 mod typed_api_error_tests {
     use super::*;
+
+    #[test]
+    fn allowed_event_still_shows_model_limits() {
+        let mut event: shared::RateLimitEvent = serde_json::from_value(serde_json::json!({
+            "session_id": "s", "rate_limit_info": {"status": "allowed", "usageScopes": {
+                "claimed": {"usage_scope": "a", "utilization": 0.9, "at_limit": true, "resets_at": 1893456000},
+                "others": {"b": {"utilization": 0.5, "at_limit": false, "resets_at": 1893456000}}
+            }}
+        })).unwrap();
+        let scoped = render_rate_limit_event(&event, None);
+        event.rate_limit_info.usage_scopes = None;
+        assert_ne!(scoped, render_rate_limit_event(&event, None));
+        assert_eq!(
+            reset_time(1893456000).as_deref(),
+            Some("2030-01-01 00:00 UTC")
+        );
+        assert_eq!(reset_time(u64::MAX), None);
+    }
 
     #[test]
     fn typed_card_renders_even_without_assistant_text_and_legacy_frames_stay_unchanged() {
