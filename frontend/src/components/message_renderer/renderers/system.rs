@@ -30,9 +30,27 @@ pub fn render_system_message(msg: &shared::SystemMessage, timestamp: Option<&str
         return html! {};
     }
 
-    if let Some(claude_codes::io::KnownSystemEvent::Informational(info)) =
-        msg.as_known_system_event()
-    {
+    let event = msg.as_known_system_event();
+    if let Some(claude_codes::io::KnownSystemEvent::ApiRetry(retry)) = &event {
+        // The CLI is already retrying. A second scheduled turn could duplicate work.
+        if let Some(limit) = &retry.usage_limit {
+            let kind = limit
+                .rate_limit_type
+                .as_deref()
+                .unwrap_or("usage")
+                .replace('_', " ");
+            let reset = super::errors::reset_time(limit.resets_at)
+                .map(|time| format!(" at {time}"))
+                .unwrap_or_default();
+            return html! {
+                <div class="claude-message system-message compact" title={timestamp.unwrap_or_default().to_string()}>
+                    <span class="message-type-badge system">{ "Automatic retry" }</span>
+                    <span>{ format!("Waiting for the {kind} limit to reset{reset}") }</span>
+                </div>
+            };
+        }
+    }
+    if let Some(claude_codes::io::KnownSystemEvent::Informational(info)) = event {
         // Hook/provider text is untrusted plain text, never Markdown or HTML.
         let level = match info.level.as_str() {
             "error" => "error",
@@ -368,6 +386,21 @@ mod tests {
 
     fn system_message(json: serde_json::Value) -> shared::SystemMessage {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn usage_limit_wait_is_distinct_from_an_ordinary_retry() {
+        let mut frame = serde_json::json!({
+            "type": "system", "subtype": "api_retry", "session_id": "s",
+            "attempt": 1, "max_retries": 3, "retry_delay_ms": 1000,
+            "error_status": 429, "error": "rate_limit"
+        });
+        let ordinary = render_system_message(&system_message(frame.clone()), None);
+        frame["usage_limit"] = serde_json::json!({"resets_at": 1893456000});
+        assert_ne!(
+            render_system_message(&system_message(frame), None),
+            ordinary
+        );
     }
 
     #[test]
