@@ -1644,9 +1644,9 @@ dependencies = [
 
 [[package]]
 name = "codex-codes"
-version = "0.169.33"
+version = "0.169.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20c68b9c148fd18a2ed0980ef2f24cc7e5975bd11708a1fbadcb6bc9e07c4a2b"
+checksum = "81a84f0ce118ea9abb4bd5fb5fb91303d095bb5d4808480ffbac04e72a247426"
 dependencies = [
  "log",
  "serde",
