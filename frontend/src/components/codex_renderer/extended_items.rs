@@ -3,7 +3,8 @@
 //! never needs a second unbounded string just to build a preview.
 use super::tool_card::tool_card;
 use codex_codes::protocol::{
-    DynamicToolCallOutputContentItem, GeneratedImageRef, SubAgentActivityKind, ThreadItemPayload,
+    DynamicToolCallOutputContentItem, FunctionCallOutputBody, FunctionCallOutputKind,
+    GeneratedImageRef, SubAgentActivityKind, ThreadItemPayload,
 };
 use serde::Serialize;
 use std::io::{self, Write};
@@ -225,6 +226,41 @@ pub(super) fn render_extended_item(
             html! { <pre class="tool-input-content">{ json_preview(fragments) }</pre> },
             completed,
         ),
+        // Sender classifications are display hints only. Keep even prompt-like
+        // deliveries in the tool card, outside the user/turn boundary.
+        ThreadItemPayload::FunctionCallOutput {
+            name,
+            namespace,
+            output,
+            kind,
+            is_steer,
+            ..
+        } => {
+            let label = match (kind, output) {
+                (Some(FunctionCallOutputKind::Delegation), FunctionCallOutputBody::Text(_)) => {
+                    "Delegation"
+                }
+                (Some(FunctionCallOutputKind::Automation), FunctionCallOutputBody::Text(_)) => {
+                    "Automation"
+                }
+                _ => "Tool result",
+            };
+            let preview = match output {
+                FunctionCallOutputBody::Text(text) => text_preview(text),
+                FunctionCallOutputBody::Items(items) => json_preview(items),
+            };
+            let title = match namespace {
+                Some(ns) => format!("{ns}.{name}"),
+                None => name.clone(),
+            };
+            tool_card(
+                label,
+                title,
+                is_steer.then(|| html! { "Delivered mid-turn" }),
+                html! { <pre class="tool-input-content">{preview}</pre> },
+                completed,
+            )
+        }
         ThreadItemPayload::Sleep { duration_ms, .. } => tool_card(
             "Wait",
             "Sleep".into(),
@@ -247,6 +283,31 @@ pub(super) fn render_extended_item(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn function_output_classification_only_applies_to_text() {
+        let render = |kind: Option<&str>, steer: bool, output: serde_json::Value| {
+            let item = serde_json::from_value(serde_json::json!({
+                "type":"functionCallOutput", "id":"x", "name":"custom",
+                "kind":kind, "isSteer":steer, "output":output
+            }))
+            .unwrap();
+            render_extended_item(&item, true, None)
+        };
+        let text = || serde_json::json!("hello");
+        let legacy = render(None, false, text());
+        assert_eq!(legacy, render(Some("toolResult"), false, text()));
+        let delegation = render(Some("delegation"), false, text());
+        let automation = render(Some("automation"), false, text());
+        assert_ne!(delegation, legacy);
+        assert_ne!(automation, legacy);
+        assert_ne!(automation, delegation);
+        assert_ne!(automation, render(Some("automation"), true, text()));
+        assert_eq!(
+            render(Some("delegation"), false, serde_json::json!([])),
+            render(None, false, serde_json::json!([]))
+        );
+    }
+
     #[test]
     fn preview_is_bounded_while_serializing_large_unicode_payloads() {
         let text = "\u{1f310}".repeat(100_000);
