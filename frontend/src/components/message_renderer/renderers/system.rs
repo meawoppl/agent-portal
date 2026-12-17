@@ -256,11 +256,29 @@ fn render_task_started(msg: &shared::SystemMessage, timestamp: Option<&str>) -> 
         })
         .unwrap_or("Task");
 
+    // Accepting messages and waking on delivery are separate capabilities.
+    // Older CLIs omit the wake flag, so leave their badges unchanged.
+    let wake_label = task
+        .as_ref()
+        .filter(|t| {
+            matches!(t.task_type, Some(shared::TaskType::LocalAgent))
+                && t.accepts_messages != Some(false)
+        })
+        .and_then(|t| t.wakes_on_message)
+        .map(|wakes| {
+            if wakes {
+                "Wakes on message"
+            } else {
+                "Messages won’t wake agent"
+            }
+        });
+
     html! {
         <div class={message_classes} title={format!("Task ID: {}", task_id)}>
             <div class="message-header" title={timestamp.unwrap_or_default().to_string()}>
                 <span class="message-type-badge task">{ "Task Started" }</span>
                 <span class="task-type-badge">{ type_label }</span>
+                { for wake_label.map(|label| html! { <span class="task-type-badge">{label}</span> }) }
                 {
                     if is_bash {
                         html! {}
@@ -386,6 +404,27 @@ mod tests {
 
     fn system_message(json: serde_json::Value) -> shared::SystemMessage {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn local_agent_wake_behavior_is_explicit_only() {
+        let mut frame = serde_json::json!({
+            "type":"system","subtype":"task_started","task_type":"local_agent",
+            "task_id":"t","session_id":"s","uuid":"u","description":"Review",
+            "accepts_messages":true
+        });
+        let render =
+            |frame: &serde_json::Value| render_task_started(&system_message(frame.clone()), None);
+        let legacy = render(&frame);
+        frame["wakes_on_message"] = true.into();
+        let waking = render(&frame);
+        frame["wakes_on_message"] = false.into();
+        let passive = render(&frame);
+        assert_ne!(waking, legacy);
+        assert_ne!(passive, legacy);
+        assert_ne!(waking, passive);
+        frame["accepts_messages"] = false.into();
+        assert_eq!(render(&frame), legacy);
     }
 
     #[test]
