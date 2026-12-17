@@ -125,11 +125,11 @@
     background: var(--bg-darker);
     border: 1px solid var(--border);
     border-radius: 6px;
-    overflow-x: auto;
 }
 
 .md-code-block .md-code {
     display: block;
+    overflow-x: auto;
     padding: 0.75rem 1rem;
     font-family: var(--font-mono);
     font-size: 0.85rem;
@@ -141,7 +141,7 @@
 .md-code-block > .code-copy-button {
     position: absolute;
     top: 4px;
-    right: 4px;
+    left: 4px;
     padding: 0.2rem 0.5rem;
     background: var(--border);
     border: none;
