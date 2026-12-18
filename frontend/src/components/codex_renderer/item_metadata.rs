@@ -1,7 +1,7 @@
 //! Display metadata from the app-server item envelope. Keep it beside the
 //! exec-compatible payload: normalizing the payload must not discard clocks
 //! or the SDK's typed message phase.
-use codex_codes::protocol::{MessagePhase, ThreadItem, ThreadItemPayload};
+use codex_codes::protocol::{MessageFileEnvironment, MessagePhase, ThreadItem, ThreadItemPayload};
 use serde::{Deserialize, Serialize};
 use yew::prelude::*;
 
@@ -28,6 +28,10 @@ pub struct CodexItemMetadata {
     pub duration_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phase: Option<MessagePhase>,
+    /// Preserve link provenance through exec normalization. These paths
+    /// describe the originating machine and grant no local file access.
+    #[serde(rename = "fileEnvironment", skip_serializing_if = "Option::is_none")]
+    pub file_environment: Option<Box<MessageFileEnvironment>>,
 }
 
 impl CodexItemMetadata {
@@ -36,6 +40,7 @@ impl CodexItemMetadata {
             || self.completed_at_ms.is_some()
             || self.duration_ms.is_some()
             || self.phase.is_some()
+            || self.file_environment.is_some()
     }
 
     pub fn from_app_server(item: &ThreadItem) -> Self {
@@ -46,6 +51,12 @@ impl CodexItemMetadata {
                 ThreadItemPayload::CommandExecution { duration_ms, .. }
                 | ThreadItemPayload::McpToolCall { duration_ms, .. }
                 | ThreadItemPayload::DynamicToolCall { duration_ms, .. } => *duration_ms,
+                _ => None,
+            },
+            file_environment: match &item.payload {
+                ThreadItemPayload::AgentMessage {
+                    file_environment, ..
+                } => file_environment.clone().map(Box::new),
                 _ => None,
             },
             phase: match &item.payload {

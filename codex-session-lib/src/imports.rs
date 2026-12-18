@@ -294,6 +294,7 @@ mod tests {
                     codex_codes::protocol::ThreadItemPayload::AgentMessage {
                         id: "answer-1".into(),
                         text: "Saved answer".into(),
+                        file_environment: None,
                         delivery: None,
                         // This synthetic history answer has no moderation decision.
                         moderation: None,
