@@ -361,6 +361,31 @@ mod transcript_metadata_tests {
     use super::*;
 
     #[test]
+    fn tool_result_parts_survive_replay_without_changing_permission_chips() {
+        // Part lengths count UTF-16 units. Keep the original text intact even
+        // when a newer CLI sends a part kind we don't recognize.
+        let parts = serde_json::json!([
+            {"kind":"report","length":2}, {"kind":"future","length":1}
+        ]);
+        let message: shared::UserMessage = serde_json::from_value(serde_json::json!({
+            "session_id": Uuid::nil(),
+            "message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"tool-a","content":"🚀!"}
+            ]},
+            "tool_result_meta":[{"id":"tool-a","parts":parts,
+                "permission_decision":{"decision":"accept","source":"classifier","reason_type":"classifier"}
+            }]
+        }))
+        .unwrap();
+        let wire = serde_json::to_value(&message).unwrap();
+        assert_eq!(wire["tool_result_meta"][0]["parts"], parts);
+        assert_eq!(wire["message"]["content"][0]["content"], "🚀!");
+        let replay = serde_json::from_value(wire).unwrap();
+        let chip = render_tool_result_permission(&replay, "tool-a").unwrap();
+        assert!(super::super::visible_text(&chip).contains("Auto-approved"));
+    }
+
+    #[test]
     fn permission_chips_join_results_by_id_and_render_without_tool_output() {
         let mut message: shared::UserMessage = serde_json::from_str(r#"{"session_id":"00000000-0000-0000-0000-000000000000","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-a"}]},"tool_result_meta":[{"id":"tool-b","permission_decision":{"decision":"accept","source":"classifier","reason_type":"classifier"}},{"id":"tool-a","permission_decision":{"decision":"reject","source":"hook","reason_type":"hook"}}]}"#).unwrap();
         let text =
