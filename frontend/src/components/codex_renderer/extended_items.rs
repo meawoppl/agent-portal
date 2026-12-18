@@ -84,9 +84,15 @@ pub(super) fn render_extended_item(
             revised_prompt,
             failure,
             saved_path,
+            saved_path_display,
             image,
             ..
         } => {
+            // The display spelling can belong to a different OS. Only the
+            // native saved_path is usable for launcher-side transfers.
+            let display_path = saved_path_display
+                .as_deref()
+                .or_else(|| saved_path.as_ref().map(|path| path.0.as_str()));
             let source = match image {
                 GeneratedImageRef::File { file_id } => format!("Generated attachment: {file_id}"),
                 // Never echo image bytes into the transcript DOM or diagnostic
@@ -120,7 +126,7 @@ pub(super) fn render_extended_item(
                             None => html! { <div class="tool-meta">{ source }</div> },
                         }
                     }
-                        { saved_path.as_ref().map(|path| html! { <div class="tool-meta">{ text_preview(&path.0) }</div> }).unwrap_or_default() }
+                        { display_path.map(|path| html! { <div class="tool-meta">{ text_preview(path) }</div> }).unwrap_or_default() }
                     </>
                 },
                 completed,

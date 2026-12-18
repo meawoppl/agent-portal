@@ -84,7 +84,7 @@ impl GeneratedMediaNormalizer {
             }
             _ => return None,
         };
-        if let ThreadItemPayload::ImageView { id, path } = &item.payload {
+        if let ThreadItemPayload::ImageView { id, path, .. } = &item.payload {
             // A completed, typed view is evidence that the agent opened this
             // image. Transfer it on the launcher, never ask the backend or
             // browser to read an agent-local path. Starts stay metadata-only.

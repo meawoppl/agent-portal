@@ -370,6 +370,22 @@ fn normalized_image_keeps_portal_media_separate_from_provider_reference() {
 }
 
 #[test]
+fn agent_message_keeps_file_environment_even_without_clocks_or_phase() {
+    let environment = serde_json::json!({
+        "environmentId":"remote", "cwd":"/work", "workspaceRoots":["/work"]
+    });
+    let item: CodexItem = serde_json::from_value(serde_json::json!({
+        "type":"agentMessage", "id":"x", "text":"[source](src/lib.rs)",
+        "fileEnvironment":environment
+    }))
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(item).unwrap()["fileEnvironment"],
+        environment
+    );
+}
+
+#[test]
 fn exec_compatible_items_keep_app_server_phase_and_clocks() {
     for item in [
         r#"{"type":"agentMessage","id":"x","text":"next step","phase":"commentary","startedAtMs":1000,"completedAtMs":4200}"#,
@@ -389,6 +405,35 @@ fn exec_compatible_items_keep_app_server_phase_and_clocks() {
     }
 }
 
+fn text(node: &yew::Html) -> String {
+    use yew::virtual_dom::VNode;
+    match node {
+        VNode::VText(value) => value.text.to_string(),
+        VNode::VTag(tag) => tag.children().map(text).unwrap_or_default(),
+        VNode::VList(children) => children.iter().map(text).collect(),
+        _ => String::new(),
+    }
+}
+
+#[test]
+fn generated_image_prefers_display_path_and_falls_back_for_older_servers() {
+    for (display, expected) in [(Some("art.png"), "art.png"), (None, "/tmp/original.png")] {
+        let event: CodexEvent = serde_json::from_value(serde_json::json!({
+            "type":"item.completed", "item":{
+                "type":"imageGeneration","id":"img","result":"","status":"completed",
+                "savedPath":"/tmp/original.png","savedPathDisplay":display,
+                "savedPathUri":"env://remote/tmp/original.png"
+            }
+        }))
+        .unwrap();
+        let rendered = super::super::render_codex_frame_content(&event, uuid::Uuid::nil()).unwrap();
+        let label = text(&rendered);
+        assert!(label.contains(expected), "{label}");
+        assert!(!label.contains("env://"));
+        assert_eq!(label.contains("/tmp/original.png"), display.is_none());
+    }
+}
+
 #[test]
 fn viewed_image_preserves_media_reference_and_reports_upload_outcome() {
     let wire = r#"{"type":"item.completed","item":{"type":"imageView","id":"view","path":"/tmp/fixture.png","portalMedia":{"uploaded":true,"image_id":"01890000-0000-7000-8000-000000000001"}}}"#;
@@ -401,15 +446,6 @@ fn viewed_image_preserves_media_reference_and_reports_upload_outcome() {
     };
     assert!(item.portal_media.as_ref().unwrap().uploaded);
     let rendered = super::super::render_codex_frame_content(&event, uuid::Uuid::nil()).unwrap();
-    fn text(node: &yew::Html) -> String {
-        use yew::virtual_dom::VNode;
-        match node {
-            VNode::VText(value) => value.text.to_string(),
-            VNode::VTag(tag) => tag.children().map(text).unwrap_or_default(),
-            VNode::VList(children) => children.iter().map(text).collect(),
-            _ => String::new(),
-        }
-    }
     let text = text(&rendered);
     assert!(text.contains("View image"));
     assert!(text.contains("/tmp/fixture.png"));
