@@ -525,13 +525,18 @@ pub fn link_token_to_session(conn: &mut diesel::pg::PgConnection, token: &str, s
 /// Revoke every token bound to a session. Called when the session terminates
 /// (proxy exit) or is deleted, so a session's tokens never outlive it.
 pub fn revoke_tokens_for_session(conn: &mut diesel::pg::PgConnection, session: Uuid) {
-    if let Err(e) =
-        diesel::update(proxy_auth_tokens::table.filter(proxy_auth_tokens::session_id.eq(session)))
-            .set(proxy_auth_tokens::revoked.eq(true))
-            .execute(conn)
-    {
-        error!("Failed to revoke tokens for session {}: {}", session, e);
+    if let Err(e) = try_revoke_tokens_for_session(conn, session) {
+        error!("Failed to revoke tokens for session {session}: {e}");
     }
+}
+
+pub(crate) fn try_revoke_tokens_for_session(
+    conn: &mut diesel::pg::PgConnection,
+    session: Uuid,
+) -> QueryResult<usize> {
+    diesel::update(proxy_auth_tokens::table.filter(proxy_auth_tokens::session_id.eq(session)))
+        .set(proxy_auth_tokens::revoked.eq(true))
+        .execute(conn)
 }
 
 #[cfg(test)]

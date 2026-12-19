@@ -7,7 +7,6 @@ use crate::schema::{
 use axum::http::{header, HeaderMap};
 use chrono::NaiveDateTime;
 use diesel::prelude::*;
-use diesel::r2d2::{ConnectionManager, PooledConnection};
 use diesel::PgConnection;
 use std::collections::{HashMap, HashSet};
 use tracing::error;
@@ -157,6 +156,25 @@ pub(crate) fn delete_session_rows(
     session: &Session,
     record_costs: bool,
 ) -> Result<usize, DeleteSessionError> {
+    conn.transaction(|conn| {
+        // Serialize competing deletes and use the usage committed at deletion.
+        let Some(session) = sessions::table
+            .find(session.id)
+            .for_update()
+            .first::<Session>(conn)
+            .optional()?
+        else {
+            return Ok(0);
+        };
+        delete_locked_session_rows(conn, &session, record_costs)
+    })
+}
+
+fn delete_locked_session_rows(
+    conn: &mut PgConnection,
+    session: &Session,
+    record_costs: bool,
+) -> Result<usize, DeleteSessionError> {
     let session_id = session.id;
 
     // Record the cost and tokens from deleted session if requested
@@ -231,7 +249,7 @@ pub(crate) fn delete_session_rows(
 
     // Revoke any (non-expiring) launch tokens bound to this session so they
     // don't outlive the session row. See #932.
-    crate::handlers::proxy_tokens::revoke_tokens_for_session(conn, session_id);
+    crate::handlers::proxy_tokens::try_revoke_tokens_for_session(conn, session_id)?;
 
     // Delete the session
     diesel::delete(sessions::table.filter(sessions::id.eq(session_id)))
@@ -249,50 +267,63 @@ pub(crate) fn delete_session_rows(
 ///
 /// Returns (sessions_deleted, messages_deleted, members_deleted)
 pub fn delete_user_sessions(
-    conn: &mut PooledConnection<ConnectionManager<PgConnection>>,
+    conn: &mut PgConnection,
     user_id: Uuid,
     manager: &crate::handlers::websocket::SessionManager,
 ) -> Result<(usize, usize, usize), DeleteSessionError> {
-    // Get all session IDs for this user
-    let sessions_to_clear: Vec<(Uuid, String)> = sessions::table
-        .filter(sessions::user_id.eq(user_id))
-        .select((sessions::id, sessions::session_key))
-        .load(conn)
-        .map_err(|e| {
-            error!("Failed to get user sessions: {}", e);
-            DeleteSessionError(format!("Failed to get sessions: {}", e))
-        })?;
+    let (sessions_to_clear, deleted_sessions, deleted_messages, deleted_members) =
+        conn.transaction::<_, DeleteSessionError, _>(|conn| {
+            // Lock the exact roster being deleted.
+            let sessions_to_clear: Vec<(Uuid, String)> = sessions::table
+                .filter(sessions::user_id.eq(user_id))
+                .select((sessions::id, sessions::session_key))
+                .order(sessions::id.asc())
+                .for_update()
+                .load(conn)
+                .map_err(|e| {
+                    error!("Failed to get user sessions: {}", e);
+                    DeleteSessionError(format!("Failed to get sessions: {}", e))
+                })?;
 
-    let session_ids: Vec<Uuid> = sessions_to_clear.iter().map(|(id, _)| *id).collect();
-    if session_ids.is_empty() {
-        return Ok((0, 0, 0));
-    }
+            let session_ids: Vec<Uuid> = sessions_to_clear.iter().map(|(id, _)| *id).collect();
+            if session_ids.is_empty() {
+                return Ok((sessions_to_clear, 0, 0, 0));
+            }
 
-    // Delete messages for all user's sessions
-    let deleted_messages =
-        diesel::delete(messages::table.filter(messages::session_id.eq_any(&session_ids)))
+            // Delete messages for all user's sessions
+            let deleted_messages =
+                diesel::delete(messages::table.filter(messages::session_id.eq_any(&session_ids)))
+                    .execute(conn)
+                    .map_err(|e| {
+                        error!("Failed to delete user messages: {}", e);
+                        DeleteSessionError(format!("Failed to delete messages: {}", e))
+                    })?;
+
+            // Delete session_members for all user's sessions
+            let deleted_members = diesel::delete(
+                session_members::table.filter(session_members::session_id.eq_any(&session_ids)),
+            )
             .execute(conn)
             .map_err(|e| {
-                error!("Failed to delete user messages: {}", e);
-                DeleteSessionError(format!("Failed to delete messages: {}", e))
+                error!("Failed to delete session members: {}", e);
+                DeleteSessionError(format!("Failed to delete session members: {}", e))
             })?;
 
-    // Delete session_members for all user's sessions
-    let deleted_members = diesel::delete(
-        session_members::table.filter(session_members::session_id.eq_any(&session_ids)),
-    )
-    .execute(conn)
-    .map_err(|e| {
-        error!("Failed to delete session members: {}", e);
-        DeleteSessionError(format!("Failed to delete session members: {}", e))
-    })?;
+            // Delete all sessions
+            let deleted_sessions =
+                diesel::delete(sessions::table.filter(sessions::id.eq_any(&session_ids)))
+                    .execute(conn)
+                    .map_err(|e| {
+                        error!("Failed to delete user sessions: {}", e);
+                        DeleteSessionError(format!("Failed to delete sessions: {}", e))
+                    })?;
 
-    // Delete all sessions
-    let deleted_sessions = diesel::delete(sessions::table.filter(sessions::user_id.eq(user_id)))
-        .execute(conn)
-        .map_err(|e| {
-            error!("Failed to delete user sessions: {}", e);
-            DeleteSessionError(format!("Failed to delete sessions: {}", e))
+            Ok((
+                sessions_to_clear,
+                deleted_sessions,
+                deleted_messages,
+                deleted_members,
+            ))
         })?;
 
     for (id, key) in sessions_to_clear {
@@ -305,6 +336,79 @@ pub fn delete_user_sessions(
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn failed_session_deletes_preserve_history_costs_and_tracking() {
+        let Some(pool) = crate::test_support::shared_pool() else {
+            return;
+        };
+        let mut conn = pool.get().unwrap();
+        conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
+            let user = crate::test_support::insert_user(conn, "rollback-delete");
+            let session = crate::test_support::insert_session(conn, user.id, "rollback-delete");
+            diesel::update(sessions::table.find(session.id))
+                .set(sessions::input_tokens.eq(90))
+                .execute(conn)?;
+            diesel::sql_query(
+                "INSERT INTO messages(session_id, user_id, role, content, agent_type)
+                 VALUES ($1, $2, 'assistant', '{}', 'claude')",
+            )
+            .bind::<diesel::sql_types::Uuid, _>(session.id)
+            .bind::<diesel::sql_types::Uuid, _>(user.id)
+            .execute(conn)?;
+            // Inject a foreign-key rejection at the final DELETE. PostgreSQL
+            // forbids a temporary table from referencing a permanent table.
+            diesel::sql_query(
+                "CREATE TABLE test_session_delete_guard (id uuid REFERENCES sessions(id))",
+            )
+            .execute(conn)?;
+            diesel::sql_query("INSERT INTO test_session_delete_guard VALUES ($1)")
+                .bind::<diesel::sql_types::Uuid, _>(session.id)
+                .execute(conn)?;
+
+            let manager = crate::handlers::websocket::SessionManager::new();
+            manager.record_ack_seq(session.id, 7);
+            assert!(delete_session_with_data(conn, &session, true, &manager).is_err());
+            assert!(delete_user_sessions(conn, user.id, &manager).is_err());
+            assert_eq!(manager.last_ack_seq(session.id), 7);
+            assert_eq!(
+                messages::table
+                    .filter(messages::session_id.eq(session.id))
+                    .count()
+                    .get_result::<i64>(conn)?,
+                1
+            );
+            assert_eq!(
+                deleted_session_costs::table
+                    .filter(deleted_session_costs::user_id.eq(user.id))
+                    .count()
+                    .get_result::<i64>(conn)?,
+                0
+            );
+
+            diesel::sql_query("DROP TABLE test_session_delete_guard").execute(conn)?;
+            assert_eq!(
+                delete_session_with_data(conn, &session, true, &manager).unwrap(),
+                1
+            );
+            assert_eq!(
+                delete_session_with_data(conn, &session, true, &manager).unwrap(),
+                0
+            );
+            assert_eq!(manager.last_ack_seq(session.id), 0);
+            assert_eq!(
+                deleted_session_costs::table
+                    .filter(deleted_session_costs::user_id.eq(user.id))
+                    .select((
+                        deleted_session_costs::session_count,
+                        deleted_session_costs::input_tokens
+                    ))
+                    .first::<(i32, i64)>(conn)?,
+                (1, 90)
+            );
+            Ok(())
+        });
+    }
 
     #[test]
     fn successful_delete_reclaims_session_tracking() {
