@@ -287,6 +287,51 @@ fn an_active_tool_settles_into_one_failed_card_for_either_error_shape() {
     }
 }
 
+/// *Synthetic*: an error whose raw update names no step index is written by
+/// the adapter as step zero. It must not merge into the turn's real step-zero
+/// call; it is the turn's failure, shown on the notice.
+#[test]
+fn an_error_without_a_step_index_is_not_merged_into_step_zero() {
+    let call = tool_step(
+        0,
+        "RunCommand",
+        "STATE_DONE",
+        json!({"runCommand": {"commandLine": "cargo test", "exitCode": 0}}),
+    );
+    let mut index_missing = tool_step(0, "Message", "STATE_ERROR", json!({}));
+    index_missing["update"] = json!({"trajectoryId": "main", "state": "STATE_ERROR",
+        "errorMessage": "quota exceeded"});
+    index_missing["error_message"] = json!("quota exceeded");
+    let mut both_missing = index_missing.clone();
+    both_missing["trajectory_id"] = json!("");
+    both_missing["update"] = json!({"state": "STATE_ERROR", "errorMessage": "quota exceeded"});
+    let mut failed = completed(None);
+    failed["is_error"] = json!(true);
+    failed["stop_reason"] = json!("step_error");
+    for error in [index_missing, both_missing] {
+        let parts = render([call.clone(), error.clone(), failed.clone()]);
+        let card = parts
+            .iter()
+            .find(|part| part.contains("antigravity-tool"))
+            .unwrap();
+        assert!(
+            card.contains("exit 0") || card.contains("completed"),
+            "{card}"
+        );
+        assert!(
+            !card.contains("failed") && !card.contains("quota"),
+            "{card}"
+        );
+        assert_eq!(count(&parts, NOTICE), 1, "{error}\n{parts:#?}");
+        assert!(
+            parts
+                .iter()
+                .any(|part| part.contains(NOTICE) && part.contains("quota exceeded")),
+            "{parts:#?}"
+        );
+    }
+}
+
 /// A payload-bearing step classified `Error` without an earlier snapshot is
 /// still a tool card, not a turn notice.
 #[test]

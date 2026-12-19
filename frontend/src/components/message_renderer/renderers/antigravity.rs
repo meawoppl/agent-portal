@@ -257,9 +257,19 @@ fn merge_values(earlier: &mut Value, later: Value) {
     }
 }
 
+/// The harness identity of a step update. The adapter writes a missing
+/// `stepIndex` as step zero, so a raw update that names its trajectory but no
+/// index has no identity; otherwise an unrelated error would merge into the
+/// turn's first step. A missing trajectory is written as `""`, which the
+/// wrapper check already rejects.
 fn step_key(frame: &Value) -> Option<(String, u64)> {
     if !is_step_update(frame) {
         return None;
+    }
+    if let Some(update) = frame.get("update") {
+        if update.get("trajectoryId").is_some() && update.get("stepIndex").is_none() {
+            return None;
+        }
     }
     let trajectory = text(frame, "trajectory_id").filter(|s| !s.is_empty())?;
     let step = frame.get("step_index")?.as_u64()?;
