@@ -348,6 +348,8 @@ pub async fn download_agent_history(
         )
         .collect();
 
+    drop(conn);
+
     let (archived, complete) = if let Some(runtime) = app_state.archive.clone() {
         let owner_id = session.user_id;
         let archived = super::history::on_blocking(move || {
@@ -376,7 +378,10 @@ pub async fn download_agent_history(
         merged.drain(..merged.len().saturating_sub(tail));
     }
 
-    let rules = crate::secrets::redaction::snapshot_for_user(&mut conn, session.user_id)?;
+    let rules = {
+        let mut conn = app_state.conn()?;
+        crate::secrets::redaction::snapshot_for_user(&mut conn, session.user_id)?
+    };
     for line in &mut merged {
         rules.redact_agent_json(&mut line.content);
     }

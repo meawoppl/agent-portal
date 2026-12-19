@@ -147,13 +147,17 @@ async fn dispatch_one<T: PushTransport>(
         }
     }
     let payload = event.into_payload(name, prefs.content_detail);
+    drop(conn);
 
     for sub in &subs {
         let result =
             deliver_with_deadline(transport, sub, &payload, super::PUSH_DELIVERY_TIMEOUT).await;
         match result {
             Ok(SendOutcome::Delivered) => {
-                if let Err(e) = record_success(&mut conn, sub.id) {
+                if let Err(e) = app_state
+                    .conn()
+                    .and_then(|mut conn| record_success(&mut conn, sub.id).map_err(Into::into))
+                {
                     error!(
                         "{PUSH_DISPATCH_FAILED}: recording success for {} failed: {e}",
                         sub.id
@@ -162,7 +166,9 @@ async fn dispatch_one<T: PushTransport>(
             }
             Ok(SendOutcome::GoneDeadEndpoint) => {
                 debug!("push endpoint {} gone; disabling subscription", sub.id);
-                if let Err(e) = disable_subscription(&mut conn, sub.id) {
+                if let Err(e) = app_state.conn().and_then(|mut conn| {
+                    disable_subscription(&mut conn, sub.id).map_err(Into::into)
+                }) {
                     error!(
                         "{PUSH_DISPATCH_FAILED}: disabling dead endpoint {} failed: {e}",
                         sub.id
