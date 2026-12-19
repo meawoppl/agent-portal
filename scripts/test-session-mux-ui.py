@@ -170,6 +170,14 @@ async def multiplexed(browser, base, name):
     for n in (0, 150):
         await expect(text(f'Burst row {n:03d}')).to_have_count(0)
 
+    # A truncated replay is an authoritative replacement window: it may
+    # rebuild from rows seen live before, and what it omits is gone.
+    user.send(wrapped(first, replay(*burst[:5]) | dict(truncated=True)))
+    await expect(text('Burst row 000')).to_have_count(1, timeout=10000)
+    await expect(text('Burst row 004')).to_have_count(1)
+    await expect(text('Burst row 299')).to_have_count(0)
+    await expect(text('After the burst')).to_have_count(0)
+
     # The session view has no socket of its own.
     assert len(fx.sockets) == 1, f'{len(fx.sockets)} sockets for one portal'
     assert not any(f['type'] == 'Register' for _, f in fx.frames), 'registered a per-session socket'

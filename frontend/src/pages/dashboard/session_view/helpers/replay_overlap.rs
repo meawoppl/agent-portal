@@ -25,8 +25,9 @@ use std::hash::{Hash, Hasher};
 use crate::components::message_renderer::RenderedMessage;
 
 /// How many recent persisted rows are remembered. An overlap spans the rows
-/// persisted while one replay was being read, which the server's retention
-/// count (default 1000) already exceeds.
+/// persisted while one replay was being read. The bound is best effort: it
+/// exceeds the default retention count (1000) that caps a replay, but
+/// retention is configurable, and a row overlapping past it renders twice.
 const REMEMBERED_ROWS: usize = 4096;
 
 /// Recently delivered persisted rows, by a hash of timestamp and content.
@@ -171,7 +172,16 @@ mod tests {
         assert_eq!(seen.order.len(), REMEMBERED_ROWS);
         assert!(!seen.seen_live(&numbered(0)));
         assert!(seen.seen_live(&numbered(REMEMBERED_ROWS)));
+    }
+
+    #[test]
+    fn a_truncated_replay_rebuilds_from_rows_seen_live() {
+        let mut seen = PersistedRows::default();
+        assert!(!seen.seen_live(&numbered(1)));
+        // The view clears both the transcript and the index before an
+        // authoritative replacement window.
         seen.clear();
-        assert!(!seen.seen_live(&numbered(REMEMBERED_ROWS)));
+        assert_eq!(seen.unseen_replay(vec![numbered(1), numbered(2)]).len(), 2);
+        assert!(seen.seen_live(&numbered(1)));
     }
 }
