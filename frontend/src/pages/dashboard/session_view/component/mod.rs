@@ -327,6 +327,8 @@ struct PendingSecretDrop {
 pub struct SessionView {
     socket_lifetime: SocketLifetime,
     messages: Transcript,
+    /// Persisted rows already delivered, so a replay/live overlap renders once.
+    persisted_rows: super::helpers::PersistedRows,
     /// Message grouping for `messages`, reused until the transcript, agent
     /// type or viewer changes (see [`Transcript`]).
     grouped: RefCell<Option<GroupingCache>>,
@@ -537,6 +539,7 @@ impl Component for SessionView {
         Self {
             socket_lifetime,
             messages: Transcript::default(),
+            persisted_rows: Default::default(),
             grouped: RefCell::default(),
             ws_connected: false,
             ws_sender: None,
