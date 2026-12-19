@@ -136,7 +136,7 @@ fn redact_outbound(
     frame: &ServerToClient,
     (viewer_rules, owner_rules): OutboundRules,
 ) -> Result<ServerToClient, crate::errors::AppError> {
-        let mut value = serde_json::to_value(frame)
+    let mut value = serde_json::to_value(frame)
         .map_err(|_| AppError::ServiceUnavailable("Content redaction unavailable"))?;
     viewer_rules.redact_transport_json(&mut value);
     if let Some(rules) = owner_rules {
@@ -228,7 +228,7 @@ fn redact_history(
     rules: Option<OutboundRules>,
     json: String,
 ) -> Result<String, crate::errors::AppError> {
-        let Some((viewer_rules, owner_rules)) = rules else {
+    let Some((viewer_rules, owner_rules)) = rules else {
         return Ok(json);
     };
     let error = |_| AppError::ServiceUnavailable("History redaction unavailable");
