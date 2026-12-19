@@ -89,41 +89,53 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
             if let ServerToProxy::SequencedInput { session_id, .. } = &msg {
                 bound_session = Some(*session_id);
             }
-            if let ServerToProxy::AgentInput { content, .. }
-            | ServerToProxy::SequencedInput { content, .. } = &mut msg
-            {
-                let sanitized = (|| -> Result<(), crate::errors::AppError> {
-                    use diesel::prelude::*;
-                    let mut conn = writer_pool.try_get().ok_or(
-                        crate::errors::AppError::ServiceUnavailable(
-                            "Input redaction is busy; reconnect shortly",
-                        ),
-                    )?;
-                    let rules = if let Some(session) = bound_session {
-                        let owner = crate::schema::sessions::table
-                            .find(session)
-                            .select(crate::schema::sessions::user_id)
-                            .first::<Uuid>(&mut conn)?;
-                        crate::secrets::redaction::snapshot_for_user(&mut conn, owner)?
-                    } else {
-                        let rules = crate::secrets::redaction::snapshot(&mut conn)?;
-                        if !rules.is_empty() {
-                            return Err(crate::errors::AppError::ServiceUnavailable(
-                                "Input awaits verified session redaction",
-                            ));
+            if matches!(
+                msg,
+                ServerToProxy::AgentInput { .. } | ServerToProxy::SequencedInput { .. }
+            ) {
+                let pool = writer_pool.clone();
+                let sanitized = writer_pool
+                    .run_db_work(move || -> Result<_, crate::errors::AppError> {
+                        if let ServerToProxy::AgentInput { content, .. }
+                        | ServerToProxy::SequencedInput { content, .. } = &mut msg
+                        {
+                            use diesel::prelude::*;
+                            let mut conn = pool.try_get().ok_or(
+                                crate::errors::AppError::ServiceUnavailable(
+                                    "Input redaction is busy; reconnect shortly",
+                                ),
+                            )?;
+                            let rules = if let Some(session) = bound_session {
+                                let owner = crate::schema::sessions::table
+                                    .find(session)
+                                    .select(crate::schema::sessions::user_id)
+                                    .first::<Uuid>(&mut conn)?;
+                                crate::secrets::redaction::snapshot_for_user(&mut conn, owner)?
+                            } else {
+                                let rules = crate::secrets::redaction::snapshot(&mut conn)?;
+                                if !rules.is_empty() {
+                                    return Err(crate::errors::AppError::ServiceUnavailable(
+                                        "Input awaits verified session redaction",
+                                    ));
+                                }
+                                rules
+                            };
+                            rules.redact_agent_json(content);
                         }
-                        rules
-                    };
-                    rules.redact_agent_json(content);
-                    Ok(())
-                })();
-                if sanitized.is_err() {
-                    let _ = writer_reason.set("redaction_unavailable");
-                    warn!(
-                        "{}: proxy input held until current rules are available",
-                        crate::markers::SECRET_REDACTION_FAILED
-                    );
-                    break;
+                        Ok(msg)
+                    })
+                    .await;
+                match sanitized {
+                    Ok(Ok(safe)) if !writer_cancel.is_cancelled() => msg = safe,
+                    Ok(Ok(_)) => break,
+                    _ => {
+                        let _ = writer_reason.set("redaction_unavailable");
+                        warn!(
+                            "{}: proxy input held until current rules are available",
+                            crate::markers::SECRET_REDACTION_FAILED
+                        );
+                        break;
+                    }
                 }
             }
             if ws_sender.send(msg).await.is_err() {
@@ -152,23 +164,56 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
                 if let Some(key) = session_key.as_ref() {
                     session_manager.touch_session(key);
                 }
-                let ctx = ProxyCtx {
-                    app_state: &app_state,
-                    session_manager: &session_manager,
-                    db_pool: &db_pool,
-                    tx: &tx,
-                    cancel: &cancel,
-                };
-                let flow = super::run_blocking(|| {
-                    handle_proxy_message(
+                // Tunnel frames and live status do not touch PostgreSQL.
+                let needs_db = !matches!(
+                    &proxy_msg,
+                    ProxyToServer::Heartbeat
+                        | ProxyToServer::Ephemeral { .. }
+                        | ProxyToServer::ToolProgress { .. }
+                        | ProxyToServer::SessionStatus { .. }
+                        | ProxyToServer::FileDownloadResponse(_)
+                        | ProxyToServer::FileUploadResult(_)
+                        | ProxyToServer::ForwardStatus(_)
+                        | ProxyToServer::TunnelOpened(_)
+                        | ProxyToServer::TunnelRefused(_)
+                        | ProxyToServer::TunnelData(_)
+                        | ProxyToServer::TunnelWindow(_)
+                        | ProxyToServer::TunnelClose(_)
+                );
+                let state = app_state.clone();
+                let sender = tx.clone();
+                let cancellation = cancel.clone();
+                let work = move || {
+                    let ctx = ProxyCtx {
+                        app_state: &state,
+                        session_manager: &state.session_manager,
+                        db_pool: &state.db_pool,
+                        tx: &sender,
+                        cancel: &cancellation,
+                    };
+                    let (mut key, mut id, mut generation, mut owner) =
+                        (session_key, db_session_id, connection_gen, owner_id);
+                    let flow = handle_proxy_message(
                         proxy_msg,
                         ctx,
-                        &mut session_key,
-                        &mut db_session_id,
-                        &mut connection_gen,
-                        &mut owner_id,
-                    )
-                });
+                        &mut key,
+                        &mut id,
+                        &mut generation,
+                        &mut owner,
+                    );
+                    (flow, key, id, generation, owner)
+                };
+                let result = if needs_db {
+                    db_pool.run_db_work(work).await
+                } else {
+                    Ok(work())
+                };
+                let Ok((flow, key, id, generation, owner)) = result else {
+                    lifetime.reason = "database_worker_failed";
+                    break;
+                };
+                (session_key, db_session_id, connection_gen, owner_id) =
+                    (key, id, generation, owner);
                 lifetime.session_id = db_session_id;
                 if flow.is_break() {
                     lifetime.reason = "registration_rejected";
@@ -204,70 +249,75 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
         session_manager.close_data_plane_for_connection(key, gen);
     }
 
-    // Disconnect bookkeeping is synchronous DB work; see `run_blocking`.
-    super::run_blocking(|| {
-        let _lifecycle = session_key.as_deref().map(lock_proxy_lifecycle);
-        let is_stale = session_key
-            .as_ref()
-            .zip(connection_gen)
-            .is_some_and(|(key, gen)| !session_manager.is_current_connection(key, gen));
-        if !is_stale {
-            if let Some(session_id) = db_session_id {
-                match db_pool.get() {
-                    Ok(mut conn) => match mark_proxy_disconnected(&mut conn, session_id) {
-                        Ok(Some(session_name)) => {
-                            super::member_status::notify_members_not_running(
-                                &session_manager,
-                                &mut conn,
-                                session_id,
-                                None,
-                            );
-                            app_state.notifications.emit(
-                                crate::push::NotificationEvent::SessionDisconnected {
+    let cleanup_pool = db_pool.clone();
+    let cleanup = cleanup_pool
+        .run_db_work(move || {
+            let _lifecycle = session_key.as_deref().map(lock_proxy_lifecycle);
+            let is_stale = session_key
+                .as_ref()
+                .zip(connection_gen)
+                .is_some_and(|(key, gen)| !session_manager.is_current_connection(key, gen));
+            if !is_stale {
+                if let Some(session_id) = db_session_id {
+                    match db_pool.get() {
+                        Ok(mut conn) => match mark_proxy_disconnected(&mut conn, session_id) {
+                            Ok(Some(session_name)) => {
+                                super::member_status::notify_members_not_running(
+                                    &session_manager,
+                                    &mut conn,
                                     session_id,
-                                    session_name,
-                                },
-                            );
-                        }
-                        Ok(None) => {}
-                        Err(e) => error!(
-                            "Failed to persist proxy disconnect for session {session_id}: {e}"
-                        ),
-                    },
-                    Err(e) => {
-                        error!(
+                                    None,
+                                );
+                                app_state.notifications.emit(
+                                    crate::push::NotificationEvent::SessionDisconnected {
+                                        session_id,
+                                        session_name,
+                                    },
+                                );
+                            }
+                            Ok(None) => {}
+                            Err(e) => error!(
+                                "Failed to persist proxy disconnect for session {session_id}: {e}"
+                            ),
+                        },
+                        Err(e) => {
+                            error!(
                             "Failed to get database connection for session disconnect cleanup: {}",
                             e
                         );
+                        }
+                    }
+
+                    // With the proxy gone there is no tunnel path, so any cached
+                    // port-health verdict is meaningless — drop it and nudge chips
+                    // back to neutral. The reconnect's replayed `ForwardOpen` probe
+                    // re-seeds a fresh verdict (None → Some broadcasts again).
+                    if session_manager
+                        .forwards
+                        .forget_forward_health_for_session(session_id)
+                        > 0
+                    {
+                        if let Some(key) = session_key.as_ref() {
+                            session_manager.broadcast_to_web_clients(
+                                key,
+                                ServerToClient::ForwardsChanged {
+                                    session_id,
+                                    open_preview: false,
+                                },
+                            );
+                        }
                     }
                 }
 
-                // With the proxy gone there is no tunnel path, so any cached
-                // port-health verdict is meaningless — drop it and nudge chips
-                // back to neutral. The reconnect's replayed `ForwardOpen` probe
-                // re-seeds a fresh verdict (None → Some broadcasts again).
-                if session_manager
-                    .forwards
-                    .forget_forward_health_for_session(session_id)
-                    > 0
-                {
-                    if let Some(key) = session_key.as_ref() {
-                        session_manager.broadcast_to_web_clients(
-                            key,
-                            ServerToClient::ForwardsChanged {
-                                session_id,
-                                open_preview: false,
-                            },
-                        );
-                    }
+                if let Some(key) = session_key {
+                    session_manager.unregister_session(&key, connection_gen);
                 }
             }
-
-            if let Some(key) = session_key {
-                session_manager.unregister_session(&key, connection_gen);
-            }
-        }
-    });
+        })
+        .await;
+    if let Err(error) = cleanup {
+        error!("Proxy disconnect worker failed: {error:?}");
+    }
 
     // Drop our owned channel handle first so the send_task naturally
     // drains any queued messages (e.g. the auth-failure RegisterAck) and

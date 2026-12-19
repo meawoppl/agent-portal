@@ -27,7 +27,8 @@ struct ReplayBatch {
 }
 
 /// The mailbox holds only serialized batches. Every checkout is released
-/// before sending, including when the browser falls behind.
+/// before sending, including when the browser falls behind. Each plan or batch
+/// gets its own worker permit, so browser backpressure cannot occupy a slot.
 pub(super) fn replay_history(
     db_pool: &crate::db::DbPool,
     session_id: Uuid,
@@ -36,16 +37,17 @@ pub(super) fn replay_history(
 ) -> tokio::sync::mpsc::Receiver<std::io::Result<String>> {
     let (tx, rx) = tokio::sync::mpsc::channel(2);
     let pool = db_pool.clone();
-    tokio::task::spawn_blocking(move || {
+    tokio::spawn(async move {
         let result = stream_history_json(
             &pool,
             session_id,
             replay_after,
             initial_replay_limit,
-            |json| tx.blocking_send(Ok(json)).map_err(std::io::Error::other),
-        );
+            async |json| tx.send(Ok(json)).await.map_err(std::io::Error::other),
+        )
+        .await;
         if let Err(error) = result {
-            let _ = tx.blocking_send(Err(error));
+            let _ = tx.send(Err(error)).await;
         }
     });
     rx
@@ -57,32 +59,37 @@ type ReplayRow = (
     Option<(Option<String>, Option<String>, String)>,
 );
 
-fn stream_history_json(
+async fn stream_history_json(
     pool: &crate::db::DbPool,
     session_id: Uuid,
     replay_after: Option<String>,
     initial_replay_limit: i64,
-    mut send: impl FnMut(String) -> std::io::Result<()>,
+    mut send: impl AsyncFnMut(String) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     use crate::schema::{messages, users};
     let after = replay_after.as_deref().and_then(parse_iso_cursor);
     let limit = initial_replay_limit.max(0);
-    let mut plan: Vec<PlanRow> = {
-        let mut conn = pool.get().map_err(std::io::Error::other)?;
-        let size = diesel::dsl::sql::<diesel::sql_types::Integer>("octet_length(messages.content)");
-        let mut query = messages::table
-            .filter(messages::session_id.eq(session_id))
-            .select((messages::id, messages::created_at, size))
-            .order((messages::created_at.desc(), messages::id.desc()))
-            .into_boxed();
-        if let Some(after) = after {
-            query = query.filter(messages::created_at.gt(after));
-        }
-        query
-            .limit(limit.saturating_add(i64::from(after.is_some())))
-            .load(&mut conn)
-            .map_err(std::io::Error::other)?
-    };
+    let checkout = pool.clone();
+    let mut plan: Vec<PlanRow> = pool
+        .run_db_work(move || {
+            let mut conn = checkout.get().map_err(std::io::Error::other)?;
+            let size =
+                diesel::dsl::sql::<diesel::sql_types::Integer>("octet_length(messages.content)");
+            let mut query = messages::table
+                .filter(messages::session_id.eq(session_id))
+                .select((messages::id, messages::created_at, size))
+                .order((messages::created_at.desc(), messages::id.desc()))
+                .into_boxed();
+            if let Some(after) = after {
+                query = query.filter(messages::created_at.gt(after));
+            }
+            query
+                .limit(limit.saturating_add(i64::from(after.is_some())))
+                .load(&mut conn)
+                .map_err(std::io::Error::other)
+        })
+        .await
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))??;
     let truncated = plan.len() as u64 > limit as u64;
     if truncated {
         plan.pop();
@@ -90,7 +97,7 @@ fn stream_history_json(
     plan.reverse();
 
     if plan.is_empty() && truncated {
-        return send_batch(&mut send, Vec::new(), None, true);
+        return send(encode_batch(Vec::new(), None, true)?).await;
     }
     let mut start = 0;
     let mut complete = after.filter(|_| !truncated);
@@ -106,38 +113,6 @@ fn stream_history_json(
             end += 1;
         }
         let ids: Vec<_> = plan[start..end].iter().map(|(id, _, _)| *id).collect();
-        let rows: Vec<ReplayRow> = {
-            let mut conn = pool.get().map_err(std::io::Error::other)?;
-            messages::table
-                .left_join(users::table.on(messages::user_id.eq(users::id)))
-                .filter(messages::session_id.eq(session_id))
-                .filter(messages::id.eq_any(ids))
-                .select((
-                    messages::all_columns,
-                    (users::nickname, users::name, users::email).nullable(),
-                ))
-                .order((messages::created_at.asc(), messages::id.asc()))
-                .load(&mut conn)
-                .map_err(std::io::Error::other)?
-        };
-        let mut entries = Vec::with_capacity(rows.len());
-        for (msg, user) in rows {
-            let sender = user
-                .filter(|_| msg.role == "user")
-                .map(|(nickname, name, email)| {
-                    display_name(nickname.as_deref(), name.as_deref(), &email)
-                });
-            let meta = msg.portal_meta(sender);
-            let content = match serde_json::from_str::<&RawValue>(&msg.content) {
-                Ok(raw) => raw.to_owned(),
-                Err(_) => serde_json::value::to_raw_value(&shared::content_value_or_fallback(
-                    &msg.role,
-                    &msg.content,
-                ))
-                .map_err(std::io::Error::other)?,
-            };
-            entries.push(RawHistoryEntry { content, meta });
-        }
         // Do not advance over only part of an equal-timestamp group.
         complete = plan[start..end]
             .iter()
@@ -149,30 +124,67 @@ fn stream_history_json(
             })
             .map(|(_, (_, time, _))| *time)
             .or(complete);
-        send_batch(&mut send, entries, complete, truncated && start == 0)?;
+        let checkout = pool.clone();
+        let truncated = truncated && start == 0;
+        let json = pool
+            .run_db_work(move || {
+                let rows: Vec<ReplayRow> = {
+                    let mut conn = checkout.get().map_err(std::io::Error::other)?;
+                    messages::table
+                        .left_join(users::table.on(messages::user_id.eq(users::id)))
+                        .filter(messages::session_id.eq(session_id))
+                        .filter(messages::id.eq_any(ids))
+                        .select((
+                            messages::all_columns,
+                            (users::nickname, users::name, users::email).nullable(),
+                        ))
+                        .order((messages::created_at.asc(), messages::id.asc()))
+                        .load(&mut conn)
+                        .map_err(std::io::Error::other)?
+                };
+                let mut entries = Vec::with_capacity(rows.len());
+                for (msg, user) in rows {
+                    let sender =
+                        user.filter(|_| msg.role == "user")
+                            .map(|(nickname, name, email)| {
+                                display_name(nickname.as_deref(), name.as_deref(), &email)
+                            });
+                    let meta = msg.portal_meta(sender);
+                    let content = match serde_json::from_str::<&RawValue>(&msg.content) {
+                        Ok(raw) => raw.to_owned(),
+                        Err(_) => serde_json::value::to_raw_value(
+                            &shared::content_value_or_fallback(&msg.role, &msg.content),
+                        )
+                        .map_err(std::io::Error::other)?,
+                    };
+                    entries.push(RawHistoryEntry { content, meta });
+                }
+                encode_batch(entries, complete, truncated)
+            })
+            .await
+            .map_err(|error| std::io::Error::other(format!("{error:?}")))??;
+        send(json).await?;
         start = end;
     }
     Ok(())
 }
 
-fn send_batch(
-    send: &mut impl FnMut(String) -> std::io::Result<()>,
+fn encode_batch(
     entries: Vec<RawHistoryEntry>,
     watermark: Option<chrono::NaiveDateTime>,
     truncated: bool,
-) -> std::io::Result<()> {
-    let json = serde_json::to_string(&ReplayBatch {
+) -> std::io::Result<String> {
+    serde_json::to_string(&ReplayBatch {
         kind: "HistoryBatch",
         entries,
         last_created_at: watermark.map(|ts| ts.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()),
         truncated,
     })
-    .map_err(std::io::Error::other)?;
-    send(json)
+    .map_err(std::io::Error::other)
 }
 
 #[cfg(test)]
-fn stream_history(
+async fn stream_history(
     pool: &crate::db::DbPool,
     session_id: Uuid,
     replay_after: Option<String>,
@@ -185,12 +197,13 @@ fn stream_history(
         .select(sessions::user_id)
         .first::<Uuid>(&mut pool.get().map_err(std::io::Error::other)?)
         .map_err(std::io::Error::other)?;
-    stream_history_json(pool, session_id, replay_after, limit, |json| {
+    stream_history_json(pool, session_id, replay_after, limit, async |json| {
         let sanitized =
             super::web_client_socket::sanitize_history(pool, owner, Some(session_id), json)
                 .map_err(|_| std::io::Error::other("History redaction unavailable"))?;
         send(serde_json::from_str(&sanitized).map_err(std::io::Error::other)?)
     })
+    .await
 }
 
 // =============================================================================
@@ -258,8 +271,55 @@ mod replay_tests {
         }
     }
 
-    #[test]
-    fn reconnect_marks_only_the_first_batch_of_the_latest_window() {
+    #[tokio::test]
+    async fn replay_backpressure_does_not_hold_the_only_database_worker() {
+        let Some(seed_pool) = crate::test_support::shared_pool() else {
+            return;
+        };
+        let pool: crate::db::DbPool = diesel::r2d2::Pool::builder()
+            .max_size(1)
+            .build(
+                diesel::r2d2::ConnectionManager::<diesel::PgConnection>::new(
+                    std::env::var("DATABASE_URL").unwrap(),
+                ),
+            )
+            .unwrap()
+            .into();
+        let (user, session) = {
+            let mut conn = seed_pool.get().unwrap();
+            let user = crate::test_support::insert_user(&mut conn, "replay-backpressure");
+            let session = make_session(&mut conn, user.id);
+            seed_messages(&mut conn, session.id, user.id, 400);
+            (user, session)
+        };
+        let replay = super::replay_history(&pool, session.id, None, 400);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while replay.len() < replay.max_capacity() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // No receiver drains these batches. Other DB work must still enter
+        // the pool while the producer waits for buffer capacity.
+        let checkout = pool.clone();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            pool.run_db_work(move || {
+                diesel::sql_query("SELECT 1")
+                    .execute(&mut checkout.get().unwrap())
+                    .unwrap();
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drop(replay);
+        cleanup(&mut seed_pool.get().unwrap(), session.id, &[user.id]);
+    }
+
+    #[tokio::test]
+    async fn reconnect_marks_only_the_first_batch_of_the_latest_window() {
         let Some(pool) = crate::test_support::shared_pool() else {
             return;
         };
@@ -272,10 +332,11 @@ mod replay_tests {
         };
         let after = stamps[0].format("%Y-%m-%dT%H:%M:%S%.6f").to_string();
         let mut batches = Vec::new();
-        super::stream_history_json(&pool, session.id, Some(after), 130, |json| {
+        super::stream_history_json(&pool, session.id, Some(after), 130, async |json| {
             batches.push(serde_json::from_str::<serde_json::Value>(&json).unwrap());
             Ok(())
         })
+        .await
         .unwrap();
         assert_eq!(batches.len(), 2);
         assert_eq!(batches[0]["truncated"], true);
@@ -289,8 +350,8 @@ mod replay_tests {
         cleanup(&mut pool.get().unwrap(), session.id, &[user.id]);
     }
 
-    #[test]
-    fn streaming_batches_keep_timestamp_ties_replayable() {
+    #[tokio::test]
+    async fn streaming_batches_keep_timestamp_ties_replayable() {
         let Some(pool) = crate::test_support::shared_pool() else {
             return;
         };
@@ -318,6 +379,7 @@ mod replay_tests {
             }
             Ok(())
         })
+        .await
         .unwrap();
         assert_eq!(count, 300);
         assert_eq!(batches.len(), 3);
@@ -326,6 +388,7 @@ mod replay_tests {
         assert!(super::stream_history(&pool, session.id, None, 300, |_| Err(
             std::io::Error::other("client gone")
         ))
+        .await
         .is_err());
         cleanup(&mut conn, session.id, &[user.id]);
     }
@@ -402,8 +465,8 @@ mod replay_tests {
     /// the watermark row itself is excluded, the earlier row is excluded,
     /// the later row is included. This is the round-trip the frontend
     /// now performs end-to-end (#784).
-    #[test]
-    fn replay_history_strict_gt_round_trips_server_timestamp() {
+    #[tokio::test]
+    async fn replay_history_strict_gt_round_trips_server_timestamp() {
         let Some(pool) = crate::test_support::shared_pool() else {
             return;
         };
@@ -427,6 +490,7 @@ mod replay_tests {
         super::stream_history(&pool, session.id, Some(watermark), 100, |msg| {
             tx.send(msg).map_err(std::io::Error::other)
         })
+        .await
         .unwrap();
         drop(tx);
 
@@ -477,8 +541,8 @@ mod replay_tests {
     /// `last_created_at` set to the newest row's timestamp so the frontend
     /// can start its watermark from there. Pins the initial-connect path
     /// the component takes when REST history returned empty / failed.
-    #[test]
-    fn replay_history_no_watermark_returns_all_and_advances_high_water() {
+    #[tokio::test]
+    async fn replay_history_no_watermark_returns_all_and_advances_high_water() {
         let Some(pool) = crate::test_support::shared_pool() else {
             return;
         };
@@ -493,6 +557,7 @@ mod replay_tests {
         super::stream_history(&pool, session.id, None, 100, |msg| {
             tx.send(msg).map_err(std::io::Error::other)
         })
+        .await
         .unwrap();
         drop(tx);
 
@@ -523,8 +588,8 @@ mod replay_tests {
 #[cfg(test)]
 mod owner_redaction_tests {
     use super::*;
-    #[test]
-    fn legacy_replay_is_redacted_at_send_using_session_owner_not_row_author() {
+    #[tokio::test]
+    async fn legacy_replay_is_redacted_at_send_using_session_owner_not_row_author() {
         let Some(db) = crate::handlers::secrets::tests::Database::new() else {
             return;
         };
@@ -587,6 +652,7 @@ mod owner_redaction_tests {
             batches.push(frame);
             Ok(())
         })
+        .await
         .unwrap();
         let shared::ServerToClient::HistoryBatch {
             entries,

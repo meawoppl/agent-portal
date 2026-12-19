@@ -28,17 +28,8 @@ pub(crate) use session_manager::{
     CompactionGate, CompactionPhase, EnqueueInput, LauncherRpcError, LauncherRpcKind,
 };
 
-/// Run a socket task's synchronous database work without stalling the runtime.
-///
-/// The socket loops handle each frame inline, and that handling checks out a
-/// pooled connection (`pool.get()` waits up to 30 s when the pool is
-/// exhausted) and can wait on row locks. On a worker thread, such a wait
-/// stalls every task scheduled there; with one worker per vCPU, two waiting
-/// frames freeze heartbeats, dashboards and health checks at once.
-/// `block_in_place` hands the worker's other tasks to another thread for the
-/// duration, while keeping this connection's frames in order and its borrowed
-/// state in place. A current-thread runtime (tests) has no other worker to
-/// hand them to, so the work runs inline there.
+/// Hand off CPU-heavy work or legacy callers with borrowed state.
+/// Socket database work instead uses `DbPool::run_db_work` for admission.
 pub(crate) fn run_blocking<R>(work: impl FnOnce() -> R) -> R {
     match tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor()) {
         Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),
@@ -96,6 +87,29 @@ mod run_blocking_tests {
             .unwrap();
         assert_eq!(runtime.block_on(async { super::run_blocking(|| 7) }), 7);
         assert_eq!(super::run_blocking(|| 8), 8, "outside any runtime");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn database_socket_dispatch_uses_bounded_workers() {
+    for (name, source) in [
+        ("proxy", include_str!("proxy_socket.rs")),
+        ("launcher", include_str!("launcher_socket.rs")),
+        ("browser", include_str!("web_client_socket.rs")),
+        ("browser redaction", include_str!("browser_redaction.rs")),
+        ("history replay", include_str!("replay.rs")),
+    ] {
+        assert!(
+            source.contains(".run_db_work("),
+            "{name} lacks DB admission"
+        );
+        for direct in ["block_in_place(", "spawn_blocking("] {
+            assert!(
+                !source.contains(direct),
+                "{name} bypasses DB admission with {direct}"
+            );
+        }
     }
 }
 
@@ -204,7 +218,15 @@ pub async fn handle_web_client_websocket(
         if query.account.is_some() || headers.contains_key(axum::http::header::AUTHORIZATION) {
             return StatusCode::BAD_REQUEST.into_response();
         }
-        return match crate::handlers::federation::tickets::consume(&app_state, &ticket, &headers) {
+        let state = app_state.clone();
+        let auth = app_state
+            .db_pool
+            .run_db_work(move || {
+                crate::handlers::federation::tickets::consume(&state, &ticket, &headers)
+            })
+            .await
+            .and_then(std::convert::identity);
+        return match auth {
             Ok(auth) => {
                 let user_id = auth.user_id;
                 let request_span = tracing::Span::current();
@@ -222,42 +244,17 @@ pub async fn handle_web_client_websocket(
             Err(error) => error.into_response(),
         };
     }
-    // Dashboard frames act with owner authority (including launch RPCs).
-    // A session token must stay on /ws/session and its scoped agent APIs.
-    if let Err(error) = crate::auth::require_manual_launch_credential(&app_state, &headers) {
-        return error.into_response();
-    }
-    let user_id = match crate::auth::extract_user_id(&app_state, Some(&headers), &cookies).ok() {
-        Some(id) => id,
-        None => {
-            warn!("Unauthenticated WebSocket connection attempt to /ws/client");
-            return StatusCode::UNAUTHORIZED.into_response();
-        }
-    };
-
-    // Bind every home reconnect to the account that rendered the view.
-    // A cookie changed in another tab must not authorize queued input as
-    // a different user, even when both users can edit the same session.
-    if query
-        .account
-        .as_deref()
-        .is_some_and(|expected| expected.parse::<uuid::Uuid>().ok() != Some(user_id))
-    {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-
-    // Bearer and linked credentials may operate ordinary dashboard features.
-    // Only a signed home-browser cookie can attest to a managed decision.
-    let browser_consent_until = if headers.contains_key(axum::http::header::AUTHORIZATION) {
-        None
-    } else {
-        crate::auth::web_session::verified_at(
-            &cookies,
-            &app_state.cookie_key,
-            chrono::Utc::now().timestamp(),
-        )
-        .filter(|(id, _)| *id == user_id)
-        .map(|(_, expires)| expires)
+    let state = app_state.clone();
+    let identity = app_state
+        .db_pool
+        .run_db_work(move || {
+            browser_socket_identity(&state, &headers, &cookies, query.account.as_deref())
+        })
+        .await;
+    let (user_id, browser_consent_until) = match identity {
+        Ok(Ok(identity)) => identity,
+        Ok(Err(response)) => return *response,
+        Err(error) => return error.into_response(),
     };
     info!("Authenticated WebSocket upgrade for user: {}", user_id);
     let request_span = tracing::Span::current();
@@ -288,4 +285,40 @@ impl<T: ws_bridge::WsCodec> DeadlineSender<T> {
             .await
             .unwrap_or(Err(ws_bridge::SendError::Closed))
     }
+}
+
+fn browser_socket_identity(
+    app_state: &AppState,
+    headers: &HeaderMap,
+    cookies: &Cookies,
+    account: Option<&str>,
+) -> Result<(uuid::Uuid, Option<i64>), Box<Response>> {
+    // Session tokens cannot act with dashboard authority.
+    crate::auth::require_manual_launch_credential(app_state, headers)
+        .map_err(|error| Box::new(error.into_response()))?;
+    let user_id =
+        crate::auth::extract_user_id(app_state, Some(headers), cookies).map_err(|_| {
+            warn!("Unauthenticated WebSocket connection attempt to /ws/client");
+            Box::new(StatusCode::UNAUTHORIZED.into_response())
+        })?;
+
+    // A cookie changed in another tab must never authorize queued input as
+    // a different user, even when both users can edit the same session.
+    if account.is_some_and(|expected| expected.parse::<uuid::Uuid>().ok() != Some(user_id)) {
+        return Err(Box::new(StatusCode::FORBIDDEN.into_response()));
+    }
+
+    // Only a signed home-browser cookie can attest to a managed decision.
+    let browser_consent_until = if headers.contains_key(axum::http::header::AUTHORIZATION) {
+        None
+    } else {
+        crate::auth::web_session::verified_at(
+            cookies,
+            &app_state.cookie_key,
+            chrono::Utc::now().timestamp(),
+        )
+        .filter(|(id, _)| *id == user_id)
+        .map(|(_, expires)| expires)
+    };
+    Ok((user_id, browser_consent_until))
 }

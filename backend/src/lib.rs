@@ -141,28 +141,12 @@ impl AppState {
             + 'static,
     ) -> Result<T, crate::errors::AppError> {
         let pool = self.db_pool.clone();
-        // Admit at most one blocking task per pool slot, including tasks
-        // waiting for work from legacy synchronous callers to release a slot.
-        let permit = pool
-            .async_slots
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| {
-                crate::errors::AppError::ServiceUnavailable("Database work unavailable")
-            })?;
-        let span = tracing::Span::current();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            span.in_scope(|| {
+        self.db_pool
+            .run_db_work(move || {
                 let mut conn = pool.get()?;
                 operation(&mut conn)
             })
-        })
-        .await
-        .map_err(|error| {
-            crate::errors::AppError::Internal(format!("database task failed: {error}"))
-        })?
+            .await?
     }
 }
 
