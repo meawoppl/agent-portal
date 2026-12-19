@@ -206,7 +206,7 @@ mod tests {
         struct Other {
             aud: &'static str,
             session_id: Uuid,
-            session_key: &'static str,
+            session_key: Uuid,
             gen: u64,
             exp: i64,
             iat: i64,
@@ -214,7 +214,7 @@ mod tests {
         #[derive(Serialize)]
         struct NoAud {
             session_id: Uuid,
-            session_key: &'static str,
+            session_key: Uuid,
             gen: u64,
             exp: i64,
             iat: i64,
@@ -227,7 +227,7 @@ mod tests {
             &Other {
                 aud: "portal-forward-session",
                 session_id: Uuid::nil(),
-                session_key: "k",
+                session_key: Uuid::nil(),
                 gen: 1,
                 exp,
                 iat,
@@ -241,7 +241,7 @@ mod tests {
             &Header::default(),
             &NoAud {
                 session_id: Uuid::nil(),
-                session_key: "k",
+                session_key: Uuid::nil(),
                 gen: 1,
                 exp,
                 iat,
