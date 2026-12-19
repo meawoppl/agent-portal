@@ -1,0 +1,194 @@
+{
+  "records": [
+    {
+      "type": "muse_record",
+      "payload_type": "turn.input.user",
+      "stream_id": "01a05e99-04f7-7842-bc06-0170e836ec06",
+      "record_id": "018f0000-0000-7000-8000-00000000c354",
+      "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "sequence": 4,
+      "durability": "ephemeral",
+      "record_type": "status",
+      "recorded_at": 1780531400000004,
+      "payload": {
+        "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "turn_input_user",
+        "prompt": "Use your file tools: create a file named probe.txt containing the word hello, then read it back, then use your shell tool to run: wc -c probe.txt. Reply with the byte count.",
+        "run_stream": {
+          "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+          "kind": "run"
+        }
+      }
+    },
+    {
+      "type": "muse_record",
+      "payload_type": "task.lifecycle.status",
+      "stream_id": "927700c6-58c2-47f4-8295-ec3cd2ec8039",
+      "record_id": "018f0000-0000-7000-8000-00000000c3a6",
+      "causation_id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+      "sequence": 45,
+      "durability": "durable",
+      "record_type": "event",
+      "recorded_at": 1780531400000086,
+      "payload": {
+        "command_id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+        "event": {
+          "details": {
+            "facets": [
+              {
+                "attempt": 1,
+                "kind": "external_attempt",
+                "max_attempts": 10,
+                "operation": "model.response",
+                "system": "meta"
+              },
+              {
+                "detail": {
+                  "kind": "provider",
+                  "provider": "meta"
+                },
+                "kind": "producer"
+              }
+            ],
+            "phase": "opening_stream"
+          },
+          "kind": "status",
+          "message": "opening meta model stream attempt 1/10",
+          "task_id": "d3bbd7a9-47ca-4ad8-8d6c-b9d2fd52fdbe"
+        },
+        "kind": "task_lifecycle",
+        "run_stream": {
+          "id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+          "kind": "run"
+        },
+        "task_id": "d3bbd7a9-47ca-4ad8-8d6c-b9d2fd52fdbe",
+        "task_stream": {
+          "id": "d3bbd7a9-47ca-4ad8-8d6c-b9d2fd52fdbe",
+          "kind": "task"
+        }
+      }
+    },
+    {
+      "type": "muse_record",
+      "payload_type": "task.lifecycle.status",
+      "stream_id": "927700c6-58c2-47f4-8295-ec3cd2ec8039",
+      "record_id": "018f0000-0000-7000-8000-00000000c41a",
+      "causation_id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+      "sequence": 103,
+      "durability": "durable",
+      "record_type": "event",
+      "recorded_at": 1780531400000202,
+      "payload": {
+        "command_id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+        "event": {
+          "details": {
+            "facets": [
+              {
+                "attempt": 1,
+                "error_kind": "stream_succeeded",
+                "kind": "external_attempt",
+                "max_attempts": 10,
+                "operation": "model.response",
+                "system": "meta"
+              },
+              {
+                "detail": {
+                  "kind": "provider",
+                  "model": "muse-spark-1.2-contributor",
+                  "provider": "meta",
+                  "request_id": "8a517fb7-6944-4f38-860c-7a71021bc9f9",
+                  "response_id": "resp_6a73be8f000d8c49862d40bf",
+                  "stream": {
+                    "bytes_read": 170622,
+                    "eof": false,
+                    "eof_buffer_len": 0,
+                    "last_wire_event_type": "response.completed",
+                    "time_to_first_event_ms": 250,
+                    "wire_events_seen": 66
+                  }
+                },
+                "kind": "producer"
+              }
+            ],
+            "phase": "stream_succeeded"
+          },
+          "kind": "status",
+          "message": "completed meta model stream attempt 1/10",
+          "task_id": "d3bbd7a9-47ca-4ad8-8d6c-b9d2fd52fdbe"
+        },
+        "kind": "task_lifecycle",
+        "run_stream": {
+          "id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+          "kind": "run"
+        },
+        "task_id": "d3bbd7a9-47ca-4ad8-8d6c-b9d2fd52fdbe",
+        "task_stream": {
+          "id": "d3bbd7a9-47ca-4ad8-8d6c-b9d2fd52fdbe",
+          "kind": "task"
+        }
+      }
+    }
+  ],
+  "raw_output_deltas": [
+    {
+      "schema_version": 1,
+      "id": "018f0000-0000-7000-8000-00000000c3f8",
+      "stream": {
+        "kind": "session",
+        "id": "01a05e99-04f7-7842-bc06-0170e836ec06"
+      },
+      "sequence": 86,
+      "recorded_at": 1780531400000168,
+      "record_type": "status",
+      "durability": "ephemeral",
+      "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "payload_type": "run.output.delta",
+      "payload_schema_version": 1,
+      "payload": {
+        "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "run_output_delta",
+        "run_stream": {
+          "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+          "kind": "run"
+        },
+        "text": "Byte count:"
+      }
+    },
+    {
+      "schema_version": 1,
+      "id": "018f0000-0000-7000-8000-00000000c3fa",
+      "stream": {
+        "kind": "session",
+        "id": "01a05e99-04f7-7842-bc06-0170e836ec06"
+      },
+      "sequence": 87,
+      "recorded_at": 1780531400000170,
+      "record_type": "status",
+      "durability": "ephemeral",
+      "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "payload_type": "run.output.delta",
+      "payload_schema_version": 1,
+      "payload": {
+        "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "run_output_delta",
+        "run_stream": {
+          "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+          "kind": "run"
+        },
+        "text": " 5 (`5 probe.txt`)"
+      }
+    }
+  ],
+  "live_preview": {
+    "type": "agent_live_preview",
+    "preview": {
+      "key": {
+        "turn": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "item": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "muse_reply",
+        "part": 0
+      },
+      "text": "Byte count: 5 (`5 probe.txt`)"
+    }
+  }
+}

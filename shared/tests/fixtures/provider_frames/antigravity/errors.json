@@ -1,0 +1,110 @@
+[
+  {
+    "type": "antigravity_event",
+    "event": "step_update",
+    "trajectory_id": "249a20d17003c7fbc1ddde3efa9e773e",
+    "step_index": 0,
+    "step_kind": "Message",
+    "state": "STATE_DONE",
+    "source": "SOURCE_USER",
+    "target": "TARGET_MODEL",
+    "is_main": true,
+    "is_final": true,
+    "text": "hi",
+    "text_delta": "hi",
+    "thinking": "",
+    "error_message": null,
+    "update": {
+      "cascadeId": "249a20d17003c7fbc1ddde3efa9e773e",
+      "trajectoryId": "249a20d17003c7fbc1ddde3efa9e773e",
+      "stepIndex": 0,
+      "state": "STATE_DONE",
+      "source": "SOURCE_USER",
+      "target": "TARGET_MODEL",
+      "thinking": "",
+      "textDelta": "hi",
+      "thinkingDelta": "",
+      "text": "hi"
+    }
+  },
+  {
+    "type": "antigravity_event",
+    "event": "step_update",
+    "trajectory_id": "249a20d17003c7fbc1ddde3efa9e773e",
+    "step_index": 1,
+    "step_kind": "Error",
+    "state": "STATE_ERROR",
+    "source": "SOURCE_SYSTEM",
+    "target": "TARGET_USER",
+    "is_main": true,
+    "is_final": true,
+    "text": "Agent execution terminated due to error. (\"request failed (code 400): API key not valid. Please pass a valid API key.\")",
+    "text_delta": "Agent execution terminated due to error. (\"request failed (code 400): API key not valid. Please pass a valid API key.\")",
+    "thinking": "",
+    "error_message": "Agent execution terminated due to error.",
+    "update": {
+      "cascadeId": "249a20d17003c7fbc1ddde3efa9e773e",
+      "trajectoryId": "249a20d17003c7fbc1ddde3efa9e773e",
+      "stepIndex": 1,
+      "state": "STATE_ERROR",
+      "source": "SOURCE_SYSTEM",
+      "target": "TARGET_USER",
+      "errorMessage": "Agent execution terminated due to error.",
+      "thinking": "",
+      "textDelta": "Agent execution terminated due to error. (\"request failed (code 400): API key not valid. Please pass a valid API key.\")",
+      "thinkingDelta": "",
+      "text": "Agent execution terminated due to error. (\"request failed (code 400): API key not valid. Please pass a valid API key.\")",
+      "error": {
+        "errorMessage": "Agent execution terminated due to error. (\"request failed (code 400): API key not valid. Please pass a valid API key.\")",
+        "httpCode": 400
+      }
+    }
+  },
+  {
+    "type": "antigravity_event",
+    "event": "trajectory_state_update",
+    "trajectory_id": "249a20d17003c7fbc1ddde3efa9e773e",
+    "state": "STATE_FULLY_IDLE",
+    "is_main": true,
+    "error": "Error 400, Message: API key not valid. Please pass a valid API key., Status: INVALID_ARGUMENT, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:googleapis.com metadata:map[service:generativelanguage.googleapis.com] reason:API_KEY_INVALID] map[@type:type.googleapis.com/google.rpc.LocalizedMessage locale:en-US message:API key not valid. Please pass a valid API key.]]\nrequest failed (code 400): API key not valid. Please pass a valid API key.: Error 400, Message: API key not valid. Please pass a valid API key., Status: INVALID_ARGUMENT, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:googleapis.com metadata:map[service:generativelanguage.googleapis.com] reason:API_KEY_INVALID] map[@type:type.googleapis.com/google.rpc.LocalizedMessage locale:en-US message:API key not valid. Please pass a valid API key.]]\nrequest failed (code 400): API key not valid. Please pass a valid API key.",
+    "error_code": null,
+    "stop_reason": null
+  },
+  {
+    "type": "antigravity_turn_completed",
+    "model": "gemini-3-flash-preview",
+    "stop_reason": "step_error",
+    "is_error": true
+  },
+  {
+    "type": "antigravity_event",
+    "event": "step_update",
+    "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+    "step_index": 9,
+    "step_kind": "RunCommand",
+    "state": "STATE_ERROR",
+    "source": "SOURCE_MODEL",
+    "target": "TARGET_ENVIRONMENT",
+    "is_main": true,
+    "is_final": true,
+    "text": "",
+    "text_delta": "",
+    "thinking": "",
+    "error_message": "command exited with status 1",
+    "update": {
+      "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+      "trajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+      "stepIndex": 9,
+      "state": "STATE_ERROR",
+      "source": "SOURCE_MODEL",
+      "target": "TARGET_ENVIRONMENT",
+      "errorMessage": "command exited with status 1",
+      "runCommand": {
+        "commandLine": "cargo test --package missing",
+        "workingDir": "/tmp/project",
+        "exitCode": 1,
+        "combinedOutput": "error: package ID specification `missing` did not match any packages\n"
+      }
+    }
+  }
+]

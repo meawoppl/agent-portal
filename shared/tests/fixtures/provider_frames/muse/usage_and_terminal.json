@@ -1,0 +1,91 @@
+{
+  "raw_run_usage": {
+    "schema_version": 1,
+    "id": "019e8ff1-0d40-7d81-bfd7-3d30426cb653",
+    "stream": {
+      "kind": "exec.usage",
+      "id": "01a155d3-d064-7620-90aa-f5fde67f1726"
+    },
+    "sequence": 1,
+    "recorded_at": 1780531400000064,
+    "record_type": "status",
+    "durability": "ephemeral",
+    "causation_id": "01a155d3-e434-7bc3-b692-420236d2c1b0",
+    "payload_type": "run.usage",
+    "payload_schema_version": 1,
+    "payload": {
+      "allowance": null,
+      "calls": 1,
+      "cancelled_calls": 0,
+      "children_included": false,
+      "command_id": "01a155d3-e434-7bc3-b692-420236d2c1b0",
+      "completed_calls": 1,
+      "failed_calls": 0,
+      "kind": "run_usage",
+      "models": [
+        {
+          "cached_tokens": 0,
+          "calls": 1,
+          "input_tokens": 1240,
+          "model": "muse-spark-1.2-contributor",
+          "output_tokens": 84,
+          "reasoning_tokens": 312
+        }
+      ],
+      "run_stream": {
+        "id": "01a155d3-e434-7bc3-b692-420236d2c1b0",
+        "kind": "run"
+      }
+    }
+  },
+  "terminal_with_counts": {
+    "muse_call_counts": {
+      "calls": 1,
+      "completed_calls": 1,
+      "failed_calls": 0,
+      "cancelled_calls": 0
+    },
+    "type": "muse_record",
+    "payload_type": "run.terminal.completed",
+    "stream_id": "01a155d3-d064-7620-90aa-f5fde67f1726",
+    "record_id": "018f0000-0000-7000-8000-00000000c390",
+    "causation_id": "01a155d3-e434-7bc3-b692-420236d2c1b0",
+    "sequence": 34,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000064,
+    "payload": {
+      "command_id": "01a155d3-e434-7bc3-b692-420236d2c1b0",
+      "kind": "run_terminal",
+      "reason": null,
+      "run_stream": {
+        "id": "01a155d3-e434-7bc3-b692-420236d2c1b0",
+        "kind": "run"
+      },
+      "terminal": "completed",
+      "text": "echo: print hello"
+    }
+  },
+  "turn_metrics": {
+    "session_id": "01a155d3-d064-7620-90aa-f5fde67f1726",
+    "agent_type": "muse",
+    "model": "muse-spark-1.2-contributor",
+    "started_at": "2026-06-04T00:03:20Z",
+    "first_token_at": "2026-06-04T00:03:20.250Z",
+    "completed_at": "2026-06-04T00:03:21.100Z",
+    "ttft_ms": 250,
+    "total_duration_ms": 1100,
+    "generation_duration_ms": 850,
+    "max_inter_token_gap_ms": 40,
+    "input_tokens": 1240,
+    "output_tokens": 84,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "thinking_tokens": 312,
+    "subagent_tokens": 0,
+    "tool_call_count": 0,
+    "stream_restarts": 0,
+    "is_error": false,
+    "stop_reason": "completed"
+  }
+}
