@@ -1,6 +1,6 @@
 //! Durable accounting for Claude results, separate from transcript retention.
 
-use claude_codes::io::ResultMessage;
+use crate::provider::claude::ResultDetails;
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Bool, Double, Nullable, Text, Uuid as SqlUuid};
 use shared::claude_cost::ClaudeResultCost;
@@ -19,7 +19,7 @@ pub(super) fn record_result_metadata(
     content: &serde_json::Value,
     subagent_tokens: i64,
 ) -> QueryResult<()> {
-    if let Ok(result) = serde::Deserialize::deserialize(content) {
+    if let Ok(result) = ResultDetails::decode(content) {
         return record_typed_result(conn, session_id, &result, subagent_tokens);
     }
 
@@ -44,16 +44,12 @@ pub(super) fn record_result_metadata(
 fn record_typed_result(
     conn: &mut PgConnection,
     session_id: Uuid,
-    result: &ResultMessage,
+    result: &ResultDetails,
     subagent_tokens: i64,
 ) -> QueryResult<()> {
-    let tokens = result.usage.as_ref().map(|usage| {
-        [
-            usage.input_tokens as i64,
-            usage.output_tokens as i64 + subagent_tokens,
-            usage.cache_creation_input_tokens as i64,
-            usage.cache_read_input_tokens as i64,
-        ]
+    let tokens = result.tokens.map(|mut totals| {
+        totals[1] += subagent_tokens;
+        totals
     });
     conn.transaction(|conn| {
         let (cost, additive) = claim_result_cost(conn, session_id, result)?;
@@ -64,10 +60,10 @@ fn record_typed_result(
 fn claim_result_cost(
     conn: &mut PgConnection,
     session_id: Uuid,
-    result: &ResultMessage,
+    result: &ResultDetails,
 ) -> QueryResult<(Option<f64>, bool)> {
     let result_uuid = result.uuid.as_deref().filter(|id| !id.trim().is_empty());
-    let cost = ClaudeResultCost::from_result(result);
+    let cost = result.cost;
     if cost == ClaudeResultCost::Unavailable {
         return Ok((None, false));
     }
@@ -129,7 +125,7 @@ mod tests {
     use super::*;
     use crate::schema::{claude_result_cost_ledger, sessions, users};
     use crate::test_support::{insert_session, insert_user, shared_pool};
-    use claude_codes::io::ModelUsageEntry;
+    use claude_codes::io::{ModelUsageEntry, ResultMessage};
     use diesel::connection::SimpleConnection;
     use std::collections::BTreeMap;
 
@@ -138,7 +134,7 @@ mod tests {
         id: Uuid,
         result: &ResultMessage,
     ) -> QueryResult<()> {
-        record_typed_result(conn, id, result, 0)
+        record_result_metadata(conn, id, &serde_json::to_value(result).unwrap(), 0)
     }
 
     fn result(id: &str, cumulative: f64, delta: Option<f64>) -> ResultMessage {

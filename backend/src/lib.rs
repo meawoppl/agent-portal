@@ -22,6 +22,7 @@ mod log_format;
 pub mod markers;
 pub mod models;
 pub(crate) mod operational_metrics;
+mod provider;
 pub mod push;
 pub mod routes;
 pub mod scheduled_runs;
