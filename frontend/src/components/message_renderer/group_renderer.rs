@@ -170,11 +170,7 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                                 </span>
                             }
                         </div>
-                        <div class="message-body grouped-message-body">
-                            { for parts.into_iter().map(|content| html! {
-                                <div class="grouped-message-part">{ content }</div>
-                            }) }
-                        </div>
+                        <div class="message-body grouped-message-body">{ for parts }</div>
                     </div>
                 };
             }

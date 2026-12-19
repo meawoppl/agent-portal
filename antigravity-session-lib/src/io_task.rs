@@ -163,6 +163,7 @@ async fn run_turn(
     }
 
     let initial_usage = client.initialize_response().cumulative_usage.clone();
+    let new_conversation = client.initialize_response().history.is_empty();
     let mut latest_usage = initial_usage.clone();
     let mut stop_reason = None;
     let mut is_error = false;
@@ -325,6 +326,11 @@ async fn run_turn(
             model,
             stop_reason,
             is_error,
+            thinking_tokens: turn_thinking_tokens(
+                latest_usage.as_ref(),
+                initial_usage.as_ref(),
+                new_conversation,
+            ),
         }),
     );
 
@@ -700,6 +706,31 @@ struct AntigravityTurnCompleted {
     model: String,
     stop_reason: Option<String>,
     is_error: bool,
+    /// The turn's reasoning tokens, when the provider reported any. The
+    /// transcript shows it on the turn's thinking; steps carry no count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking_tokens: Option<u64>,
+}
+
+/// Reasoning tokens spent in this turn. `UsageUpdate.total` is a cumulative
+/// conversation counter, so the latest sample minus the initialized baseline
+/// is the turn's count; samples are never summed. A missing baseline counts
+/// as zero only for a `new_conversation` (initialize returned no history): a
+/// resumed conversation without one has an unknown lifetime count, so its
+/// turn is not attributable. `None` too when the provider reported no
+/// thoughts count or the counter went backwards.
+fn turn_thinking_tokens(
+    latest: Option<&UsageMetadata>,
+    baseline: Option<&UsageMetadata>,
+    new_conversation: bool,
+) -> Option<u64> {
+    let end = latest?.thoughts_token_count?;
+    let start = match baseline.and_then(|usage| usage.thoughts_token_count) {
+        Some(start) => start,
+        None if new_conversation => 0,
+        None => return None,
+    };
+    end.checked_sub(start)
 }
 
 #[derive(Serialize)]
@@ -987,6 +1018,78 @@ mod tests {
         let labels: Vec<_> = existing.into_iter().map(|pending| pending.text).collect();
         assert_eq!(labels, ["second", "third"]);
         assert!(incoming.is_empty());
+    }
+
+    #[test]
+    fn turn_thinking_tokens_come_from_the_latest_cumulative_sample() {
+        let usage = |thoughts: Option<u64>, candidates: u64| UsageMetadata {
+            thoughts_token_count: thoughts,
+            candidates_token_count: Some(candidates),
+            total_token_count: Some(10_000 + candidates),
+            ..Default::default()
+        };
+        // The live 2xx capture's cumulative samples: 94 → 121 → 302. The
+        // latest one is the turn, not their sum, nor a candidate/total count.
+        let mut latest = None;
+        for (thoughts, candidates) in [(94, 40), (121, 85), (302, 182)] {
+            latest = Some(usage(Some(thoughts), candidates));
+        }
+        assert_eq!(turn_thinking_tokens(latest.as_ref(), None, true), Some(302));
+        let baseline = usage(Some(100), 50);
+        assert_eq!(
+            turn_thinking_tokens(latest.as_ref(), Some(&baseline), false),
+            Some(202)
+        );
+        // Unreported or reset counters give no count rather than a guess.
+        assert_eq!(turn_thinking_tokens(None, None, true), None);
+        assert_eq!(
+            turn_thinking_tokens(Some(&usage(None, 182)), None, true),
+            None
+        );
+        assert_eq!(
+            turn_thinking_tokens(Some(&usage(Some(50), 182)), Some(&baseline), false),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unmeasured_resume_has_no_turn_thinking_count() {
+        let latest = UsageMetadata {
+            thoughts_token_count: Some(302),
+            ..Default::default()
+        };
+        let no_thoughts_baseline = UsageMetadata {
+            prompt_token_count: Some(3884),
+            ..Default::default()
+        };
+        // A new conversation starts from zero, with or without a baseline.
+        assert_eq!(turn_thinking_tokens(Some(&latest), None, true), Some(302));
+        assert_eq!(
+            turn_thinking_tokens(Some(&latest), Some(&no_thoughts_baseline), true),
+            Some(302)
+        );
+        // A resume whose lifetime counter is unknown cannot be attributed.
+        assert_eq!(turn_thinking_tokens(Some(&latest), None, false), None);
+        assert_eq!(
+            turn_thinking_tokens(Some(&latest), Some(&no_thoughts_baseline), false),
+            None
+        );
+    }
+
+    #[test]
+    fn turn_completed_frame_omits_an_unreported_thinking_count() {
+        let frame = |thinking_tokens| {
+            serde_json::to_value(AntigravityTurnCompleted {
+                frame_type: "antigravity_turn_completed",
+                model: DEFAULT_MODEL.into(),
+                stop_reason: None,
+                is_error: false,
+                thinking_tokens,
+            })
+            .unwrap()
+        };
+        assert_eq!(frame(Some(302))["thinking_tokens"], 302);
+        assert!(frame(None).get("thinking_tokens").is_none());
     }
 
     #[test]
