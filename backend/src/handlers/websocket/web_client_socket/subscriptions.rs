@@ -477,9 +477,9 @@ mod tests {
             ));
         }
         drop(replays.pop());
-        for id in ids.iter().copied() {
+        for id in &ids {
             manager
-                .broadcast_to_web_clients(&id, ServerToClient::AgentProgress { bars: Vec::new() });
+                .broadcast_to_web_clients(id, ServerToClient::AgentProgress { bars: Vec::new() });
         }
 
         let (id, event) =
