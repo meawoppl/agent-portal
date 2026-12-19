@@ -601,23 +601,29 @@ fn header_is(headers: &HeaderMap, name: &str, value: &str) -> bool {
 }
 
 fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
-    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
-    raw.split(';').find_map(|pair| {
-        let (k, v) = pair.trim().split_once('=')?;
-        (k == name).then(|| v.to_string())
-    })
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|raw| raw.split(';'))
+        .find_map(|pair| {
+            let (k, v) = pair.trim().split_once('=')?;
+            (k == name).then(|| v.to_string())
+        })
 }
 
 /// The `Cookie` header minus the portal's own cookie — the forwarded app
 /// must never see portal credentials, but its own cookies pass through.
 fn filtered_cookie_header(headers: &HeaderMap) -> Option<String> {
-    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
-    let kept: Vec<&str> = raw
-        .split(';')
+    let kept: Vec<&str> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|raw| raw.split(';'))
         .map(str::trim)
         .filter(|pair| {
             pair.split_once('=')
-                .is_none_or(|(name, _)| name != FWD_COOKIE)
+                .is_none_or(|(name, _)| name.trim() != FWD_COOKIE)
         })
         .filter(|pair| shared::strings::is_non_empty(pair))
         .collect();
@@ -1175,6 +1181,64 @@ mod tests {
         split.append(header::CONNECTION, HeaderValue::from_static("Upgrade"));
         split.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
         assert!(wants_upgrade(&split));
+    }
+
+    #[test]
+    fn cookie_value_reads_across_multiple_cookie_headers() {
+        // HTTP/2 (RFC 9113 §8.2.3) allows splitting cookies across multiple
+        // Cookie header fields.
+        let mut h = HeaderMap::new();
+        h.append(header::COOKIE, HeaderValue::from_static("app_a=1; app_b=2"));
+        h.append(
+            header::COOKIE,
+            HeaderValue::from_static("portal_fwd=secret-jwt"),
+        );
+        h.append(header::COOKIE, HeaderValue::from_static("app_c=3"));
+
+        assert_eq!(cookie_value(&h, FWD_COOKIE).as_deref(), Some("secret-jwt"));
+        assert_eq!(cookie_value(&h, "app_a").as_deref(), Some("1"));
+        assert_eq!(cookie_value(&h, "app_c").as_deref(), Some("3"));
+        assert_eq!(cookie_value(&h, "missing"), None);
+
+        // Non-UTF-8 Cookie header does not hide a valid subsequent Cookie header.
+        let mut mixed = HeaderMap::new();
+        mixed.append(
+            header::COOKIE,
+            HeaderValue::from_bytes(b"bad=\xff").unwrap(),
+        );
+        mixed.append(
+            header::COOKIE,
+            HeaderValue::from_static("portal_fwd=valid-token"),
+        );
+        assert_eq!(
+            cookie_value(&mixed, FWD_COOKIE).as_deref(),
+            Some("valid-token")
+        );
+    }
+
+    #[test]
+    fn filtered_cookie_header_strips_portal_cookie_across_multiple_headers() {
+        let mut h = HeaderMap::new();
+        h.append(header::COOKIE, HeaderValue::from_static("app_a=1"));
+        h.append(
+            header::COOKIE,
+            HeaderValue::from_static("portal_fwd=secret-jwt; app_b=2"),
+        );
+        h.append(header::COOKIE, HeaderValue::from_static("app_c=3"));
+
+        assert_eq!(
+            filtered_cookie_header(&h).as_deref(),
+            Some("app_a=1; app_b=2; app_c=3")
+        );
+
+        // Only portal cookies across multiple headers -> None (no empty Cookie header).
+        let mut only_portal = HeaderMap::new();
+        only_portal.append(header::COOKIE, HeaderValue::from_static("portal_fwd=one"));
+        only_portal.append(header::COOKIE, HeaderValue::from_static("portal_fwd=two"));
+        assert_eq!(filtered_cookie_header(&only_portal), None);
+
+        // No Cookie headers -> None.
+        assert_eq!(filtered_cookie_header(&HeaderMap::new()), None);
     }
 
     #[test]
