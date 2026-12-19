@@ -159,7 +159,7 @@ async fn dispatch_one<T: PushTransport>(
                     .and_then(|mut conn| record_success(&mut conn, sub.id).map_err(Into::into))
                 {
                     error!(
-                        "{PUSH_DISPATCH_FAILED}: recording success for {} failed: {e}",
+                        "{PUSH_DISPATCH_FAILED}: recording success for {} failed: {e:?}",
                         sub.id
                     );
                 }
@@ -170,7 +170,7 @@ async fn dispatch_one<T: PushTransport>(
                     disable_subscription(&mut conn, sub.id).map_err(Into::into)
                 }) {
                     error!(
-                        "{PUSH_DISPATCH_FAILED}: disabling dead endpoint {} failed: {e}",
+                        "{PUSH_DISPATCH_FAILED}: disabling dead endpoint {} failed: {e:?}",
                         sub.id
                     );
                 }
