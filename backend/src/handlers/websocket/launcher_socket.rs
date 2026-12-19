@@ -131,38 +131,43 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                 // rotate legacy non-expiring or half-lived tokens while the
                 // websocket is healthy (#1237 part 2).
                 let (user_id, pending_token_refresh) = if let Some(ref token) = auth_token {
-                    // Token checks are synchronous DB work; see `run_blocking`.
-                    let auth = super::run_blocking(|| {
-                        let Ok(mut conn) = app_state.db_pool.get() else {
-                            return LauncherAuth::DatabaseError;
-                        };
-                        match verify_and_get_user_with_token(&app_state, &mut conn, token) {
-                            Ok(verified)
-                                if verified.token.session_id.is_some()
-                                    || verified.token.name
-                                        == crate::handlers::proxy_tokens::LAUNCH_TOKEN_NAME =>
-                            {
-                                LauncherAuth::SessionCredential
+                    let state = app_state.clone();
+                    let token = token.clone();
+                    let auth = app_state
+                        .db_pool
+                        .run_db_work(move || {
+                            let Ok(mut conn) = state.db_pool.get() else {
+                                return LauncherAuth::DatabaseError;
+                            };
+                            match verify_and_get_user_with_token(&state, &mut conn, &token) {
+                                Ok(verified)
+                                    if verified.token.session_id.is_some()
+                                        || verified.token.name
+                                            == crate::handlers::proxy_tokens::LAUNCH_TOKEN_NAME =>
+                                {
+                                    LauncherAuth::SessionCredential
+                                }
+                                Ok(verified) => {
+                                    info!(
+                                        user_id = %verified.user_id,
+                                        "Launcher authenticated"
+                                    );
+                                    let refresh = maybe_issue_launcher_token_refresh(
+                                        &state, &mut conn, &verified,
+                                    );
+                                    LauncherAuth::Verified(verified.user_id, refresh)
+                                }
+                                Err(crate::errors::AppError::ServiceUnavailable(_)) => {
+                                    LauncherAuth::Unavailable
+                                }
+                                Err(_) if state.dev_mode => LauncherAuth::DevFallback(
+                                    crate::auth::dev_user(&mut conn).ok().map(|user| user.id),
+                                ),
+                                Err(_) => LauncherAuth::Rejected,
                             }
-                            Ok(verified) => {
-                                info!(
-                                    user_id = %verified.user_id,
-                                    "Launcher authenticated"
-                                );
-                                let refresh = maybe_issue_launcher_token_refresh(
-                                    &app_state, &mut conn, &verified,
-                                );
-                                LauncherAuth::Verified(verified.user_id, refresh)
-                            }
-                            Err(crate::errors::AppError::ServiceUnavailable(_)) => {
-                                LauncherAuth::Unavailable
-                            }
-                            Err(_) if app_state.dev_mode => {
-                                LauncherAuth::DevFallback(get_dev_user_id(&app_state))
-                            }
-                            Err(_) => LauncherAuth::Rejected,
-                        }
-                    });
+                        })
+                        .await
+                        .unwrap_or(LauncherAuth::DatabaseError);
                     match auth {
                         LauncherAuth::Verified(user_id, refresh) => (user_id, refresh),
                         LauncherAuth::DevFallback(Some(id)) => (id, None),
@@ -251,7 +256,14 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                         }
                     }
                 } else if app_state.dev_mode {
-                    match super::run_blocking(|| get_dev_user_id(&app_state)) {
+                    let state = app_state.clone();
+                    match app_state
+                        .db_pool
+                        .run_db_work(move || get_dev_user_id(&state))
+                        .await
+                        .ok()
+                        .flatten()
+                    {
                         Some(id) => (id, None),
                         None => {
                             let _ = ws_sender
@@ -412,16 +424,18 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
         epoch,
     });
     if let Some(epoch) = epoch {
-        let reconciled = app_state.conn().and_then(|mut conn| {
-            let failed = launch_receipts::expire_previous_epoch(&mut conn, epoch)?;
-            if failed != 0 {
-                warn!(
-                    failed,
-                    "Previous launcher daemon exited before acknowledging launch results"
-                );
-            }
-            Ok(())
-        });
+        let reconciled = app_state
+            .with_db(move |conn| {
+                let failed = launch_receipts::expire_previous_epoch(conn, epoch)?;
+                if failed != 0 {
+                    warn!(
+                        failed,
+                        "Previous launcher daemon exited before acknowledging launch results"
+                    );
+                }
+                Ok(())
+            })
+            .await;
         if reconciled.is_err() {
             app_state
                 .session_manager
@@ -462,21 +476,23 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
         launcher_name, user_id
     );
 
-    // Send initial ScheduleSync with the user's scheduled tasks
-    // Both read the DB synchronously; see `run_blocking`.
-    let continuation_configs = super::run_blocking(|| {
-        crate::handlers::scheduled_tasks::send_initial_schedule_sync(
-            &app_state,
-            user_id,
-            launcher_id,
-            &hostname,
-            &launcher_name,
-        );
-        super::continuations::load_scheduled_continuations(&app_state.db_pool, launcher_id, user_id)
-    });
-    let _ = tx_for_sync.send(ServerToLauncher::ContinuationSync {
-        continuations: continuation_configs,
-    });
+    let state = app_state.clone();
+    if let Ok(continuations) = app_state
+        .db_pool
+        .run_db_work(move || {
+            crate::handlers::scheduled_tasks::send_initial_schedule_sync(
+                &state,
+                user_id,
+                launcher_id,
+                &hostname,
+                &launcher_name,
+            );
+            super::continuations::load_scheduled_continuations(&state.db_pool, launcher_id, user_id)
+        })
+        .await
+    {
+        let _ = tx_for_sync.send(ServerToLauncher::ContinuationSync { continuations });
+    }
 
     // Main message loop
     loop {
@@ -494,18 +510,24 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                             } else {
                                 token_refresh_old_id
                             };
-                        // Message handling is synchronous DB work; see `run_blocking`.
-                        super::run_blocking(|| {
-                            handle_launcher_message(
-                                msg,
-                                launcher_id,
-                                user_id,
-                                connection_gen,
-                                token_refresh_ack_old_id,
-                                epoch,
-                                &app_state,
-                            )
-                        });
+                        let state = app_state.clone();
+                        let frame_cancel = cancel.clone();
+                        let live_only = matches!(msg, LauncherToServer::ProxyLog { .. });
+                        let handle_frame = move || {
+                            if !frame_cancel.is_cancelled() {
+                                handle_launcher_message(
+                                    msg, launcher_id, user_id, connection_gen,
+                                    token_refresh_ack_old_id, epoch, &state,
+                                );
+                            }
+                        };
+                        if live_only {
+                            handle_frame();
+                        } else if let Err(error) = app_state.db_pool.run_db_work(handle_frame).await {
+                            tracing::error!(?error, "Launcher frame worker failed");
+                            lifetime.reason = "database_worker_failed";
+                            break;
+                        }
                     }
                     Some(Err(e)) => {
                         lifetime.receive_error(&e);

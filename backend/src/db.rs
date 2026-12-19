@@ -23,7 +23,7 @@ type RawPool = Pool<ConnectionManager<PgConnection>>;
 pub struct DbPool {
     pool: RawPool,
     pending_checkouts: Arc<AtomicUsize>,
-    pub(crate) async_slots: Arc<tokio::sync::Semaphore>,
+    async_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl From<RawPool> for DbPool {
@@ -46,6 +46,32 @@ impl Drop for PendingCheckout<'_> {
 }
 
 impl DbPool {
+    /// Admit blocking jobs before entering Tokio's blocking pool. The job
+    /// owns its permit until it exits, even when its caller is cancelled.
+    pub(crate) async fn run_db_work<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, crate::errors::AppError> {
+        let permit = self
+            .async_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| {
+                crate::errors::AppError::ServiceUnavailable("Database work unavailable")
+            })?;
+        let span = tracing::Span::current();
+        let peer = crate::log_context::peer_ip();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            span.in_scope(|| crate::log_context::with_request_peer_sync(peer, operation))
+        })
+        .await
+        .map_err(|error| {
+            crate::errors::AppError::Internal(format!("database task failed: {error}"))
+        })
+    }
+
     pub fn get(&self) -> Result<DbConnection, r2d2::PoolError> {
         self.get_timeout(self.pool.connection_timeout())
     }
@@ -273,4 +299,70 @@ pub fn get_all_user_usage(
     }
 
     Ok(usage_by_user)
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn cancelled_database_caller_keeps_its_slot_until_worker_exits() {
+        let Ok(url) = env::var("DATABASE_URL") else {
+            return;
+        };
+        let pool: DbPool = Pool::builder()
+            .max_size(1)
+            .build(ConnectionManager::<PgConnection>::new(url))
+            .unwrap()
+            .into();
+        let (entered, first_entered) = oneshot::channel();
+        let (release, wait_for_release) = std::sync::mpsc::channel();
+        let first_pool = pool.clone();
+        let first = tokio::spawn(async move {
+            let checkout = first_pool.clone();
+            first_pool
+                .run_db_work(move || {
+                    let mut conn = checkout.get().unwrap();
+                    diesel::sql_query("SELECT 1").execute(&mut conn).unwrap();
+                    entered.send(()).unwrap();
+                    wait_for_release
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), first_entered)
+            .await
+            .unwrap()
+            .unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+
+        let (entered, mut second_entered) = oneshot::channel();
+        let second = tokio::spawn(async move {
+            let checkout = pool.clone();
+            pool.run_db_work(move || {
+                entered.send(()).unwrap();
+                diesel::sql_query("SELECT 1")
+                    .execute(&mut checkout.get().unwrap())
+                    .unwrap();
+            })
+            .await
+        });
+        // The timer runs on the only async worker while Postgres work is
+        // outstanding, and the second closure is still waiting for admission.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), &mut second_entered)
+                .await
+                .is_err()
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), second)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        second_entered.await.unwrap();
+    }
 }

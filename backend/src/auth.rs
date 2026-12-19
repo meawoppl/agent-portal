@@ -160,17 +160,15 @@ impl FromRequestParts<Arc<AppState>> for CurrentUserId {
             .map_err(|rejection| rejection.into_response())?;
         let state = state.clone();
         let headers = parts.headers.clone();
-        let span = tracing::Span::current();
-        tokio::task::spawn_blocking(move || {
-            span.in_scope(|| extract_user_id(&state, Some(&headers), &cookies))
-        })
-        .await
-        .map_err(|error| {
-            tracing::error!("Authentication worker failed: {error}");
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        })?
-        .map(CurrentUserId)
-        .map_err(|error| error.into_response())
+        let pool = state.db_pool.clone();
+        pool.run_db_work(move || extract_user_id(&state, Some(&headers), &cookies))
+            .await
+            .map_err(|error| {
+                tracing::error!("Authentication worker failed: {error:?}");
+                error.into_response()
+            })?
+            .map(CurrentUserId)
+            .map_err(|error| error.into_response())
     }
 }
 

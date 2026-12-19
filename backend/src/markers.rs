@@ -29,7 +29,7 @@ pub const AUDIT_PERSIST_FAILED: &str = "AUDIT_PERSIST_FAILED";
 /// key-provider health and verify refresh. Content is rejected/held, not leaked.
 pub const SECRET_REDACTION_FAILED: &str = "SECRET_REDACTION_FAILED";
 
-/// Browser socket redaction reached its checkout deadline. Check database
+/// Browser socket redaction reached its database deadline. Check database
 /// health and pool pressure. The waiting frame was never sent or dispatched.
 pub const REDACTION_DB_POOL_BUSY: &str = "REDACTION_DB_POOL_BUSY";
 

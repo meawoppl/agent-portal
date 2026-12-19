@@ -87,7 +87,7 @@ async fn with_socket_redaction<T>(
         Ok(checked) => checked,
         Err(CheckFailed::PoolBusy) => {
             warn!(
-                "{}: closing browser socket after waiting for a database connection",
+                "{}: closing browser socket after its redaction database deadline",
                 crate::markers::REDACTION_DB_POOL_BUSY
             );
             return None;
@@ -281,16 +281,6 @@ pub async fn handle_web_client_socket(
         services: crate::service_stats::table_for_user(&app_state, user_id),
     });
 
-    let ctx = WebClientCtx {
-        app_state: &app_state,
-        session_manager: &session_manager,
-        db_pool: &db_pool,
-        tx: &tx,
-        user_id,
-        initial_replay_limit,
-        browser_consent_until,
-    };
-
     // Streaming output shares a two-second authorization window per socket;
     // every incoming command still checks live authority. Forced idle checks
     // close revoked sockets even when no traffic is flowing.
@@ -358,13 +348,6 @@ pub async fn handle_web_client_socket(
                         let Some(client_msg) = with_socket_redaction(&app_state, None, |checked| {
                             crate::secrets::redaction::sanitize_for_user(&checked.catalog.scoped_for(user_id), client_msg)
                         }).await else { break; };
-                        if let Some(auth) = &linked {
-                            let scope = crate::handlers::federation::message_scope(&client_msg);
-                            if auth.authorize_off_thread(&app_state, scope).await.is_err() {
-                                lifetime.reason = "auth";
-                                break;
-                            }
-                        }
                         // Negotiate inline: a rejection must reach the socket before
                         // closing, and no later pipelined mutation may dispatch.
                         let version = match &client_msg {
@@ -379,6 +362,12 @@ pub async fn handle_web_client_socket(
                             let error = shared::protocol::check_protocol_version(version, "browser").err();
                             compatibility_checked = error.is_none();
                             if let ClientToServer::Hello { capabilities, .. } = &client_msg {
+                                if let Some(auth) = &linked {
+                                    if auth.authorize_off_thread(&app_state, shared::api::TokenScope::Read).await.is_err() {
+                                        lifetime.reason = "auth";
+                                        break;
+                                    }
+                                }
                                 let rejected = error.is_some();
                                 session_list_updates = capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_SESSION_LIST);
                                 working_group_updates = capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_WORKING_GROUPS);
@@ -421,8 +410,34 @@ pub async fn handle_web_client_socket(
                             }
                             continue;
                         }
-                        // Message handling checks out pooled connections; see `run_blocking`.
-                        if super::run_blocking(|| handle_web_client_message(client_msg, ctx, &mut session_key, &mut verified_session_id, &mut pending_uploads, &mut pending_replay)) { break; }
+                        let state = app_state.clone();
+                        let sender = tx.clone();
+                        let uploads = std::mem::take(&mut pending_uploads);
+                        let replay = pending_replay.take();
+                        let cancel = queue_cancel.clone();
+                        let scope = crate::handlers::federation::message_scope(&client_msg);
+                        let command = move || {
+                            let ctx = WebClientCtx {
+                                app_state: &state, session_manager: &state.session_manager,
+                                db_pool: &state.db_pool, tx: &sender, user_id,
+                                initial_replay_limit, browser_consent_until,
+                            };
+                            let (mut key, mut id, mut uploads, mut replay) =
+                                (session_key, verified_session_id, uploads, replay);
+                            let close = cancel.is_cancelled() || handle_web_client_message(client_msg, ctx, &mut key, &mut id, &mut uploads, &mut replay);
+                            (close, key, id, uploads, replay)
+                        };
+                        let result = if let Some(auth) = &linked {
+                            auth.run_authorized_command(&app_state, scope, command).await
+                        } else {
+                            db_pool.run_db_work(command).await
+                        };
+                        let Ok((close, key, id, uploads, replay)) = result else {
+                            lifetime.reason = if linked.is_some() { "auth" } else { "database_worker_failed" };
+                            break;
+                        };
+                        (session_key, verified_session_id, pending_uploads, pending_replay) = (key, id, uploads, replay);
+                        if close { break; }
                     }
                     Err(e) => { warn!("WebSocket decode error: {}", e); }
                 }
