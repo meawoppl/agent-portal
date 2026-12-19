@@ -272,19 +272,39 @@ mod tests {
             // A transaction-local schema exercises the actual migration,
             // including malformed old content, without touching shared tables.
             let name = format!("cost_test_{}", Uuid::new_v4().simple());
-            conn.batch_execute(&format!("CREATE SCHEMA {name}; SET LOCAL search_path TO {name}; CREATE TABLE sessions (id uuid PRIMARY KEY, total_cost_usd double precision NOT NULL); CREATE TABLE messages (session_id uuid, role text, agent_type text, content text);"))?;
+            conn.batch_execute(&format!(
+                "CREATE SCHEMA {name}; SET LOCAL search_path TO {name}; CREATE TABLE sessions (
+                id uuid PRIMARY KEY, total_cost_usd double precision NOT NULL,
+                input_tokens bigint DEFAULT 0, output_tokens bigint DEFAULT 0,
+                cache_creation_tokens bigint DEFAULT 0, cache_read_tokens bigint DEFAULT 0,
+                last_activity timestamp DEFAULT now()
+            ); CREATE TABLE messages (session_id uuid, role text, agent_type text, content text);"
+            ))?;
             let id = Uuid::new_v4();
-            diesel::sql_query("INSERT INTO sessions VALUES ($1, 12.0)").bind::<SqlUuid,_>(id).execute(conn)?;
+            diesel::sql_query("INSERT INTO sessions (id, total_cost_usd) VALUES ($1, 12.0)")
+                .bind::<SqlUuid, _>(id)
+                .execute(conn)?;
             let old = result("old-result", 100.0, Some(4.0));
-            for content in [serde_json::to_string(&old).unwrap(), "not-json".to_string(), r#"{"uuid":""}"#.to_string()] {
-                diesel::sql_query("INSERT INTO messages VALUES ($1, 'result', 'claude', $2)").bind::<SqlUuid,_>(id).bind::<Text,_>(content).execute(conn)?;
+            for content in [
+                serde_json::to_string(&old).unwrap(),
+                "not-json".to_string(),
+                r#"{"uuid":""}"#.to_string(),
+            ] {
+                diesel::sql_query("INSERT INTO messages VALUES ($1, 'result', 'claude', $2)")
+                    .bind::<SqlUuid, _>(id)
+                    .bind::<Text, _>(content)
+                    .execute(conn)?;
             }
-            conn.batch_execute(include_str!("../../../migrations/2026-11-09-233000_claude_result_cost_ledger/up.sql"))?;
+            conn.batch_execute(include_str!(
+                "../../../migrations/2026-11-09-233000_claude_result_cost_ledger/up.sql"
+            ))?;
             record_result_cost(conn, id, &old)?;
             assert_eq!(total(conn, id), 12.0);
             record_result_cost(conn, id, &result("new-result", 1.0, Some(1.0)))?;
             assert_eq!(total(conn, id), 13.0);
-            conn.batch_execute(include_str!("../../../migrations/2026-11-09-233000_claude_result_cost_ledger/down.sql"))?;
+            conn.batch_execute(include_str!(
+                "../../../migrations/2026-11-09-233000_claude_result_cost_ledger/down.sql"
+            ))?;
             Ok(())
         });
     }
