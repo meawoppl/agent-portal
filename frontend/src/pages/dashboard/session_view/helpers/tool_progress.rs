@@ -84,20 +84,20 @@ pub(crate) fn clear_completed_tools(list: &mut Vec<ActiveToolProgress>, content:
     if list.is_empty() {
         return false;
     }
-    let Ok(output) = serde_json::from_str::<shared::ClaudeOutput>(content) else {
+    let Ok(output) = crate::claude_adapter::parse_output(content) else {
         return false;
     };
     match output {
         // Turn over → nothing is running anymore.
-        shared::ClaudeOutput::Result(_) => {
+        crate::claude_adapter::ClaudeOutput::Result(_) => {
             list.clear();
             true
         }
-        shared::ClaudeOutput::User(user) => {
+        crate::claude_adapter::ClaudeOutput::User(user) => {
             let finished = tool_result_ids(&user.message.content);
             prune_keys(list, &finished)
         }
-        shared::ClaudeOutput::Assistant(asst) => {
+        crate::claude_adapter::ClaudeOutput::Assistant(asst) => {
             let finished = tool_result_ids(&asst.message.content);
             prune_keys(list, &finished)
         }
@@ -105,11 +105,11 @@ pub(crate) fn clear_completed_tools(list: &mut Vec<ActiveToolProgress>, content:
     }
 }
 
-fn tool_result_ids(blocks: &[shared::ContentBlock]) -> Vec<String> {
+fn tool_result_ids(blocks: &[crate::claude_adapter::ContentBlock]) -> Vec<String> {
     blocks
         .iter()
         .filter_map(|b| match b {
-            shared::ContentBlock::ToolResult(tr) => Some(tr.tool_use_id.clone()),
+            crate::claude_adapter::ContentBlock::ToolResult(tr) => Some(tr.tool_use_id.clone()),
             _ => None,
         })
         .collect()
@@ -150,14 +150,14 @@ pub(crate) struct PermissionCheck {
 
 pub(crate) fn update_permission_checks(
     checks: &mut Vec<PermissionCheck>,
-    status: &claude_codes::PermissionCheckStatusMessage,
+    status: &crate::claude_adapter::PermissionCheckStatusMessage,
 ) {
     let key = PermissionCheck {
         tool_use_id: status.tool_use_id.clone(),
         agent_id: status.agent_id.clone(),
     };
     checks.retain(|check| check != &key);
-    if status.status == claude_codes::PermissionCheckStatus::Checking {
+    if status.status == crate::claude_adapter::PermissionCheckStatus::Checking {
         // Live best-effort state is bounded even if a CLI loses its done frame.
         if checks.len() >= 128 {
             checks.remove(0);
@@ -170,27 +170,29 @@ pub(crate) fn clear_permission_checks(checks: &mut Vec<PermissionCheck>, content
     if checks.is_empty() {
         return;
     }
-    let Ok(output) = serde_json::from_str::<shared::ClaudeOutput>(content) else {
+    let Ok(output) = crate::claude_adapter::parse_output(content) else {
         return;
     };
     let (ids, agent_id) = match output {
-        shared::ClaudeOutput::Result(_) => {
+        crate::claude_adapter::ClaudeOutput::Result(_) => {
             checks.clear();
             return;
         }
-        shared::ClaudeOutput::Assistant(asst) => {
+        crate::claude_adapter::ClaudeOutput::Assistant(asst) => {
             (tool_frame_ids(&asst.message.content), asst.agent_id)
         }
-        shared::ClaudeOutput::User(user) => (tool_frame_ids(&user.message.content), user.agent_id),
-        shared::ClaudeOutput::ToolProgress(tool) => (
+        crate::claude_adapter::ClaudeOutput::User(user) => {
+            (tool_frame_ids(&user.message.content), user.agent_id)
+        }
+        crate::claude_adapter::ClaudeOutput::ToolProgress(tool) => (
             vec![running_tool_key(
                 &tool.tool_use_id,
                 tool.parent_tool_use_id.as_deref(),
             )],
             None,
         ),
-        shared::ClaudeOutput::System(system) => {
-            if let Some(claude_codes::io::KnownSystemEvent::PermissionDenied(denied)) =
+        crate::claude_adapter::ClaudeOutput::System(system) => {
+            if let Some(crate::claude_adapter::KnownSystemEvent::PermissionDenied(denied)) =
                 system.as_known_system_event()
             {
                 (vec![denied.tool_use_id], denied.agent_id)
@@ -203,12 +205,12 @@ pub(crate) fn clear_permission_checks(checks: &mut Vec<PermissionCheck>, content
     checks.retain(|check| check.agent_id != agent_id || !ids.contains(&check.tool_use_id));
 }
 
-fn tool_frame_ids(blocks: &[shared::ContentBlock]) -> Vec<String> {
+fn tool_frame_ids(blocks: &[crate::claude_adapter::ContentBlock]) -> Vec<String> {
     blocks
         .iter()
         .filter_map(|block| match block {
-            shared::ContentBlock::ToolUse(tool) => Some(tool.id.clone()),
-            shared::ContentBlock::ToolResult(tool) => Some(tool.tool_use_id.clone()),
+            crate::claude_adapter::ContentBlock::ToolUse(tool) => Some(tool.id.clone()),
+            crate::claude_adapter::ContentBlock::ToolResult(tool) => Some(tool.tool_use_id.clone()),
             _ => None,
         })
         .collect()
@@ -253,7 +255,7 @@ mod tests {
     #[test]
     fn permission_checks_are_keyed_and_cleared_by_completion() {
         let frame = |status, agent: Option<&str>| {
-            serde_json::from_value::<claude_codes::PermissionCheckStatusMessage>(serde_json::json!({"tool_use_id":"tool","agent_id":agent,"status":status,"uuid":"f","session_id":"s"})).unwrap()
+            serde_json::from_value::<crate::claude_adapter::PermissionCheckStatusMessage>(serde_json::json!({"tool_use_id":"tool","agent_id":agent,"status":status,"uuid":"f","session_id":"s"})).unwrap()
         };
         let mut checks = vec![];
         update_permission_checks(&mut checks, &frame("checking", None));

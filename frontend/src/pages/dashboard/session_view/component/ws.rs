@@ -63,9 +63,7 @@ impl SessionView {
                 self.claude_live_turn = ClaudeLiveTurn::default();
                 self.item_previews.clear();
                 for message in &messages {
-                    if let Ok(output) =
-                        serde_json::from_str::<shared::ClaudeOutput>(message.content())
-                    {
+                    if let Ok(output) = crate::claude_adapter::parse_output(message.content()) {
                         self.observe_claude_effort(message.content(), &output);
                     }
                 }
@@ -226,7 +224,7 @@ impl SessionView {
                         .item_previews
                         .push(ctx.props().session.agent_type, preview);
                 }
-                if let Ok(shared::ClaudeOutput::System(system)) =
+                if let Ok(crate::claude_adapter::ClaudeOutput::System(system)) =
                     serde_json::from_value(payload.clone())
                 {
                     if let Some(status) = system.as_permission_check_status() {
@@ -240,7 +238,7 @@ impl SessionView {
                 }
                 if payload.get("type").and_then(|value| value.as_str()) == Some("prompt_suggestion")
                 {
-                    if let Ok(shared::ClaudeOutput::PromptSuggestion(suggestion)) =
+                    if let Ok(crate::claude_adapter::ClaudeOutput::PromptSuggestion(suggestion)) =
                         serde_json::from_value(payload.clone())
                     {
                         if let Some(dispatcher) = &self.input_bar_dispatcher {
@@ -292,7 +290,7 @@ impl SessionView {
         self.claude_effort = Default::default();
         for msg in &messages {
             let tag = classify_output_msg_type(&msg.content);
-            if let Ok(claude_msg) = serde_json::from_str::<shared::ClaudeOutput>(&msg.content) {
+            if let Ok(claude_msg) = crate::claude_adapter::parse_output(&msg.content) {
                 self.observe_claude_effort(&msg.content, &claude_msg);
                 for ev in derive_task_events(&claude_msg, &msg.created_at, false) {
                     self.dispatch_tasks(TasksInbound::Replay(ev));
@@ -312,8 +310,12 @@ impl SessionView {
         self.last_message_timestamp = last_timestamp;
     }
 
-    pub(super) fn observe_claude_effort(&mut self, content: &str, output: &shared::ClaudeOutput) {
-        if matches!(output, shared::ClaudeOutput::System(_)) {
+    pub(super) fn observe_claude_effort(
+        &mut self,
+        content: &str,
+        output: &crate::claude_adapter::ClaudeOutput,
+    ) {
+        if matches!(output, crate::claude_adapter::ClaudeOutput::System(_)) {
             let capability =
                 serde_json::from_str::<shared::claude_effort::ClaudeEffortCapability>(content)
                     .unwrap_or_default();
@@ -341,7 +343,7 @@ impl SessionView {
                 js_sys::Date::now(),
             ));
         }
-        if let Ok(claude_msg) = serde_json::from_str::<shared::ClaudeOutput>(output.content()) {
+        if let Ok(claude_msg) = crate::claude_adapter::parse_output(output.content()) {
             self.observe_claude_effort(output.content(), &claude_msg);
             // Live task events use the server-assigned row timestamp when the
             // backend supplied it, falling back to browser time only for

@@ -360,7 +360,7 @@ pub(crate) fn parse_iso_ms_utc(iso: &str) -> f64 {
 /// duplicated between `LoadHistory` (REST replay) and `handle_received_output`
 /// (live wire) so a classification change lands in one place.
 ///
-/// Tries `shared::ClaudeOutput` first (the typed Claude wire shape, where
+/// Tries `crate::claude_adapter::ClaudeOutput` first (the typed Claude wire shape, where
 /// system messages disambiguate into the four sparkline range-marker tags),
 /// then falls back to the local lenient `ClaudeMessage`. If both fail, tries
 /// `CodexEvent`, `muse_record`, and Antigravity preview shapes, mapping each into a
@@ -368,11 +368,11 @@ pub(crate) fn parse_iso_ms_utc(iso: &str) -> f64 {
 /// with the same palette as Claude (assistant=blue, result=orange, error=red).
 /// Returns [`ActivityTag::Unknown`] when nothing parses.
 pub(crate) fn classify_output_msg_type(output: &str) -> ActivityTag {
-    if let Ok(claude_msg) = serde_json::from_str::<shared::ClaudeOutput>(output) {
+    if let Ok(claude_msg) = crate::claude_adapter::parse_output(output) {
         let mut tag = match claude_msg.message_type().as_str() {
             "assistant" => ActivityTag::Assistant,
             "user" => ActivityTag::User,
-            "result" if matches!(&claude_msg, shared::ClaudeOutput::Result(result) if result.is_error) => {
+            "result" if matches!(&claude_msg, crate::claude_adapter::ClaudeOutput::Result(result) if result.is_error) => {
                 ActivityTag::Error
             }
             "result" => ActivityTag::Result,
@@ -382,7 +382,7 @@ pub(crate) fn classify_output_msg_type(output: &str) -> ActivityTag {
             "rate_limit_event" => ActivityTag::RateLimit,
             _ => ActivityTag::Unknown,
         };
-        if let shared::ClaudeOutput::System(sys) = &claude_msg {
+        if let crate::claude_adapter::ClaudeOutput::System(sys) = &claude_msg {
             if let Some(status) = sys.as_status() {
                 if status.status.as_ref().map(|s| s.as_str()) == Some("compacting") {
                     tag = ActivityTag::CompactionStart;
@@ -710,7 +710,7 @@ mod tests {
 
     #[test]
     fn classify_output_msg_type_recognizes_portal_envelope() {
-        // Portal frames aren't part of `shared::ClaudeOutput` — the first
+        // Portal frames aren't part of `crate::claude_adapter::ClaudeOutput` — the first
         // parse fails and the classifier falls through to the local lenient
         // `ClaudeMessage::Portal` shape via `message_type_tag`.
         let json = r#"{"type":"portal","content":[{"type":"text","text":"hi"}]}"#;

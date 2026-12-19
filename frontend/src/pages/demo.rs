@@ -1554,7 +1554,7 @@ mod tests {
                         if matches!(message_type, "assistant" | "result")
                             || (message_type == "user" && value.get("message").is_some()) =>
                     {
-                        if let Err(err) = serde_json::from_value::<shared::ClaudeOutput>(value) {
+                        if let Err(err) = crate::claude_adapter::decode_output(value) {
                             panic!("Claude demo fixture should parse as ClaudeOutput: {err}");
                         }
                     }

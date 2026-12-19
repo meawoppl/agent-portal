@@ -239,8 +239,8 @@ pub fn render_user_message_content(
     }
 }
 
-fn permission_decision_label(decision: &claude_codes::ToolPermissionDecision) -> String {
-    use claude_codes::PermissionDecisionOutcome;
+fn permission_decision_label(decision: &crate::claude_adapter::ToolPermissionDecision) -> String {
+    use crate::claude_adapter::PermissionDecisionOutcome;
     let action = match &decision.decision {
         PermissionDecisionOutcome::Accept => "Allowed",
         PermissionDecisionOutcome::Reject => "Denied",
@@ -251,8 +251,8 @@ fn permission_decision_label(decision: &claude_codes::ToolPermissionDecision) ->
         .reason_type
         .as_ref()
         .and_then(|reason| match reason {
-            claude_codes::io::PermissionDecisionReasonType::Other
-            | claude_codes::io::PermissionDecisionReasonType::Unknown(_) => None,
+            crate::claude_adapter::PermissionDecisionReasonType::Other
+            | crate::claude_adapter::PermissionDecisionReasonType::Unknown(_) => None,
             known => Some(known.as_str()),
         });
     let origin = match decision.source.as_str() {

@@ -147,25 +147,25 @@ impl RenderedMessage {
 
 #[derive(Debug, Clone, Serialize)]
 pub enum ClaudeMessage {
-    System(shared::SystemMessage),
+    System(crate::claude_adapter::SystemMessage),
     /// Keep large SDK payloads off the stack of every rendered message.
     Assistant(Box<super::claude_view::AssistantMessage>),
     /// Keep growing SDK result diagnostics off the stack of every rendered message.
-    Result(Box<shared::ResultMessage>),
+    Result(Box<crate::claude_adapter::ResultMessage>),
     User(Box<super::claude_view::UserMessage>),
-    Error(shared::AnthropicError),
+    Error(crate::claude_adapter::AnthropicError),
     Portal(shared::PortalMessage),
     /// Keep growing rate-limit diagnostics off the stack of every rendered message.
-    RateLimitEvent(Box<shared::RateLimitEvent>),
+    RateLimitEvent(Box<crate::claude_adapter::RateLimitEvent>),
     /// Claude's delivery bookkeeping for an input carrying a client-supplied
     /// UUID. It is typed so it never falls through to the raw-JSON renderer,
     /// with scheduler starts rendered as wakeup markers. Ordinary queued,
     /// started and terminal states remain hidden command transport state.
-    CommandLifecycle(shared::CommandLifecycleMessage),
+    CommandLifecycle(crate::claude_adapter::CommandLifecycleMessage),
     /// `/clear`. Worth its own variant rather than falling to `Unknown`: it is
     /// the visible seam between two conversations in one session, and it also
     /// marks where claude's conversation id rotates (see the render).
-    ConversationReset(shared::ConversationResetMessage),
+    ConversationReset(crate::claude_adapter::ConversationResetMessage),
     /// A portal-generated error ([`shared::ErrorMessage`]) — a failed file
     /// upload, say. Distinct from [`Self::Error`], which is Anthropic's nested
     /// `{type:"error", error:{…}}` envelope: this one is flat, so it never
@@ -208,28 +208,32 @@ impl<'de> Deserialize<'de> for ClaudeMessage {
                 .ok()
                 .map(Box::new)
                 .map(Self::User),
-            Some("system") => shared::SystemMessage::deserialize(&value)
+            Some("system") => crate::claude_adapter::SystemMessage::deserialize(&value)
                 .ok()
                 .map(Self::System),
             Some("result") if value.get("subtype").is_some() => {
-                shared::ResultMessage::deserialize(&value)
+                crate::claude_adapter::ResultMessage::deserialize(&value)
                     .ok()
                     .map(Box::new)
                     .map(Self::Result)
             }
-            Some("error") => shared::AnthropicError::deserialize(&value)
+            Some("error") => crate::claude_adapter::AnthropicError::deserialize(&value)
                 .ok()
                 .map(Self::Error),
-            Some("rate_limit_event") => shared::RateLimitEvent::deserialize(&value)
+            Some("rate_limit_event") => crate::claude_adapter::RateLimitEvent::deserialize(&value)
                 .ok()
                 .map(Box::new)
                 .map(Self::RateLimitEvent),
-            Some("command_lifecycle") => shared::CommandLifecycleMessage::deserialize(&value)
-                .ok()
-                .map(Self::CommandLifecycle),
-            Some("conversation_reset") => shared::ConversationResetMessage::deserialize(&value)
-                .ok()
-                .map(Self::ConversationReset),
+            Some("command_lifecycle") => {
+                crate::claude_adapter::CommandLifecycleMessage::deserialize(&value)
+                    .ok()
+                    .map(Self::CommandLifecycle)
+            }
+            Some("conversation_reset") => {
+                crate::claude_adapter::ConversationResetMessage::deserialize(&value)
+                    .ok()
+                    .map(Self::ConversationReset)
+            }
             _ => None,
         };
         message

@@ -449,10 +449,10 @@ impl FrameFacts {
                             .filter(|ended| {
                                 matches!(
                                     ended.status,
-                                    shared::TaskStatus::Completed
-                                        | shared::TaskStatus::Failed
-                                        | shared::TaskStatus::Killed
-                                        | shared::TaskStatus::Stopped
+                                    crate::claude_adapter::TaskStatus::Completed
+                                        | crate::claude_adapter::TaskStatus::Failed
+                                        | crate::claude_adapter::TaskStatus::Killed
+                                        | crate::claude_adapter::TaskStatus::Stopped
                                 )
                             })
                             .map(|ended| TaskLifecycle::Ended {
@@ -646,7 +646,7 @@ pub fn group_is_turn_terminator(group: &MessageGroup, agent_type: shared::AgentT
     }
 }
 
-pub(super) fn is_task_notice(message: &shared::SystemMessage) -> bool {
+pub(super) fn is_task_notice(message: &crate::claude_adapter::SystemMessage) -> bool {
     matches!(
         message.subtype.as_str(),
         "task_started" | "task_notification"
@@ -666,8 +666,8 @@ fn is_transcript_noise(frame: &AgentFrame) -> bool {
             msg.subtype.as_str() == "commands_changed"
                 || matches!(
                     msg.subtype,
-                    shared::SystemSubtype::TaskUpdated
-                        | shared::SystemSubtype::BackgroundTasksChanged
+                    crate::claude_adapter::SystemSubtype::TaskUpdated
+                        | crate::claude_adapter::SystemSubtype::BackgroundTasksChanged
                 )
                 || msg.is_vcs_state_changed()
                 || msg.is_init()

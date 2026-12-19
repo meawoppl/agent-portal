@@ -23,7 +23,7 @@ pub(super) fn is_provider_auth_error(text: &str) -> bool {
 }
 
 pub fn render_error_message(
-    msg: &shared::AnthropicError,
+    msg: &crate::claude_adapter::AnthropicError,
     timestamp: Option<&str>,
     on_claude_login: Option<Callback<()>>,
 ) -> Html {
@@ -140,7 +140,10 @@ mod auth_error_tests {
     }
 }
 
-fn render_overload_error(msg: &shared::AnthropicError, timestamp: Option<&str>) -> Html {
+fn render_overload_error(
+    msg: &crate::claude_adapter::AnthropicError,
+    timestamp: Option<&str>,
+) -> Html {
     let request_id = msg.request_id.as_deref().unwrap_or("unknown");
 
     html! {
@@ -173,7 +176,7 @@ pub(super) fn reset_time(epoch: u64) -> Option<String> {
         .map(|reset| reset.format("%Y-%m-%d %H:%M UTC").to_string())
 }
 
-fn render_scope(label: &str, usage: &claude_codes::io::UsageScopeUsage) -> Html {
+fn render_scope(label: &str, usage: &crate::claude_adapter::UsageScopeUsage) -> Html {
     // A model can be at its limit even when the overall status is allowed.
     let status = if usage.at_limit { " (at limit)" } else { "" };
     let reset = reset_time(usage.resets_at)
@@ -186,7 +189,10 @@ fn render_scope(label: &str, usage: &claude_codes::io::UsageScopeUsage) -> Html 
     }
 }
 
-pub fn render_rate_limit_event(msg: &shared::RateLimitEvent, timestamp: Option<&str>) -> Html {
+pub fn render_rate_limit_event(
+    msg: &crate::claude_adapter::RateLimitEvent,
+    timestamp: Option<&str>,
+) -> Html {
     let info = &msg.rate_limit_info;
     let status = info.status.as_str();
     let rate_type = info
@@ -307,7 +313,7 @@ pub(super) fn render_assistant_api_error(
     })
 }
 
-fn limit_scope_label(scope: Option<&claude_codes::RateLimitScope>) -> &'static str {
+fn limit_scope_label(scope: Option<&crate::claude_adapter::RateLimitScope>) -> &'static str {
     match scope.map(|s| s.as_str()) {
         Some("service") => "Service usage limit",
         Some("channel") => "Channel usage limit",
@@ -319,7 +325,7 @@ fn limit_scope_label(scope: Option<&claude_codes::RateLimitScope>) -> &'static s
 
 fn render_usage_window(
     label: &'static str,
-    window: Option<&claude_codes::io::UnifiedWindowUsage>,
+    window: Option<&crate::claude_adapter::UnifiedWindowUsage>,
 ) -> Html {
     let Some(window) = window else {
         return html! {};
@@ -481,7 +487,7 @@ mod typed_api_error_tests {
 
     #[test]
     fn allowed_event_still_shows_model_limits() {
-        let mut event: shared::RateLimitEvent = serde_json::from_value(serde_json::json!({
+        let mut event: crate::claude_adapter::RateLimitEvent = serde_json::from_value(serde_json::json!({
             "session_id": "s", "rate_limit_info": {"status": "allowed", "usageScopes": {
                 "claimed": {"usage_scope": "a", "utilization": 0.9, "at_limit": true, "resets_at": 1893456000},
                 "others": {"b": {"utilization": 0.5, "at_limit": false, "resets_at": 1893456000}}
@@ -533,7 +539,7 @@ mod typed_api_error_tests {
             assert!(actual.1.contains(hint), "{kind}");
         }
         assert_eq!(
-            limit_scope_label(Some(&claude_codes::RateLimitScope::GroupPool)),
+            limit_scope_label(Some(&crate::claude_adapter::RateLimitScope::GroupPool)),
             "Team pool limit"
         );
         assert_eq!(limit_scope_label(None), "Your usage limit");
