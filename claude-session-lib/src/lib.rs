@@ -16,6 +16,7 @@ mod tool_reminders;
 pub mod transcript;
 
 pub use agent::ClaudeAgent;
+pub use io_task::claude_control_response;
 pub use spawn::{claude_cli_args, claude_supports_prompt_suggestions};
 pub use tool_reminders::{add_portal_tool_reminders, PortalToolReminders};
 pub use transcript::{claude_transcript_id, claude_transcript_status, TranscriptStatus};
@@ -30,5 +31,4 @@ pub use session_lib::session::Session;
 pub use session_lib::snapshot::{PendingPermission, SessionConfig, SessionSnapshot};
 
 // Re-export claude_codes types that appear in our public API.
-pub use claude_codes::io::PermissionSuggestion;
-pub use claude_codes::{ClaudeOutput, Permission};
+pub use claude_codes::ClaudeOutput;

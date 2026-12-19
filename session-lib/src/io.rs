@@ -141,9 +141,9 @@ pub enum SessionEvent {
 
     /// The agent is requesting permission for a tool.
     ///
-    /// `permission_suggestions` are opaque wire JSON (the classifier serialized
-    /// the agent's typed suggestions); the proxy edge re-parses them into its
-    /// typed wire form. Keeps `Session` free of concrete protocol types.
+    /// `permission_suggestions` are the agent's wire JSON, verbatim; the proxy
+    /// edge wraps them as [`shared::PermissionSuggestion`]s. Keeps `Session`
+    /// free of concrete protocol types.
     PermissionRequest {
         request_id: String,
         tool_name: String,
@@ -218,8 +218,9 @@ pub struct PermissionResponse {
     pub allow: bool,
     /// Optional modified input (for edit suggestions).
     pub input: Option<serde_json::Value>,
-    /// Permissions to grant for future similar operations ("remember this decision").
-    pub permissions: Vec<claude_codes::Permission>,
+    /// Suggestions the user chose to remember ("always allow"), returned to
+    /// the agent verbatim as its permission updates.
+    pub permissions: Vec<shared::PermissionSuggestion>,
     /// Reason for denial (if allow is false).
     pub reason: Option<String>,
 }
@@ -248,7 +249,7 @@ impl PermissionResponse {
     }
 
     /// Create an allow response with permissions to remember.
-    pub fn allow_and_remember(permissions: Vec<claude_codes::Permission>) -> Self {
+    pub fn allow_and_remember(permissions: Vec<shared::PermissionSuggestion>) -> Self {
         Self {
             human_decision: None,
             allow: true,
@@ -261,7 +262,7 @@ impl PermissionResponse {
     /// Create an allow response with input and permissions to remember.
     pub fn allow_with_input_and_remember(
         input: serde_json::Value,
-        permissions: Vec<claude_codes::Permission>,
+        permissions: Vec<shared::PermissionSuggestion>,
     ) -> Self {
         Self {
             human_decision: None,

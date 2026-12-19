@@ -757,9 +757,6 @@ mod tests {
     use super::*;
 
     fn mk_perm(tool: &str, suggestions: usize) -> PendingPermission {
-        // `PermissionSuggestion`'s constructor fields aren't re-exported via
-        // `shared`, so build via JSON to dodge the orphan import. The wire
-        // shape mirrors `claude-codes::ToolPermissionRequest.permissions`.
         let suggestions: Vec<shared::PermissionSuggestion> = (0..suggestions)
             .map(|_| {
                 serde_json::from_value(serde_json::json!({

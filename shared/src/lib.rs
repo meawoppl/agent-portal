@@ -182,8 +182,9 @@ pub mod plugin_manifest;
 pub use api::{
     format_bytes_short, requires_fresh_human_decision, AgentSessionInfo, AgentSessionsResponse,
     CodexPermissionInput, ErrorMessage, LaunchSpec, ModelUsage, ModelUsageEntry,
-    NetworkApprovalContext, SendAgentMessageRequest, SendAgentMessageResponse, ServiceKind,
-    ServiceStats, SystemSample, TurnMetrics, TurnMetricsResponse, WorktreeMode,
+    NetworkApprovalContext, PermissionSuggestion, SendAgentMessageRequest,
+    SendAgentMessageResponse, ServiceKind, ServiceStats, SystemSample, TurnMetrics,
+    TurnMetricsResponse, WorktreeMode,
 };
 pub use local_frame::{LocalFrame, UserFrame, ERROR_MESSAGE_TYPE};
 
@@ -199,9 +200,8 @@ pub fn default_backend_url() -> &'static str {
 
 // Re-export claude-codes types for frontend message parsing
 pub use claude_codes::io::{
-    Citation, ContentBlock, ImageBlock, ImageSource, ImageSourceType, MediaType,
-    PermissionSuggestion, TextBlock, ThinkingBlock, ToolResultBlock, ToolResultContent,
-    ToolUseBlock,
+    Citation, ContentBlock, ImageBlock, ImageSource, ImageSourceType, MediaType, TextBlock,
+    ThinkingBlock, ToolResultBlock, ToolResultContent, ToolUseBlock,
 };
 
 // Re-export claude-codes output types for typed parsing.

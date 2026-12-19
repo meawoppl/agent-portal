@@ -55,5 +55,4 @@ pub use turn_tracker::{TurnOutcome, TurnTracker};
 
 // Re-export claude_codes types that appear in our public API. Per-agent
 // crates can either reach for these or import claude_codes directly.
-pub use claude_codes::io::PermissionSuggestion;
-pub use claude_codes::{ClaudeOutput, Permission};
+pub use claude_codes::ClaudeOutput;

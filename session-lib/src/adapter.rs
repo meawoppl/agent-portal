@@ -36,8 +36,8 @@ pub enum AgentOutput {
         tool_name: String,
         /// Tool input parameters.
         input: serde_json::Value,
-        /// Opaque suggested permissions (claude `PermissionSuggestion`s
-        /// serialized to JSON for slice 1). See design doc open questions.
+        /// Suggested permissions, exactly as the agent sent them (Claude's
+        /// `permission_suggestions` objects).
         suggestions: Vec<serde_json::Value>,
     },
     /// Withdraw a control request without replying to the agent.
@@ -97,8 +97,8 @@ pub struct PermissionDecision {
     pub allow: bool,
     /// Optional modified input (for edit suggestions).
     pub modified_input: Option<serde_json::Value>,
-    /// Permissions to remember for future similar operations. Opaque for
-    /// slice 1 (claude `Permission`s serialized to JSON).
+    /// Permission updates to remember ("always allow"): the agent's own
+    /// suggestion objects, verbatim.
     pub remember: Vec<serde_json::Value>,
     /// Reason for denial (used when `allow` is false).
     pub reason: Option<String>,
@@ -189,11 +189,13 @@ impl AgentOutputClassifier for ClaudeAdapter {
                     if tool_req.non_blocking == Some(true) {
                         return vec![AgentOutput::Noop];
                     }
-                    let suggestions = tool_req
-                        .permission_suggestions
-                        .iter()
-                        .map(|s| serde_json::to_value(s).unwrap_or(serde_json::Value::Null))
-                        .collect();
+                    // Taken from the raw frame, not the typed request, so
+                    // every key and update type Claude sent survives.
+                    let suggestions =
+                        shared::PermissionSuggestion::from_claude_control_request(&raw)
+                            .into_iter()
+                            .map(serde_json::Value::from)
+                            .collect();
                     vec![AgentOutput::PermissionRequest {
                         request_id: req.request_id.clone(),
                         tool_name: tool_req.tool_name.clone(),
@@ -484,10 +486,12 @@ mod tests {
                 "tool_name": "Write",
                 "input": {"file_path": "/tmp/hello.py", "content": "print('hi')"},
                 "permission_suggestions": [
-                    {"type": "setMode", "mode": "acceptEdits", "destination": "session"}
+                    {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
+                    {"type": "addDirectories", "directories": ["/tmp"], "destination": "session"}
                 ]
             }
         });
+        let sent_suggestions = raw["request"]["permission_suggestions"].clone();
         let mut adapter = ClaudeAdapter;
         let out = adapter.classify(raw);
         assert_eq!(out.len(), 1);
@@ -502,9 +506,8 @@ mod tests {
                 assert_eq!(tool_name, "Write");
                 assert_eq!(input["file_path"], json!("/tmp/hello.py"));
                 assert_eq!(input["content"], json!("print('hi')"));
-                assert_eq!(suggestions.len(), 1);
-                assert_eq!(suggestions[0]["type"], json!("setMode"));
-                assert_eq!(suggestions[0]["mode"], json!("acceptEdits"));
+                // Verbatim, including keys the typed SDK struct drops.
+                assert_eq!(&json!(suggestions), &sent_suggestions);
             }
             other => panic!("expected PermissionRequest, got {other:?}"),
         }

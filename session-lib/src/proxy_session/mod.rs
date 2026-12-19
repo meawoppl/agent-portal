@@ -55,7 +55,7 @@ pub struct PermissionResponseData {
     pub request_id: String,
     pub allow: bool,
     pub input: Option<serde_json::Value>,
-    pub permissions: Vec<claude_codes::io::PermissionSuggestion>,
+    pub permissions: Vec<shared::PermissionSuggestion>,
     pub reason: Option<String>,
 }
 

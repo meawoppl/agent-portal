@@ -538,17 +538,16 @@ impl<A: Agent> Session<A> {
         }
 
         if let Some(ref command_tx) = self.command_tx {
-            // Map the consumer-facing response to the neutral decision. The
-            // `remember` permissions are serialized to opaque JSON here so the
-            // neutral form carries no `claude_codes` types.
+            // Map the consumer-facing response to the neutral decision; the
+            // remembered suggestions go back to the agent as their wire JSON.
             let decision = PermissionDecision {
                 human_decision: response.human_decision,
                 allow: response.allow,
                 modified_input: response.input,
                 remember: response
                     .permissions
-                    .iter()
-                    .map(|p| serde_json::to_value(p).unwrap_or(serde_json::Value::Null))
+                    .into_iter()
+                    .map(serde_json::Value::from)
                     .collect(),
                 reason: response.reason,
             };
