@@ -3,6 +3,9 @@
 /// peer cannot safely use the base contract. Missing metadata is legacy v1.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// One browser socket can carry independently authorized session streams.
+pub const CLIENT_CAPABILITY_SESSION_SUBSCRIPTIONS: &str = "session-subscriptions.v1";
+
 /// Browser understands user-channel session list invalidations.
 pub const CLIENT_CAPABILITY_SESSION_LIST: &str = "session-list.invalidate.v1";
 
