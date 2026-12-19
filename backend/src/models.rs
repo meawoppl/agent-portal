@@ -259,6 +259,7 @@ impl Message {
     /// populates persisted clocks and attribution; `delivery` is frontend-owned.
     pub fn portal_meta(&self, sender_name: Option<String>) -> shared::PortalMeta {
         shared::PortalMeta {
+            message_id: Some(self.id),
             source_created_at: self.source_created_at.map(|time| {
                 time.and_utc()
                     .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)

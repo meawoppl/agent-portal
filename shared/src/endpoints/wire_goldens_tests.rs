@@ -220,6 +220,7 @@ fn server_to_client_history_batch_golden() {
         }],
         last_created_at: Some("2026-05-18T00:00:00.000000".to_string()),
         truncated: false,
+        replay_complete: false,
     };
     assert_golden(
         &msg,
@@ -970,6 +971,7 @@ fn portal_meta_default_omits_empty_fields_and_roundtrips() {
     let empty = PortalMeta::default();
     assert_eq!(serde_json::to_value(&empty).unwrap(), json!({}));
     let m = PortalMeta {
+        message_id: None,
         source_created_at: None,
         created_at: Some("2026-06-26T12:00:00.000000".into()),
         source: Some(crate::endpoints::client::MessageSource::Portal),

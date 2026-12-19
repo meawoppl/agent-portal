@@ -134,6 +134,7 @@ fn outbound_uses_verified_owner_and_viewer_but_never_nested_agent_session_ids() 
         content: serde_json::json!({"type":"assistant","uuid":"a-provider-id","session_id":other_session.id,"message":{"role":"assistant","content":[{"type":"text","text":"a VIEWER_77 THIRD_99"}]}}),
         agent_type: shared::AgentType::Claude,
         meta: Some(shared::PortalMeta {
+            message_id: Some(session.id),
             created_at: Some("2026-11-10T01:02:03.000004".into()),
             ..Default::default()
         }),
@@ -151,6 +152,7 @@ fn outbound_uses_verified_owner_and_viewer_but_never_nested_agent_session_ids() 
     assert!(text.starts_with(MASK));
     assert!(!text.contains("VIEWER_77"));
     assert!(text.contains("THIRD_99"));
+    assert_eq!(meta.as_ref().and_then(|m| m.message_id), Some(session.id));
     assert_eq!(
         meta.unwrap().created_at.as_deref(),
         Some("2026-11-10T01:02:03.000004")

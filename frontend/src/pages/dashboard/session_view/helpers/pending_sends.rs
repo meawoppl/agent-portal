@@ -125,6 +125,7 @@ mod tests {
         RenderedMessage::new(
             format!(r#"{{"type":"user","content":"{content}"}}"#),
             Some(shared::PortalMeta {
+                message_id: None,
                 source_created_at: None,
                 created_at: None,
                 source: None,

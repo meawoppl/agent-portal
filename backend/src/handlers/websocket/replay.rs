@@ -24,6 +24,8 @@ struct ReplayBatch {
     last_created_at: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     truncated: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    replay_complete: bool,
 }
 
 /// The mailbox holds only serialized batches. Every checkout is released
@@ -102,8 +104,8 @@ async fn stream_history_json<Fut: std::future::Future<Output = std::io::Result<(
     }
     plan.reverse();
 
-    if plan.is_empty() && truncated {
-        return send(encode_batch(Vec::new(), None, true)?).await;
+    if plan.is_empty() {
+        return send(encode_batch(Vec::new(), None, truncated, true)?).await;
     }
     let mut start = 0;
     let mut complete = after.filter(|_| !truncated);
@@ -130,6 +132,7 @@ async fn stream_history_json<Fut: std::future::Future<Output = std::io::Result<(
             })
             .map(|(_, (_, time, _))| *time)
             .or(complete);
+        let replay_complete = end == plan.len();
         let checkout = pool.clone();
         let truncated = truncated && start == 0;
         let json = pool
@@ -165,7 +168,7 @@ async fn stream_history_json<Fut: std::future::Future<Output = std::io::Result<(
                     };
                     entries.push(RawHistoryEntry { content, meta });
                 }
-                encode_batch(entries, complete, truncated)
+                encode_batch(entries, complete, truncated, replay_complete)
             })
             .await
             .map_err(|error| std::io::Error::other(format!("{error:?}")))??;
@@ -179,9 +182,11 @@ fn encode_batch(
     entries: Vec<RawHistoryEntry>,
     watermark: Option<chrono::NaiveDateTime>,
     truncated: bool,
+    replay_complete: bool,
 ) -> std::io::Result<String> {
     serde_json::to_string(&ReplayBatch {
         kind: "HistoryBatch",
+        replay_complete,
         entries,
         last_created_at: watermark.map(|ts| ts.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()),
         truncated,
@@ -345,6 +350,8 @@ mod replay_tests {
         .await
         .unwrap();
         assert_eq!(batches.len(), 2);
+        assert!(batches[0].get("replay_complete").is_none());
+        assert_eq!(batches[1]["replay_complete"], true);
         assert_eq!(batches[0]["truncated"], true);
         assert!(batches[1].get("truncated").is_none());
         assert_eq!(batches[0]["entries"].as_array().unwrap().len(), 128);

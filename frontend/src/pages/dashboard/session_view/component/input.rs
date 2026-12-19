@@ -10,6 +10,7 @@ pub(super) fn optimistic_user_message(
     RenderedMessage::local(
         shared::LocalFrame::user(content),
         Some(PortalMeta {
+            message_id: None,
             source_created_at: None,
             created_at: Some(created_at.to_string()),
             source: None,

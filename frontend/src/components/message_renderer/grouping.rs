@@ -124,7 +124,7 @@ impl MessageGroup {
         if let Some(id) = first.secret_request_id() {
             return yew::virtual_dom::Key::from(format!("secret-request-{id}"));
         }
-        match first.raw_iso() {
+        match first.row_key() {
             Some(iso) => yew::virtual_dom::Key::from(format!("{}-{}", prefix, iso)),
             None => yew::virtual_dom::Key::from(format!("{}{}", prefix, index)),
         }

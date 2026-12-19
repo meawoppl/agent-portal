@@ -28,6 +28,7 @@ pub enum WsEvent {
     /// the backend is pre-#784). Used to set the reconnect watermark on
     /// initial load.
     HistoryBatch(Vec<RenderedMessage>, Option<String>, bool),
+    ReplayComplete,
     Permission(PendingPermission),
     PermissionCancelled(String),
     BranchChanged(
@@ -242,7 +243,7 @@ async fn run_subscription(
     };
     while let Some(event) = subscription.next().await {
         match event {
-            RouteEvent::Frame(ServerToClient::Subscribed { error: None, .. }) => {
+            RouteEvent::Subscribed => {
                 let (queue_tx, mut queue_rx) = futures_channel::mpsc::unbounded::<ClientToServer>();
                 let (id, sender) = (subscription.id(), subscription.sender());
                 lifetime.spawn(async move {
@@ -258,20 +259,11 @@ async fn run_subscription(
                 });
                 on_event.emit(WsEvent::Connected(queue_tx));
             }
-            RouteEvent::Frame(ServerToClient::Subscribed {
-                error: Some(error), ..
-            }) => {
-                on_event.emit(WsEvent::Error(error));
-                return;
-            }
-            RouteEvent::Frame(ServerToClient::Session { message, .. }) => {
-                handle_proxy_message(*message, on_event);
-            }
-            RouteEvent::Frame(ServerToClient::SubscriptionEnded { reason, .. }) => {
+            RouteEvent::Message(message) => handle_proxy_message(*message, on_event),
+            RouteEvent::Ended(reason) => {
                 on_event.emit(WsEvent::Error(reason));
                 return;
             }
-            RouteEvent::Frame(_) => {}
             RouteEvent::Lost => break,
         }
     }
@@ -301,12 +293,19 @@ fn handle_proxy_message(msg: ServerToClient, on_event: &Callback<WsEvent>) {
             entries,
             last_created_at,
             truncated,
+            replay_complete,
         } => {
             let rendered: Vec<RenderedMessage> = entries
                 .into_iter()
                 .map(|entry| RenderedMessage::new(entry.content.to_string(), entry.meta))
                 .collect();
-            on_event.emit(WsEvent::HistoryBatch(rendered, last_created_at, truncated));
+            if !(replay_complete && rendered.is_empty() && !truncated && last_created_at.is_none())
+            {
+                on_event.emit(WsEvent::HistoryBatch(rendered, last_created_at, truncated));
+            }
+            if replay_complete {
+                on_event.emit(WsEvent::ReplayComplete);
+            }
         }
         ServerToClient::PermissionRequest {
             request_id,
@@ -589,6 +588,7 @@ mod tests {
             content: serde_json::json!({"type": "assistant", "text": "hi"}),
             agent_type: shared::AgentType::Claude,
             meta: Some(shared::PortalMeta {
+                message_id: None,
                 source_created_at: None,
                 created_at: Some(server_ts.clone()),
                 source: None,
@@ -633,6 +633,7 @@ mod tests {
             }),
             agent_type: shared::AgentType::Codex,
             meta: Some(shared::PortalMeta {
+                message_id: None,
                 source_created_at: None,
                 created_at: None,
                 source: Some(shared::MessageSource::Agent {
@@ -701,6 +702,7 @@ mod tests {
             entries: vec![shared::HistoryEntry {
                 content: serde_json::json!({"type": "assistant"}),
                 meta: Some(shared::PortalMeta {
+                    message_id: None,
                     source_created_at: None,
                     created_at: Some(ts.clone()),
                     source: None,
@@ -709,6 +711,7 @@ mod tests {
             }],
             last_created_at: Some(ts.clone()),
             truncated: false,
+            replay_complete: false,
         };
 
         handle_proxy_message(msg, &cb);
@@ -728,6 +731,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn empty_replay_completion_is_only_a_boundary_on_new_wire() {
+        let (cb, sink) = capture();
+        for wire in [
+            r#"{"type":"HistoryBatch","replay_complete":true}"#,
+            r#"{"type":"HistoryBatch","entries":[]}"#,
+        ] {
+            handle_proxy_message(serde_json::from_str(wire).unwrap(), &cb);
+        }
+        let events = sink.borrow();
+        assert!(matches!(events.as_slice(),
+            [WsEvent::ReplayComplete, WsEvent::HistoryBatch(rows, None, false)] if rows.is_empty()));
+    }
+
     /// Empty / pre-#784 `HistoryBatch` (no `last_created_at`) must
     /// translate to `WsEvent::HistoryBatch(_, None)` so the component
     /// keeps any prior watermark instead of being clobbered.
@@ -738,6 +755,7 @@ mod tests {
             entries: vec![],
             last_created_at: None,
             truncated: false,
+            replay_complete: false,
         };
 
         handle_proxy_message(msg, &cb);
@@ -812,6 +830,7 @@ mod tests {
     /// hand-rolled variant tag for assertion failure messages.
     fn debug_event(ev: &WsEvent) -> &'static str {
         match ev {
+            WsEvent::ReplayComplete => "ReplayComplete",
             WsEvent::Connected(_) => "Connected",
             WsEvent::Error(_) => "Error",
             WsEvent::Incompatible(_) => "Incompatible",
