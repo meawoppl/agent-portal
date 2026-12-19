@@ -901,9 +901,8 @@ impl Component for InputBar {
                     // line. Otherwise let the arrow key move the cursor.
                     let target: HtmlTextAreaElement = e.target_unchecked_into();
                     let value = target.value();
-                    let cursor = target.selection_start().ok().flatten().unwrap_or(0) as usize;
-                    let on_first_line = !value[..cursor.min(value.len())].contains('\n');
-                    if on_first_line {
+                    let cursor_utf16 = target.selection_start().ok().flatten().unwrap_or(0);
+                    if is_cursor_on_first_line(&value, cursor_utf16) {
                         e.prevent_default();
                         InputBarMsg::HistoryUp
                     } else {
@@ -913,9 +912,8 @@ impl Component for InputBar {
                 "ArrowDown" => {
                     let target: HtmlTextAreaElement = e.target_unchecked_into();
                     let value = target.value();
-                    let cursor = target.selection_start().ok().flatten().unwrap_or(0) as usize;
-                    let on_last_line = !value[cursor.min(value.len())..].contains('\n');
-                    if on_last_line {
+                    let cursor_utf16 = target.selection_start().ok().flatten().unwrap_or(0);
+                    if is_cursor_on_last_line(&value, cursor_utf16) {
                         e.prevent_default();
                         InputBarMsg::HistoryDown
                     } else {
@@ -1875,6 +1873,31 @@ fn voice_transcription_prompt(visible_input: &str) -> String {
     )
 }
 
+/// Convert a DOM UTF-16 code-unit offset (from `HTMLTextAreaElement::selection_start`)
+/// into a valid UTF-8 byte index in `text`, clamping to `text.len()`. If
+/// `utf16_offset` lands inside a surrogate pair, snaps forward to the end of
+/// that character (always a valid UTF-8 char boundary).
+fn utf16_offset_to_byte_index(text: &str, utf16_offset: u32) -> usize {
+    let mut utf16_acc = 0u32;
+    for (byte_idx, ch) in text.char_indices() {
+        if utf16_acc >= utf16_offset {
+            return byte_idx;
+        }
+        utf16_acc = utf16_acc.saturating_add(ch.len_utf16() as u32);
+    }
+    text.len()
+}
+
+fn is_cursor_on_first_line(value: &str, cursor_utf16: u32) -> bool {
+    let byte_idx = utf16_offset_to_byte_index(value, cursor_utf16);
+    !value[..byte_idx].contains('\n')
+}
+
+fn is_cursor_on_last_line(value: &str, cursor_utf16: u32) -> bool {
+    let byte_idx = utf16_offset_to_byte_index(value, cursor_utf16);
+    !value[byte_idx..].contains('\n')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2042,5 +2065,58 @@ mod tests {
         assert!(!is_passthrough_text(""));
         assert!(!is_passthrough_text("   "));
         assert!(!is_passthrough_text("\n\t"));
+    }
+
+    #[test]
+    fn cursor_line_detection_handles_multibyte_and_emoji_without_panicking() {
+        // 4-byte UTF-8 emoji = 2 UTF-16 code units. Previously slicing with the
+        // raw UTF-16 offset panicked on byte indices 2 and 3.
+        let emoji_multiline = "🚀\nhello";
+        assert_eq!(utf16_offset_to_byte_index(emoji_multiline, 0), 0);
+        assert_eq!(utf16_offset_to_byte_index(emoji_multiline, 1), 4); // mid-surrogate snaps to char boundary
+        assert_eq!(utf16_offset_to_byte_index(emoji_multiline, 2), 4);
+        assert_eq!(utf16_offset_to_byte_index(emoji_multiline, 3), 5);
+        assert_eq!(
+            utf16_offset_to_byte_index(emoji_multiline, 99),
+            emoji_multiline.len()
+        );
+
+        // Before the newline (UTF-16 offsets 0, 1, 2): on first line, not last.
+        for off in 0..=2 {
+            assert!(is_cursor_on_first_line(emoji_multiline, off));
+            assert!(!is_cursor_on_last_line(emoji_multiline, off));
+        }
+        // After the newline (UTF-16 offsets 3..=8): on last line, not first.
+        for off in 3..=8 {
+            assert!(!is_cursor_on_first_line(emoji_multiline, off));
+            assert!(is_cursor_on_last_line(emoji_multiline, off));
+        }
+
+        // 2-byte UTF-8 accented chars (1 UTF-16 code unit each). Previously
+        // offset 4 landed at byte 4 ("éé") instead of byte 7 ("ééé\n"),
+        // misclassifying line 2 as line 1.
+        let accented = "ééé\nabc";
+        assert!(is_cursor_on_first_line(accented, 3));
+        assert!(!is_cursor_on_last_line(accented, 3));
+        assert!(!is_cursor_on_first_line(accented, 4));
+        assert!(is_cursor_on_last_line(accented, 4));
+
+        // 3-byte UTF-8 CJK + 3-line prompt: middle line is neither first nor last.
+        let cjk = "日本語\n中—行\n末";
+        // Line 1: UTF-16 0..=3, '\n' at 3 -> Line 2 starts at 4, ends at 7, '\n' at 7 -> Line 3 starts at 8.
+        assert!(is_cursor_on_first_line(cjk, 3));
+        assert!(!is_cursor_on_last_line(cjk, 3));
+        assert!(!is_cursor_on_first_line(cjk, 4));
+        assert!(!is_cursor_on_last_line(cjk, 4));
+        assert!(!is_cursor_on_first_line(cjk, 7));
+        assert!(!is_cursor_on_last_line(cjk, 7));
+        assert!(!is_cursor_on_first_line(cjk, 8));
+        assert!(is_cursor_on_last_line(cjk, 8));
+
+        // Empty and single-line non-ASCII inputs.
+        assert!(is_cursor_on_first_line("", 0));
+        assert!(is_cursor_on_last_line("", 0));
+        assert!(is_cursor_on_first_line("café 🚀", 3));
+        assert!(is_cursor_on_last_line("café 🚀", 3));
     }
 }
