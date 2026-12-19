@@ -1,0 +1,107 @@
+[
+  {
+    "type": "muse_record",
+    "payload_type": "tool.result",
+    "stream_id": "01a05e99-04f7-7842-bc06-0170e836ec06",
+    "record_id": "018f0000-0000-7000-8000-00000000c386",
+    "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+    "sequence": 29,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000054,
+    "payload": {
+      "call_id": "call_01a05e9916f97b22a9fdb835ae5fdac7",
+      "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "correlation_facts": {
+        "outcome": "success",
+        "tool_name": "write_file"
+      },
+      "edit_facts": {
+        "added": 1,
+        "path": "probe.txt",
+        "tool_name": "write_file"
+      },
+      "kind": "tool_result",
+      "run_stream": {
+        "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "run"
+      },
+      "text": "wrote 5 bytes to /tmp/muse-tools-ws/probe.txt"
+    }
+  },
+  {
+    "type": "muse_record",
+    "payload_type": "tool.result",
+    "stream_id": "01a05e99-04f7-7842-bc06-0170e836ec06",
+    "record_id": "018f0000-0000-7000-8000-00000000c3b8",
+    "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+    "sequence": 54,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000104,
+    "payload": {
+      "call_id": "call_01a05e991f1f7bb3b0d971290174cb8a",
+      "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "correlation_facts": {
+        "outcome": "success",
+        "tool_name": "read_file"
+      },
+      "kind": "tool_result",
+      "run_stream": {
+        "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "run"
+      },
+      "text": "Read text file `probe.txt`.\n1|hello"
+    }
+  },
+  {
+    "type": "muse_record",
+    "payload_type": "tool.result",
+    "stream_id": "01a05e99-04f7-7842-bc06-0170e836ec06",
+    "record_id": "018f0000-0000-7000-8000-00000000c3e2",
+    "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+    "sequence": 75,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000146,
+    "payload": {
+      "call_id": "call_01a05e9925b97bc1a37125a3c90c5273",
+      "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "correlation_facts": {
+        "outcome": "success",
+        "tool_name": "bash"
+      },
+      "kind": "tool_result",
+      "run_stream": {
+        "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "run"
+      },
+      "text": "{\n  \"chunk_id\": \"exec-1-1\",\n  \"command\": \"wc -c probe.txt\",\n  \"description\": \"Count bytes in probe.txt\",\n  \"exit_code\": 0,\n  \"terminal_status\": \"completed\",\n  \"output\": \"5 probe.txt\\n\",\n  \"original_output_bytes\": 12,\n  \"original_output_tokens\": 3,\n  \"truncated\": false\n}"
+    }
+  },
+  {
+    "type": "muse_record",
+    "payload_type": "tool.result",
+    "stream_id": "927700c6-58c2-47f4-8295-ec3cd2ec8039",
+    "record_id": "018f0000-0000-7000-8000-00000000c388",
+    "causation_id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+    "sequence": 30,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000056,
+    "payload": {
+      "call_id": "call_019fd4205acf7f0382630eafd13618c3",
+      "command_id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+      "correlation_facts": {
+        "outcome": "failure",
+        "tool_name": "bash"
+      },
+      "kind": "tool_result",
+      "run_stream": {
+        "id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+        "kind": "run"
+      },
+      "text": "tool failed: environment failure: sandbox enforcement unavailable: embedded Linux sandbox helper check failed: status=exit status: 125 stdout= stderr=tbh-linux-sandbox: bubblewrap availability probe failed: status=exit status: 1 stdout= stderr=bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\nThe execution environment is broken: the command was never started and every later command will fail the same way. Do not retry and do not fabricate command output; report this environment failure."
+    }
+  }
+]

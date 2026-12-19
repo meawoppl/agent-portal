@@ -1,0 +1,231 @@
+[
+  {
+    "type": "muse_record",
+    "payload_type": "task.stream.linked",
+    "stream_id": "01a05e99-04f7-7842-bc06-0170e836ec06",
+    "record_id": "018f0000-0000-7000-8000-00000000c376",
+    "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+    "sequence": 21,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000038,
+    "payload": {
+      "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "kind": "task_stream_linked",
+      "run_stream": {
+        "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "run"
+      },
+      "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+      "task_stream": {
+        "id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+        "kind": "task"
+      }
+    }
+  },
+  {
+    "type": "muse_record",
+    "payload_type": "task.lifecycle.proposed",
+    "stream_id": "01a05e99-04f7-7842-bc06-0170e836ec06",
+    "record_id": "018f0000-0000-7000-8000-00000000c378",
+    "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+    "sequence": 22,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000040,
+    "payload": {
+      "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "event": {
+        "kind": "proposed",
+        "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+        "task_kind": "tool.write_file"
+      },
+      "kind": "task_lifecycle",
+      "run_stream": {
+        "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "run"
+      },
+      "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+      "task_stream": {
+        "id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+        "kind": "task"
+      }
+    }
+  },
+  {
+    "type": "muse_record",
+    "payload_type": "task.lifecycle.accepted",
+    "stream_id": "01a05e99-04f7-7842-bc06-0170e836ec06",
+    "record_id": "018f0000-0000-7000-8000-00000000c37a",
+    "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+    "sequence": 23,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000042,
+    "payload": {
+      "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "event": {
+        "kind": "accepted",
+        "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91"
+      },
+      "kind": "task_lifecycle",
+      "run_stream": {
+        "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "run"
+      },
+      "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+      "task_stream": {
+        "id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+        "kind": "task"
+      }
+    }
+  },
+  {
+    "type": "muse_record",
+    "payload_type": "task.lifecycle.scheduled",
+    "stream_id": "01a05e99-04f7-7842-bc06-0170e836ec06",
+    "record_id": "018f0000-0000-7000-8000-00000000c37c",
+    "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+    "sequence": 24,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000044,
+    "payload": {
+      "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "event": {
+        "idempotency_key": "tool:call_01a05e9916f97b22a9fdb835ae5fdac7",
+        "kind": "scheduled",
+        "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91"
+      },
+      "kind": "task_lifecycle",
+      "run_stream": {
+        "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "run"
+      },
+      "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+      "task_stream": {
+        "id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+        "kind": "task"
+      }
+    }
+  },
+  {
+    "type": "muse_record",
+    "payload_type": "task.lifecycle.side_effect_intent",
+    "stream_id": "01a05e99-04f7-7842-bc06-0170e836ec06",
+    "record_id": "018f0000-0000-7000-8000-00000000c37e",
+    "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+    "sequence": 25,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000046,
+    "payload": {
+      "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "event": {
+        "cancellation_handle": null,
+        "idempotency_key": "tool:call_01a05e9916f97b22a9fdb835ae5fdac7",
+        "kind": "side_effect_intent",
+        "operation": "tool:write_file",
+        "parent_task_id": null,
+        "policy_decision": "allow:policy",
+        "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91"
+      },
+      "kind": "task_lifecycle",
+      "run_stream": {
+        "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "run"
+      },
+      "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+      "task_stream": {
+        "id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+        "kind": "task"
+      }
+    }
+  },
+  {
+    "type": "muse_record",
+    "payload_type": "task.lifecycle.started",
+    "stream_id": "01a05e99-04f7-7842-bc06-0170e836ec06",
+    "record_id": "018f0000-0000-7000-8000-00000000c380",
+    "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+    "sequence": 26,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000048,
+    "payload": {
+      "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "event": {
+        "kind": "started",
+        "span_id": "61946b642d394d3e",
+        "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91"
+      },
+      "kind": "task_lifecycle",
+      "run_stream": {
+        "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "run"
+      },
+      "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+      "task_stream": {
+        "id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+        "kind": "task"
+      }
+    }
+  },
+  {
+    "type": "muse_record",
+    "payload_type": "task.lifecycle.output",
+    "stream_id": "01a05e99-04f7-7842-bc06-0170e836ec06",
+    "record_id": "018f0000-0000-7000-8000-00000000c382",
+    "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+    "sequence": 27,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000050,
+    "payload": {
+      "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "event": {
+        "chunk": "wrote 5 bytes to /tmp/muse-tools-ws/probe.txt",
+        "kind": "output",
+        "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91"
+      },
+      "kind": "task_lifecycle",
+      "run_stream": {
+        "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "run"
+      },
+      "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+      "task_stream": {
+        "id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+        "kind": "task"
+      }
+    }
+  },
+  {
+    "type": "muse_record",
+    "payload_type": "task.lifecycle.completed",
+    "stream_id": "01a05e99-04f7-7842-bc06-0170e836ec06",
+    "record_id": "018f0000-0000-7000-8000-00000000c384",
+    "causation_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+    "sequence": 28,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000052,
+    "payload": {
+      "command_id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+      "event": {
+        "kind": "completed",
+        "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91"
+      },
+      "kind": "task_lifecycle",
+      "run_stream": {
+        "id": "1a2cb3af-c115-4110-bcfe-dfeaea31749e",
+        "kind": "run"
+      },
+      "task_id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+      "task_stream": {
+        "id": "400c5a11-5725-4fcf-96c1-89c9e8fd8b91",
+        "kind": "task"
+      }
+    }
+  }
+]
