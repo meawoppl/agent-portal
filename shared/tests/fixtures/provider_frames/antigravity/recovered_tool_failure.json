@@ -1,0 +1,138 @@
+{
+  "synthetic": "No live capture has a tool step fail mid-turn. These frames follow the documented wire shapes: a tool step's terminal update carrying an error object classifies as Error ahead of its runCommand payload, a subagent trajectory reports its own error, and the model recovers with a reply.",
+  "frames": [
+    {
+      "type": "antigravity_event",
+      "event": "step_update",
+      "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+      "step_index": 1,
+      "step_kind": "RunCommand",
+      "state": "STATE_ACTIVE",
+      "source": "SOURCE_MODEL",
+      "target": "TARGET_ENVIRONMENT",
+      "is_main": true,
+      "is_final": false,
+      "text": "",
+      "text_delta": "",
+      "thinking": "",
+      "error_message": null,
+      "update": {
+        "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+        "trajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+        "stepIndex": 1,
+        "state": "STATE_ACTIVE",
+        "source": "SOURCE_MODEL",
+        "target": "TARGET_ENVIRONMENT",
+        "runCommand": {
+          "commandLine": "cargo test --package missing",
+          "workingDir": "/tmp/project"
+        }
+      }
+    },
+    {
+      "type": "antigravity_event",
+      "event": "step_update",
+      "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+      "step_index": 1,
+      "step_kind": "Error",
+      "state": "STATE_ERROR",
+      "source": "SOURCE_MODEL",
+      "target": "TARGET_ENVIRONMENT",
+      "is_main": true,
+      "is_final": true,
+      "text": "",
+      "text_delta": "",
+      "thinking": "",
+      "error_message": "command exited with status 101",
+      "update": {
+        "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+        "trajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+        "stepIndex": 1,
+        "state": "STATE_ERROR",
+        "source": "SOURCE_MODEL",
+        "target": "TARGET_ENVIRONMENT",
+        "errorMessage": "command exited with status 101",
+        "error": {
+          "errorMessage": "command exited with status 101"
+        },
+        "runCommand": {
+          "commandLine": "cargo test --package missing",
+          "workingDir": "/tmp/project",
+          "exitCode": 101,
+          "combinedOutput": "error: package ID specification `missing` did not match any packages\n"
+        }
+      }
+    },
+    {
+      "type": "antigravity_event",
+      "event": "step_update",
+      "trajectory_id": "7d0c2f0e5a9b4e1c8f3a6b2d9e4c1a70",
+      "step_index": 0,
+      "step_kind": "Error",
+      "state": "STATE_ERROR",
+      "source": "SOURCE_SYSTEM",
+      "target": "TARGET_USER",
+      "is_main": false,
+      "is_final": true,
+      "text": "Subagent stopped: context budget exhausted",
+      "text_delta": "",
+      "thinking": "",
+      "error_message": "Subagent stopped: context budget exhausted",
+      "update": {
+        "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+        "trajectoryId": "7d0c2f0e5a9b4e1c8f3a6b2d9e4c1a70",
+        "parentTrajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+        "stepIndex": 0,
+        "state": "STATE_ERROR",
+        "source": "SOURCE_SYSTEM",
+        "target": "TARGET_USER",
+        "errorMessage": "Subagent stopped: context budget exhausted",
+        "error": {
+          "errorMessage": "Subagent stopped: context budget exhausted"
+        },
+        "text": "Subagent stopped: context budget exhausted"
+      }
+    },
+    {
+      "type": "antigravity_event",
+      "event": "step_update",
+      "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+      "step_index": 2,
+      "step_kind": "Message",
+      "state": "STATE_DONE",
+      "source": "SOURCE_MODEL",
+      "target": "TARGET_USER",
+      "is_main": true,
+      "is_final": true,
+      "text": "There is no `missing` package; `cargo test --workspace` passes instead.",
+      "text_delta": "",
+      "thinking": "",
+      "error_message": null,
+      "update": {
+        "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+        "trajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+        "stepIndex": 2,
+        "state": "STATE_DONE",
+        "source": "SOURCE_MODEL",
+        "target": "TARGET_USER",
+        "text": "There is no `missing` package; `cargo test --workspace` passes instead."
+      }
+    },
+    {
+      "type": "antigravity_event",
+      "event": "trajectory_state_update",
+      "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+      "state": "STATE_FULLY_IDLE",
+      "is_main": true,
+      "error": null,
+      "error_code": null,
+      "stop_reason": "STOP_REASON_END_TURN"
+    },
+    {
+      "type": "antigravity_turn_completed",
+      "model": "gemini-3-flash-preview",
+      "stop_reason": "STOP_REASON_END_TURN",
+      "is_error": false
+    }
+  ]
+}

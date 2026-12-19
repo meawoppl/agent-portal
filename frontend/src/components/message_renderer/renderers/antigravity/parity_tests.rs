@@ -14,6 +14,11 @@ const TOOL_CALLS: &str = include_str!(
 );
 const ERRORS: &str =
     include_str!("../../../../../../shared/tests/fixtures/provider_frames/antigravity/errors.json");
+/// *Synthetic*: the frames the adapter emits for a tool failure the model
+/// recovers from, with a subagent error alongside (see the fixture's note).
+const RECOVERED: &str = include_str!(
+    "../../../../../../shared/tests/fixtures/provider_frames/antigravity/recovered_tool_failure.json"
+);
 
 fn frames(fixture: &str) -> Vec<Value> {
     let value: Value = serde_json::from_str(fixture).unwrap();
@@ -339,6 +344,23 @@ fn an_archived_reload_keeps_turns_and_calls_distinct() {
     let parts = render(failed.iter().cloned().chain(turn.iter().cloned()));
     assert_eq!(count(&parts, NOTICE), 1, "{parts:#?}");
     assert_eq!(count(&parts, "antigravity-tool failed"), 1);
+}
+
+/// The adapter no longer fails a turn for a tool error or a subagent error,
+/// so a recovered turn shows the failed call on its card, the reply, and no
+/// turn-failed notice. The subagent's error stays visible, as a non-fatal one.
+#[test]
+fn a_recovered_tool_failure_is_not_a_failed_turn() {
+    let parts = render(frames(RECOVERED));
+    assert_eq!(count(&parts, "antigravity-tool-details"), 1, "{parts:#?}");
+    assert_eq!(count(&parts, "antigravity-tool failed"), 1);
+    assert_eq!(count(&parts, "exit 101"), 1);
+    assert_eq!(count(&parts, "codex-cmd-status running"), 0);
+    assert_eq!(count(&parts, "Antigravity turn failed"), 0, "{parts:#?}");
+    assert_eq!(count(&parts, "Antigravity error"), 1);
+    assert_eq!(count(&parts, "context budget exhausted"), 1);
+    assert_eq!(count(&parts, "antigravity-text"), 1);
+    assert!(parts.last().unwrap().contains("STOP_REASON_END_TURN"));
 }
 
 #[test]

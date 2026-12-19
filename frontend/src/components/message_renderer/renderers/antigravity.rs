@@ -231,14 +231,18 @@ fn merge_snapshot(earlier: &mut Value, later: Value) {
 
 /// Overlay `later` onto `earlier`, keeping what a sparse snapshot leaves out.
 /// The wrapper writes an absent state, source or target as its
-/// `*_UNSPECIFIED` default and an absent list as `[]`, so neither erases a
-/// known value; and a step once final stays final.
+/// `*_UNSPECIFIED` default, so that never erases a known one; and a step once
+/// final stays final. An empty list never replaces a filled one: tool results
+/// only grow, so a later snapshot cannot clear a list.
 fn merge_values(earlier: &mut Value, later: Value) {
     match (earlier, later) {
         (Value::Object(into), Value::Object(from)) => {
             for (key, value) in from {
+                let unspecified = matches!(key.as_str(), "state" | "source" | "target")
+                    && value.as_str().is_some_and(|s| s.ends_with("_UNSPECIFIED"));
                 match into.get_mut(&key) {
                     Some(Value::Bool(true)) if key == "is_final" => {}
+                    Some(_) if unspecified => {}
                     Some(existing) => merge_values(existing, value),
                     None => {
                         into.insert(key, value);
@@ -247,7 +251,7 @@ fn merge_values(earlier: &mut Value, later: Value) {
             }
         }
         (_, Value::Null) => {}
-        (_, Value::String(s)) if s.is_empty() || s.ends_with("_UNSPECIFIED") => {}
+        (_, Value::String(s)) if s.is_empty() => {}
         (_, Value::Array(items)) if items.is_empty() => {}
         (earlier, later) => *earlier = later,
     }
@@ -577,9 +581,6 @@ impl ToolStatus {
         }
         if state == "STATE_ERROR" || non_blank(frame, "error_message").is_some() {
             return Self::Failed("failed".into());
-        }
-        if state.contains("CANCEL") {
-            return Self::Failed("cancelled".into());
         }
         match state {
             "STATE_DONE" if command && exit_code.is_none() => Self::Finished,

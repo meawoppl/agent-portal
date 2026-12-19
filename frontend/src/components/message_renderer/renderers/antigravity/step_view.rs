@@ -7,7 +7,10 @@ pub(super) struct StepView {
     pub action: Option<String>,
     /// The tool the step's payload calls, when it carries one.
     pub tool: Option<&'static str>,
-    /// The tool payload as pretty JSON, step identity and prose removed.
+    /// The tool payload as pretty JSON, step identity and prose removed. Any
+    /// result the payload carries (listed files, a viewed range) is part of
+    /// it. `McpTool` has no result field at all, so an MCP card shows only
+    /// its arguments; that is the protocol, not a missing output.
     pub arguments: Option<String>,
 }
 

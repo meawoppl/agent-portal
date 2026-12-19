@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 use antigravity_codes::protocol::{
     CallHookResponse, EmptyResult, FileEditToolConfig, HarnessSideTools, InputEvent,
     OutputEventEvent, PolicyConfig, PolicyConfigWorkspaceContainment, PolicyDecisionResponse,
-    PolicyEvaluationOutcome, RunCommandToolConfig, StepUpdate, StepUpdateSource, StepUpdateTarget,
-    ToolConfirmation, ToolResponse, TrajectoryStateUpdateState, UsageMetadata,
-    UserQuestionsResponse, WriteToFileToolConfig,
+    PolicyEvaluationOutcome, RunCommandToolConfig, StepUpdate, StepUpdateSource, StepUpdateState,
+    StepUpdateTarget, ToolConfirmation, ToolResponse, TrajectoryStateUpdate,
+    TrajectoryStateUpdateState, UsageMetadata, UserQuestionsResponse, WriteToFileToolConfig,
 };
 use antigravity_codes::steps::{Step, StepAssembler, StepKind};
 use antigravity_codes::{HarnessOptions, ModelBuilder, RawClient};
@@ -165,8 +165,7 @@ async fn run_turn(
     let initial_usage = client.initialize_response().cumulative_usage.clone();
     let new_conversation = client.initialize_response().history.is_empty();
     let mut latest_usage = initial_usage.clone();
-    let mut stop_reason = None;
-    let mut is_error = false;
+    let mut verdict = TurnVerdict::default();
 
     loop {
         tokio::select! {
@@ -213,10 +212,7 @@ async fn run_turn(
                                     turn_tracker,
                                     event_tx,
                                 ).await {
-                                    if matches!(step.kind, StepKind::Error) || step.error_message.is_some() {
-                                        is_error = true;
-                                        stop_reason.get_or_insert_with(|| "step_error".to_string());
-                                    }
+                                    verdict.record_step(&step, assembler.main_trajectory());
                                 }
                             }
                             Some(OutputEventEvent::TrajectoryStateUpdate(update)) => {
@@ -237,19 +233,8 @@ async fn run_turn(
                                         stop_reason: update.stop_reason.as_ref().map(|s| s.as_str().to_string()),
                                     }),
                                 );
-                                if is_main {
-                                    match update.state {
-                                        Some(TrajectoryStateUpdateState::FullyIdle) => {
-                                            stop_reason = update.stop_reason.map(|s| s.as_str().to_string());
-                                            break;
-                                        }
-                                        Some(TrajectoryStateUpdateState::Cancelled) => {
-                                            stop_reason = Some("cancelled".to_string());
-                                            is_error = true;
-                                            break;
-                                        }
-                                        _ => {}
-                                    }
+                                if is_main && verdict.record_main_trajectory(&update) {
+                                    break;
                                 }
                             }
                             Some(OutputEventEvent::UsageUpdate(update)) => {
@@ -290,15 +275,13 @@ async fn run_turn(
                         }
                     }
                     Ok(None) => {
-                        stop_reason.get_or_insert_with(|| "socket_closed".to_string());
-                        is_error = true;
+                        verdict.fail("socket_closed");
                         break;
                     }
                     Err(e) => {
                         let message = format!("Antigravity stream failed: {e}");
                         emit_error(event_tx, message);
-                        stop_reason.get_or_insert_with(|| "stream_error".to_string());
-                        is_error = true;
+                        verdict.fail("stream_error");
                         break;
                     }
                 }
@@ -307,16 +290,106 @@ async fn run_turn(
     }
 
     if !shutdown_client(client, event_tx).await {
-        is_error = true;
-        stop_reason = Some("shutdown_error".into());
+        verdict.is_error = true;
+        verdict.stop_reason = Some("shutdown_error".into());
     }
+    emit_turn_end(
+        turn_tracker,
+        model,
+        latest_usage.as_ref(),
+        initial_usage.as_ref(),
+        new_conversation,
+        verdict,
+        event_tx,
+    );
+
+    TurnResult::Complete { queued }
+}
+
+/// How a turn ended. The turn loop records into it, and [`emit_turn_end`]
+/// reports it once to both the turn metrics and the transcript's terminal
+/// frame, so the two never disagree.
+#[derive(Debug, Default)]
+struct TurnVerdict {
+    stop_reason: Option<String>,
+    is_error: bool,
+    /// Steps seen this turn as tool calls, by trajectory and index. A step's
+    /// terminal update can be sparse (only identity and `errorMessage`, so it
+    /// carries no tool payload), and `Step::update` is that latest update, so
+    /// a failure is attributed to its call by key. Only updates that carry
+    /// both a step index and a trajectory id are keyed: the assembler
+    /// defaults missing identity to step zero of the empty trajectory, which
+    /// would let an unkeyed main error inherit an unrelated call.
+    tool_steps: HashSet<(String, u32)>,
+}
+
+impl TurnVerdict {
+    /// Record a failure, keeping the first reason.
+    fn fail(&mut self, reason: &str) {
+        self.is_error = true;
+        self.stop_reason.get_or_insert_with(|| reason.to_string());
+    }
+
+    fn record_step(&mut self, step: &Step, main_trajectory: Option<&str>) {
+        let keyed = step.update.step_index.is_some()
+            && step
+                .update
+                .trajectory_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty());
+        let key = keyed.then(|| (step.trajectory_id.clone(), step.step_index));
+        let direct = is_tool_call(step);
+        if let (true, Some(key)) = (direct, &key) {
+            self.tool_steps.insert(key.clone());
+        }
+        let tool = direct || key.is_some_and(|key| self.tool_steps.contains(&key));
+        if step_fails_turn(step, main_trajectory, tool) {
+            self.fail("step_error");
+        }
+    }
+
+    /// Record a main-trajectory state update; `true` when it ends the turn.
+    /// The main trajectory's own error is the authoritative turn failure,
+    /// even when no error step preceded it.
+    fn record_main_trajectory(&mut self, update: &TrajectoryStateUpdate) -> bool {
+        if trajectory_failed(update) {
+            self.fail("trajectory_error");
+        }
+        match update.state {
+            Some(TrajectoryStateUpdateState::FullyIdle) => {
+                if let Some(reason) = &update.stop_reason {
+                    self.stop_reason = Some(reason.as_str().to_string());
+                }
+                true
+            }
+            Some(TrajectoryStateUpdateState::Cancelled) => {
+                self.is_error = true;
+                self.stop_reason = Some("cancelled".to_string());
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Report the turn's end: its metrics and the terminal transcript frame, both
+/// from the same verdict.
+fn emit_turn_end(
+    turn_tracker: &mut TurnTracker,
+    model: String,
+    latest_usage: Option<&UsageMetadata>,
+    initial_usage: Option<&UsageMetadata>,
+    new_conversation: bool,
+    verdict: TurnVerdict,
+    event_tx: &mpsc::UnboundedSender<IoEvent>,
+) {
     finalize_turn_metrics(
         turn_tracker,
         &model,
-        latest_usage.as_ref(),
-        initial_usage.as_ref(),
-        stop_reason.clone(),
-        is_error,
+        latest_usage,
+        initial_usage,
+        verdict.stop_reason.clone(),
+        verdict.is_error,
         event_tx,
     );
     emit_antigravity_event(
@@ -324,17 +397,57 @@ async fn run_turn(
         value_or_null(AntigravityTurnCompleted {
             frame_type: "antigravity_turn_completed",
             model,
-            stop_reason,
-            is_error,
-            thinking_tokens: turn_thinking_tokens(
-                latest_usage.as_ref(),
-                initial_usage.as_ref(),
-                new_conversation,
-            ),
+            stop_reason: verdict.stop_reason,
+            is_error: verdict.is_error,
+            thinking_tokens: turn_thinking_tokens(latest_usage, initial_usage, new_conversation),
         }),
     );
+}
 
-    TurnResult::Complete { queued }
+/// Whether a step's error fails the turn: only an error step of the main
+/// conversation does. A failed tool call is the call's outcome, shown on its
+/// card, and the model can recover from it, as with Claude and Codex.
+/// `tool_call` says whether this step is a call, from its payload now or
+/// earlier in the turn: an update carrying an error object classifies as
+/// `Error` even alongside the tool's payload, and a sparse terminal update
+/// carries no payload at all. A subagent's error is
+/// its own; the main trajectory reports whether the turn failed. A step
+/// without a trajectory id is treated as main so a genuine failure is kept.
+fn step_fails_turn(step: &Step, main_trajectory: Option<&str>, tool_call: bool) -> bool {
+    let failed = matches!(step.kind, StepKind::Error)
+        || matches!(step.state, StepUpdateState::Error)
+        || step.error_message.is_some();
+    let main = step.trajectory_id.is_empty()
+        || main_trajectory.is_none_or(|main| main == step.trajectory_id);
+    failed && main && !tool_call
+}
+
+/// Whether a main trajectory state update reports a failure.
+fn trajectory_failed(update: &TrajectoryStateUpdate) -> bool {
+    let present = |value: &Option<String>| value.as_deref().is_some_and(|s| !s.trim().is_empty());
+    present(&update.error) || present(&update.error_code)
+}
+
+fn is_tool_call(step: &Step) -> bool {
+    let update = &step.update;
+    !matches!(
+        step.kind,
+        StepKind::Message | StepKind::Finish | StepKind::Compaction | StepKind::Error
+    ) || update.run_command.is_some()
+        || update.view_file.is_some()
+        || update.edit_file.is_some()
+        || update.create_file.is_some()
+        || update.list_directory.is_some()
+        || update.search_directory.is_some()
+        || update.find_file.is_some()
+        || update.read_url_content.is_some()
+        || update.search_web.is_some()
+        || update.mcp_tool.is_some()
+        || update.custom_tool.is_some()
+        || update.invoke_subagent.is_some()
+        || update.generate_image.is_some()
+        || update.skill_lookup.is_some()
+        || update.run_workflow.is_some()
 }
 
 fn validate_cascade_id(expected: &str, actual: Option<&str>) -> Result<(), String> {
@@ -821,7 +934,7 @@ fn i64_from_u64(value: Option<u64>) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use antigravity_codes::protocol::{InitializeConversationResponse, StepUpdateState};
+    use antigravity_codes::protocol::InitializeConversationResponse;
 
     #[test]
     fn resumed_cumulative_usage_reports_only_this_turn_and_never_a_context_gauge() {
@@ -1018,6 +1131,222 @@ mod tests {
         let labels: Vec<_> = existing.into_iter().map(|pending| pending.text).collect();
         assert_eq!(labels, ["second", "third"]);
         assert!(incoming.is_empty());
+    }
+
+    fn fixture_frames(fixture: &str) -> Vec<serde_json::Value> {
+        let value: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        value
+            .get("frames")
+            .unwrap_or(&value)
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    /// Replay adapter frames through the SDK assembler and [`TurnVerdict`]
+    /// the way the turn loop does.
+    fn replay_verdict(frames: &[serde_json::Value], main: &str) -> TurnVerdict {
+        let mut assembler = StepAssembler::new(Some(main.into()));
+        let mut verdict = TurnVerdict::default();
+        for frame in frames {
+            match frame["event"].as_str() {
+                Some("step_update") => {
+                    let update: StepUpdate =
+                        serde_json::from_value(frame["update"].clone()).unwrap();
+                    let step = assembler.ingest(update);
+                    assert_eq!(format!("{:?}", step.kind), frame["step_kind"], "{frame}");
+                    verdict.record_step(&step, assembler.main_trajectory());
+                }
+                Some("trajectory_state_update") => {
+                    let update: TrajectoryStateUpdate =
+                        serde_json::from_value(frame.clone()).unwrap();
+                    let id = update.trajectory_id.as_deref().unwrap_or_default();
+                    if assembler.is_main(id) && verdict.record_main_trajectory(&update) {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        verdict
+    }
+
+    /// The turn metrics and the terminal frame [`emit_turn_end`] reports.
+    fn turn_end(verdict: TurnVerdict) -> (shared::TurnMetrics, serde_json::Value) {
+        let mut tracker = TurnTracker::new(uuid::Uuid::new_v4());
+        tracker.start(Instant::now(), chrono::Utc::now());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        emit_turn_end(
+            &mut tracker,
+            DEFAULT_MODEL.into(),
+            None,
+            None,
+            true,
+            verdict,
+            &tx,
+        );
+        let Ok(IoEvent::TurnMetricsReady(metrics)) = rx.try_recv() else {
+            panic!("metrics first");
+        };
+        let Ok(IoEvent::RawOutput(frame)) = rx.try_recv() else {
+            panic!("terminal frame second");
+        };
+        (*metrics, frame)
+    }
+
+    const MAIN: &str = "34496d539a0d82c89acaa1a6020e2158";
+    const ERROR_TURN: &str = "249a20d17003c7fbc1ddde3efa9e773e";
+    const RECOVERED: &str = include_str!(
+        "../../shared/tests/fixtures/provider_frames/antigravity/recovered_tool_failure.json"
+    );
+    const ERRORS: &str =
+        include_str!("../../shared/tests/fixtures/provider_frames/antigravity/errors.json");
+
+    #[test]
+    fn a_recovered_tool_failure_and_a_subagent_error_do_not_fail_the_turn() {
+        let verdict = replay_verdict(&fixture_frames(RECOVERED), MAIN);
+        assert!(!verdict.is_error);
+        assert_eq!(verdict.stop_reason.as_deref(), Some("STOP_REASON_END_TURN"));
+        let (metrics, frame) = turn_end(verdict);
+        assert!(!metrics.is_error);
+        assert_eq!(frame["is_error"], false);
+        assert_eq!(frame["stop_reason"], "STOP_REASON_END_TURN");
+        assert_eq!(metrics.stop_reason.as_deref(), Some("STOP_REASON_END_TURN"));
+    }
+
+    /// A step update frame as the adapter emits it, classified by `kind`.
+    fn step_frame(kind: &str, update: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({ "event": "step_update", "step_kind": kind, "update": update })
+    }
+
+    fn main_end_turn() -> serde_json::Value {
+        serde_json::json!({
+            "event": "trajectory_state_update",
+            "trajectory_id": MAIN,
+            "state": "STATE_FULLY_IDLE",
+            "stop_reason": "STOP_REASON_END_TURN",
+        })
+    }
+
+    #[test]
+    fn a_sparse_terminal_update_of_a_known_call_does_not_fail_the_turn() {
+        let active = step_frame(
+            "ViewFile",
+            serde_json::json!({
+                "trajectoryId": MAIN, "stepIndex": 3, "state": "STATE_ACTIVE",
+                "viewFile": { "absolutePathUri": "file:///repo/missing.rs" },
+            }),
+        );
+        let sparse_message = step_frame(
+            "Message",
+            serde_json::json!({
+                "trajectoryId": MAIN, "stepIndex": 3, "state": "STATE_ERROR",
+                "errorMessage": "no such file",
+            }),
+        );
+        let sparse_error = step_frame(
+            "Error",
+            serde_json::json!({
+                "trajectoryId": MAIN, "stepIndex": 3, "state": "STATE_ERROR",
+                "error": { "errorMessage": "no such file" },
+            }),
+        );
+        let bare_state = step_frame(
+            "Message",
+            serde_json::json!({ "trajectoryId": MAIN, "stepIndex": 3, "state": "STATE_ERROR" }),
+        );
+        for terminal in [sparse_message, sparse_error, bare_state] {
+            let frames = [active.clone(), terminal.clone(), main_end_turn()];
+            let verdict = replay_verdict(&frames, MAIN);
+            assert!(!verdict.is_error, "{terminal}");
+            assert_eq!(verdict.stop_reason.as_deref(), Some("STOP_REASON_END_TURN"));
+        }
+    }
+
+    #[test]
+    fn an_unkeyed_or_unassociated_main_error_still_fails_the_turn() {
+        // A call at step zero of the main trajectory must not lend its
+        // identity to an error that carries no step index or trajectory id,
+        // which the assembler would otherwise default to the same key.
+        let call = step_frame(
+            "RunCommand",
+            serde_json::json!({
+                "trajectoryId": MAIN, "stepIndex": 0, "state": "STATE_ACTIVE",
+                "runCommand": { "commandLine": "cargo test" },
+            }),
+        );
+        let unkeyed = step_frame(
+            "Message",
+            serde_json::json!({ "state": "STATE_ERROR", "errorMessage": "quota exceeded" }),
+        );
+        let verdict = replay_verdict(&[call, unkeyed], MAIN);
+        assert!(verdict.is_error);
+        assert_eq!(verdict.stop_reason.as_deref(), Some("step_error"));
+
+        // An error state alone, with neither optional diagnostic, on a main
+        // step that was never a call.
+        let bare_state = step_frame(
+            "Message",
+            serde_json::json!({ "trajectoryId": MAIN, "stepIndex": 5, "state": "STATE_ERROR" }),
+        );
+        let verdict = replay_verdict(&[bare_state, main_end_turn()], MAIN);
+        assert!(verdict.is_error);
+
+        // A direct tool payload is the call's own outcome even unkeyed.
+        let unkeyed_call = step_frame(
+            "Error",
+            serde_json::json!({
+                "state": "STATE_ERROR",
+                "error": { "errorMessage": "exit 1" },
+                "runCommand": { "commandLine": "false", "exitCode": 1 },
+            }),
+        );
+        let verdict = replay_verdict(&[unkeyed_call, main_end_turn()], MAIN);
+        assert!(!verdict.is_error);
+    }
+
+    #[test]
+    fn a_main_conversation_error_fails_the_turn_in_metrics_and_frame_alike() {
+        let errors = fixture_frames(ERRORS);
+        // The live API-key capture: its error step (003) and the main
+        // trajectory's own error (004) together, and each on its own.
+        for (frames, reason) in [
+            (
+                vec![errors[0].clone(), errors[1].clone(), errors[2].clone()],
+                "step_error",
+            ),
+            (vec![errors[0].clone(), errors[1].clone()], "step_error"),
+            (
+                vec![errors[0].clone(), errors[2].clone()],
+                "trajectory_error",
+            ),
+        ] {
+            let verdict = replay_verdict(&frames, ERROR_TURN);
+            assert!(verdict.is_error, "{frames:#?}");
+            assert_eq!(verdict.stop_reason.as_deref(), Some(reason));
+            let (metrics, frame) = turn_end(verdict);
+            assert!(metrics.is_error);
+            assert_eq!(frame["is_error"], true);
+            assert_eq!(frame["stop_reason"], reason);
+        }
+        let trajectory_only = TrajectoryStateUpdate {
+            error_code: Some("RESOURCE_EXHAUSTED".into()),
+            ..Default::default()
+        };
+        assert!(trajectory_failed(&trajectory_only));
+        assert!(!trajectory_failed(&TrajectoryStateUpdate {
+            error: Some(" ".into()),
+            ..Default::default()
+        }));
+        // A failed tool on its own trajectory is the call's outcome.
+        let tool_error = &serde_json::from_str::<serde_json::Value>(ERRORS).unwrap()[4];
+        let mut assembler = StepAssembler::new(Some("34496d539a0d82c89acaa1a6020e2158".into()));
+        let step = assembler.ingest(serde_json::from_value(tool_error["update"].clone()).unwrap());
+        assert!(!step_fails_turn(
+            &step,
+            assembler.main_trajectory(),
+            is_tool_call(&step)
+        ));
     }
 
     #[test]
