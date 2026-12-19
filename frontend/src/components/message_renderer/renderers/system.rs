@@ -3,7 +3,10 @@ use crate::components::turn_metrics_display::compact_labeled;
 use shared::fmt::format_duration;
 use yew::prelude::*;
 
-pub fn render_system_message(msg: &shared::SystemMessage, timestamp: Option<&str>) -> Html {
+pub fn render_system_message(
+    msg: &crate::claude_adapter::SystemMessage,
+    timestamp: Option<&str>,
+) -> Html {
     let subtype = msg.subtype.as_str();
 
     if is_compaction_beginning(msg) {
@@ -31,7 +34,7 @@ pub fn render_system_message(msg: &shared::SystemMessage, timestamp: Option<&str
     }
 
     let event = msg.as_known_system_event();
-    if let Some(claude_codes::io::KnownSystemEvent::ApiRetry(retry)) = &event {
+    if let Some(crate::claude_adapter::KnownSystemEvent::ApiRetry(retry)) = &event {
         // The CLI is already retrying. A second scheduled turn could duplicate work.
         if let Some(limit) = &retry.usage_limit {
             let kind = limit
@@ -50,7 +53,7 @@ pub fn render_system_message(msg: &shared::SystemMessage, timestamp: Option<&str
             };
         }
     }
-    if let Some(claude_codes::io::KnownSystemEvent::Informational(info)) = event {
+    if let Some(crate::claude_adapter::KnownSystemEvent::Informational(info)) = event {
         // Hook/provider text is untrusted plain text, never Markdown or HTML.
         let level = match info.level.as_str() {
             "error" => "error",
@@ -58,7 +61,7 @@ pub fn render_system_message(msg: &shared::SystemMessage, timestamp: Option<&str
             _ => "info",
         };
         let outcome = info.prompt_submit_outcome.as_ref().and_then(|outcome| {
-            use claude_codes::PromptSubmitOutcomeKind::*;
+            use crate::claude_adapter::PromptSubmitOutcomeKind::*;
             let kind = match outcome.kind.as_ref()? {
                 BlockedByHook => "Prompt blocked by hook",
                 StoppedByHook => "Prompt stopped by hook",
@@ -115,7 +118,7 @@ fn split_notice(content: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn is_compaction_beginning(msg: &shared::SystemMessage) -> bool {
+fn is_compaction_beginning(msg: &crate::claude_adapter::SystemMessage) -> bool {
     msg.as_status()
         .and_then(|status| status.status)
         .is_some_and(|status| status.as_str() == "compacting")
@@ -131,7 +134,7 @@ fn render_compaction_beginning() -> Html {
     }
 }
 
-fn render_compaction_completed(msg: &shared::SystemMessage) -> Html {
+fn render_compaction_completed(msg: &crate::claude_adapter::SystemMessage) -> Html {
     let compact = msg.as_compact_boundary();
     let summary_text = compact.as_ref().and_then(|c| c.summary.as_deref());
     let leaf_count = compact.as_ref().and_then(|c| c.leaf_message_count);
@@ -191,10 +194,10 @@ fn render_compaction_completed(msg: &shared::SystemMessage) -> Html {
     }
 }
 
-fn is_local_bash_task(task: Option<&shared::TaskStartedMessage>) -> bool {
+fn is_local_bash_task(task: Option<&crate::claude_adapter::TaskStartedMessage>) -> bool {
     matches!(
         task.and_then(|t| t.task_type.as_ref()),
-        Some(shared::TaskType::LocalBash)
+        Some(crate::claude_adapter::TaskType::LocalBash)
     )
 }
 
@@ -231,7 +234,10 @@ fn render_task_code(text: &str) -> Html {
     }
 }
 
-fn render_task_started(msg: &shared::SystemMessage, timestamp: Option<&str>) -> Html {
+fn render_task_started(
+    msg: &crate::claude_adapter::SystemMessage,
+    timestamp: Option<&str>,
+) -> Html {
     let task = msg.as_task_started();
     let description = task
         .as_ref()
@@ -249,8 +255,8 @@ fn render_task_started(msg: &shared::SystemMessage, timestamp: Option<&str>) -> 
         .as_ref()
         .and_then(|t| t.task_type.clone())
         .map(|tt| match tt {
-            shared::TaskType::LocalAgent => "Sub-agent",
-            shared::TaskType::LocalBash => "Background Bash",
+            crate::claude_adapter::TaskType::LocalAgent => "Sub-agent",
+            crate::claude_adapter::TaskType::LocalBash => "Background Bash",
             // Open enum (2.1.160): unrecognized task types render generically.
             _ => "Task",
         })
@@ -261,8 +267,10 @@ fn render_task_started(msg: &shared::SystemMessage, timestamp: Option<&str>) -> 
     let wake_label = task
         .as_ref()
         .filter(|t| {
-            matches!(t.task_type, Some(shared::TaskType::LocalAgent))
-                && t.accepts_messages != Some(false)
+            matches!(
+                t.task_type,
+                Some(crate::claude_adapter::TaskType::LocalAgent)
+            ) && t.accepts_messages != Some(false)
         })
         .and_then(|t| t.wakes_on_message)
         .map(|wakes| {
@@ -302,7 +310,10 @@ fn render_task_started(msg: &shared::SystemMessage, timestamp: Option<&str>) -> 
     }
 }
 
-fn render_task_notification(msg: &shared::SystemMessage, timestamp: Option<&str>) -> Html {
+fn render_task_notification(
+    msg: &crate::claude_adapter::SystemMessage,
+    timestamp: Option<&str>,
+) -> Html {
     let notif = msg.as_task_notification();
 
     let report = notif
@@ -325,7 +336,7 @@ fn render_task_notification(msg: &shared::SystemMessage, timestamp: Option<&str>
 
     let is_failed = matches!(
         notif.as_ref().map(|n| &n.status),
-        Some(shared::TaskStatus::Failed)
+        Some(crate::claude_adapter::TaskStatus::Failed)
     );
     let status_class = if is_failed { "failed" } else { "completed" };
 
@@ -388,7 +399,7 @@ fn render_task_notification(msg: &shared::SystemMessage, timestamp: Option<&str>
 /// the portal keys resume on the *next* system-init `session_id` rather than on
 /// this frame's `new_conversation_id` — that field matches no session and no
 /// transcript on disk (claude-codes #316), so it is deliberately not shown.
-pub fn render_conversation_reset(_msg: &shared::ConversationResetMessage) -> Html {
+pub fn render_conversation_reset(_msg: &crate::claude_adapter::ConversationResetMessage) -> Html {
     html! {
         <div class="claude-message compaction-message compact">
             <div class="message-header">
@@ -402,7 +413,7 @@ pub fn render_conversation_reset(_msg: &shared::ConversationResetMessage) -> Htm
 mod tests {
     use super::*;
 
-    fn system_message(json: serde_json::Value) -> shared::SystemMessage {
+    fn system_message(json: serde_json::Value) -> crate::claude_adapter::SystemMessage {
         serde_json::from_value(json).unwrap()
     }
 

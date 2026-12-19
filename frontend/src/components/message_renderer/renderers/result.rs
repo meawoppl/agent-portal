@@ -9,8 +9,8 @@ use yew::prelude::*;
 /// A human-readable phrase for why fast mode couldn't serve (#1475), shown in
 /// the result footer's "Fast off" tooltip. Unknown/novel reasons fall back to
 /// the raw code so nothing is silently swallowed.
-fn fast_mode_disabled_label(reason: &shared::FastModeDisabledReason) -> String {
-    use shared::FastModeDisabledReason as R;
+fn fast_mode_disabled_label(reason: &crate::claude_adapter::FastModeDisabledReason) -> String {
+    use crate::claude_adapter::FastModeDisabledReason as R;
     match reason {
         R::Free => "requires a paid plan",
         R::Preference => "turned off in preferences",
@@ -28,7 +28,7 @@ fn fast_mode_disabled_label(reason: &shared::FastModeDisabledReason) -> String {
 }
 
 pub fn render_result_message(
-    msg: &shared::ResultMessage,
+    msg: &crate::claude_adapter::ResultMessage,
     turn_metrics: Option<&shared::TurnMetrics>,
     on_claude_login: Option<Callback<()>>,
 ) -> Html {
@@ -220,7 +220,7 @@ mod transcript_metadata_tests {
 
     #[test]
     fn safety_stop_badge_is_optional_and_uses_the_reported_running_total() {
-        let mut result: shared::ResultMessage = serde_json::from_str(r#"{"subtype":"success","is_error":false,"duration_ms":0,"duration_api_ms":0,"num_turns":1,"session_id":"session","total_cost_usd":0,"safety_stops":3}"#).unwrap();
+        let mut result: crate::claude_adapter::ResultMessage = serde_json::from_str(r#"{"subtype":"success","is_error":false,"duration_ms":0,"duration_api_ms":0,"num_turns":1,"session_id":"session","total_cost_usd":0,"safety_stops":3}"#).unwrap();
         let text = super::super::visible_text(&render_result_message(&result, None, None));
         assert!(text.contains("safety stops: 3"));
         result.safety_stops = Some(0);

@@ -198,19 +198,9 @@ pub fn default_backend_url() -> &'static str {
     }
 }
 
-// Re-export claude-codes types for frontend message parsing
-pub use claude_codes::io::{ContentBlock, ImageSource, ImageSourceType, MediaType};
-
-// Re-export claude-codes output types for typed parsing.
-pub use claude_codes::io::{
-    AnthropicError, AssistantMessage, AssistantUsage, CommandLifecycleMessage,
-    CommandLifecycleState, ConversationResetMessage, RateLimitEvent, ResultMessage, ServerToolUse,
-    SystemMessage, SystemSubtype, TaskNotificationMessage, TaskProgressMessage, TaskStartedMessage,
-    TaskStatus, TaskType, TaskUsage,
-};
-pub use claude_codes::CacheCreationDetails;
+// Native consumers still read Claude output and use the shared compaction classifier.
+pub use claude_codes::io::{AssistantMessage, ResultMessage, SystemMessage, SystemSubtype};
 pub use claude_codes::ClaudeOutput;
-pub use claude_codes::FastModeDisabledReason;
 
 /// Returns true when a system message marks the END of a context compaction.
 ///

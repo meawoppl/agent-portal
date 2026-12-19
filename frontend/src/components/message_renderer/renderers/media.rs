@@ -17,7 +17,10 @@ const ALLOWED_IMAGE_MEDIA_TYPES: &[&str] = &[
     "image/svg+xml",
 ];
 
-pub(super) fn render_image_source(source: &shared::ImageSource, filename: Option<String>) -> Html {
+pub(super) fn render_image_source(
+    source: &crate::claude_adapter::ImageSource,
+    filename: Option<String>,
+) -> Html {
     if !ALLOWED_IMAGE_MEDIA_TYPES.contains(&source.media_type.as_str()) {
         return html! {
             <pre class="tool-result-content">
