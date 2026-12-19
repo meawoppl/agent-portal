@@ -34,7 +34,22 @@ pub async fn list(
     CurrentUserId(user): CurrentUserId,
 ) -> Result<Json<SessionAttentionResponse>, AppError> {
     let activity_state = state.clone();
-    state.with_db(move |conn| {
+    state
+        .with_db(move |conn| {
+            Ok(Json(SessionAttentionResponse {
+                sessions: attention_for_user(&activity_state, conn, user)?,
+            }))
+        })
+        .await
+}
+
+/// The attention rows `user` can see, shared by the REST endpoint and the
+/// pushed `ServerToClient::SessionAttention` snapshots.
+pub(crate) fn attention_for_user(
+    activity_state: &AppState,
+    conn: &mut crate::db::DbConnection,
+    user: Uuid,
+) -> Result<Vec<SessionAttention>, AppError> {
     let rows = diesel::sql_query("SELECT s.id AS session_id, a.reply_id, a.reply_at,
         COALESCE(a.preview, '') AS preview,
         COALESCE(a.generation > COALESCE(r.seen_generation, 0), FALSE) AS unread,
@@ -52,26 +67,23 @@ pub async fn list(
         WHERE s.status <> 'replaced' AND s.scheduled_task_id IS NULL AND NOT s.paused")
         .bind::<SqlUuid,_>(user).load::<AttentionRow>(conn)?;
     let ids: Vec<_> = rows.iter().map(|r| r.session_id).collect();
-    let activity = super::session_activity::session_activity_states(&activity_state, conn, &ids)?;
-    Ok(Json(SessionAttentionResponse {
-        sessions: rows
-            .into_iter()
-            .map(|r| SessionAttention {
-                session_id: r.session_id,
-                reply_id: r.reply_id,
-                reply_at: r.reply_at.map(|t| t.and_utc().to_rfc3339()),
-                preview: r.preview,
-                unread: r.unread,
-                needs_approval: r.needs_approval,
-                muted: r.muted,
-                working: activity.get(&r.session_id).is_some_and(|s| s.is_active()),
-                connected: activity_state
-                    .session_manager
-                    .is_proxy_connected(&r.session_id),
-            })
-            .collect(),
-    }))
-    }).await
+    let activity = super::session_activity::session_activity_states(activity_state, conn, &ids)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| SessionAttention {
+            session_id: r.session_id,
+            reply_id: r.reply_id,
+            reply_at: r.reply_at.map(|t| t.and_utc().to_rfc3339()),
+            preview: r.preview,
+            unread: r.unread,
+            needs_approval: r.needs_approval,
+            muted: r.muted,
+            working: activity.get(&r.session_id).is_some_and(|s| s.is_active()),
+            connected: activity_state
+                .session_manager
+                .is_proxy_connected(&r.session_id),
+        })
+        .collect())
 }
 
 pub async fn update(

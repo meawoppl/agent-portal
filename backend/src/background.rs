@@ -1004,7 +1004,9 @@ pub async fn broadcast_user_spend_updates(app_state: Arc<AppState>) {
     }
 }
 
+mod session_attention;
 mod session_lists;
+pub use session_attention::watch_session_attention;
 pub use session_lists::watch_session_lists;
 
 /// Purge expired device flow codes from the in-memory store

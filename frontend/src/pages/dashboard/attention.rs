@@ -1,4 +1,11 @@
-//! Account-scoped attention polling does not subscribe to background transcripts.
+//! Account-scoped attention does not subscribe to background transcripts.
+//!
+//! A connection whose user socket pushes `ServerToClient::SessionAttention`
+//! snapshots is never polled; its newest snapshot is applied whenever the page
+//! is visible. A connection without one (an older server, or a socket that is
+//! down) falls back to polling `GET /api/session-attention`. A poll answer that
+//! lands after the first snapshot is dropped, so it cannot overwrite newer
+//! pushed state.
 use super::PortalSession;
 use crate::{
     portal_client::{ConnId, PortalClient, SessionKey},
@@ -142,10 +149,24 @@ pub(super) fn use_attention(
     // Mutable snapshots keep long-lived timers from reading mount-time props.
     let latest = use_mut_ref(|| (sessions.clone(), focused));
     *latest.borrow_mut() = (sessions.clone(), focused);
+    let pushed = crate::hooks::use_client_websocket().session_attention;
+    let latest_pushed = use_mut_ref(HashMap::new);
+    *latest_pushed.borrow_mut() = pushed.clone();
+    {
+        let state = state.clone();
+        use_effect_with(pushed, move |pushed| {
+            if visible() {
+                for (conn, rows) in pushed {
+                    state.dispatch(Action::Received(*conn, (**rows).clone()));
+                }
+            }
+        });
+    }
     {
         let state = state.clone();
         let latest = latest.clone();
         let client_id = *client_id;
+        let latest_pushed = latest_pushed.clone();
         use_effect_with(portals.clone(), move |portals| {
             let cancelled = Rc::new(Cell::new(false));
             let busy = Rc::new(RefCell::new(HashSet::new()));
@@ -243,11 +264,21 @@ pub(super) fn use_attention(
                         return;
                     }
                     for portal in portals.clone() {
+                        // A hidden page defers pushed snapshots; apply the
+                        // newest one now that it is visible.
+                        if let Some(rows) = latest_pushed.borrow().get(&portal.conn()) {
+                            state.dispatch(Action::Received(portal.conn(), (**rows).clone()));
+                            continue;
+                        }
                         if !busy.borrow_mut().insert(portal.conn()) {
                             continue;
                         }
-                        let (state, busy, cancelled) =
-                            (state.clone(), busy.clone(), cancelled.clone());
+                        let (state, busy, cancelled, latest_pushed) = (
+                            state.clone(),
+                            busy.clone(),
+                            cancelled.clone(),
+                            latest_pushed.clone(),
+                        );
                         spawn_local(async move {
                             if cancelled.get() {
                                 busy.borrow_mut().remove(&portal.conn());
@@ -260,7 +291,11 @@ pub(super) fn use_attention(
                                 )
                                 .await;
                             busy.borrow_mut().remove(&portal.conn());
-                            if cancelled.get() {
+                            // A snapshot pushed while this poll was in flight
+                            // may be newer than its answer.
+                            if cancelled.get()
+                                || latest_pushed.borrow().contains_key(&portal.conn())
+                            {
                                 return;
                             }
                             state.dispatch(match result {

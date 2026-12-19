@@ -343,6 +343,7 @@ pub async fn run() -> anyhow::Result<()> {
         service_stats::broadcast_service_stats,
     );
     tokio::spawn(background::watch_session_lists(app_state.clone()));
+    tokio::spawn(background::watch_session_attention(app_state.clone()));
     background::spawn_periodic(
         &mut maintenance,
         "user spend broadcast task (every 30 seconds)",

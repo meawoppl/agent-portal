@@ -24,6 +24,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 mod agent_progress;
+mod attention_push;
 mod client_fanout;
 mod correlation;
 mod forward_plane;
@@ -203,6 +204,10 @@ pub struct SessionManager {
     /// (see `edit_stack_compaction.rs`).
     edit_stack_compaction:
         Arc<DashMap<SessionId, (edit_stack_compaction::CompactionPhase, std::time::Instant)>>,
+    /// Users owed an attention snapshot, and the wake for the watcher that
+    /// sends them (see `attention_push.rs`).
+    attention_resyncs: Arc<DashSet<Uuid>>,
+    attention_wake: Arc<tokio::sync::Notify>,
     /// Monotonic counter for connection generations (prevents stale cleanup).
     /// Shared by proxy and launcher registrations — uniqueness is all that
     /// matters, not contiguity per registry.
@@ -233,6 +238,8 @@ impl Default for SessionManager {
             scheduled_runs: Arc::new(DashMap::new()),
             lane_summaries: Arc::new(DashMap::new()),
             edit_stack_compaction: Arc::new(DashMap::new()),
+            attention_resyncs: Arc::new(DashSet::new()),
+            attention_wake: Arc::new(tokio::sync::Notify::new()),
             gen_counter: Arc::new(AtomicU64::new(1)),
         }
     }

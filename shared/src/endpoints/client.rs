@@ -336,6 +336,15 @@ pub enum ServerToClient {
     /// The authorized session list for this user should be fetched again.
     SessionListChanged,
 
+    /// This user's complete attention snapshot, the same rows as
+    /// `GET /api/session-attention`. Sent when it changes and after every
+    /// `Hello`, only to sockets that advertised
+    /// `CLIENT_CAPABILITY_SESSION_ATTENTION`. One backend task sends every
+    /// snapshot, so a socket receives them in the order they were taken.
+    SessionAttention {
+        sessions: Vec<crate::api::SessionAttention>,
+    },
+
     /// This user's working groups (membership or a lane status line) changed;
     /// fetch `GET /api/groups` again. Sent only to sockets that advertised
     /// `CLIENT_CAPABILITY_WORKING_GROUPS`.
