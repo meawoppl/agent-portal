@@ -6,6 +6,7 @@ use super::replay::replay_history;
 use super::session_manager::{outbound::Delivery, DedupVerdict, EnqueueInput, InputDeliveryState};
 use super::uploads::{handle_file_upload_chunk, handle_file_upload_start, PendingUpload};
 use super::{SessionId, SessionManager, WebClientSender};
+use crate::errors::AppError;
 use crate::handlers::session_access::is_session_mutator;
 use crate::AppState;
 use axum::extract::ws::{Message, Utf8Bytes, WebSocket};
