@@ -211,13 +211,10 @@ jobs:
   e2e-tests:
     name: E2E Tests
     runs-on: ubuntu-latest
-    # Dedicated job for DB-backed tests (#1209 item 1): the E2E harness plus the
-    # backend unit tests that need a real Postgres (messages/replay pagination,
-    # session-access). Kept separate from `Tests` so the main lane stays
-    # DB-free. The harness step runs first because it self-migrates the fresh
-    # Postgres; then run only the DB-gated lib test modules instead of the full
-    # backend lib suite, which already runs in the main `Tests` job.
+    # Exercise every backend test target against a fresh database. Cargo
+    # discovers new DB-backed tests without maintaining a filter allowlist.
     env:
+      REQUIRE_DB_TESTS: "1"
       DATABASE_URL: postgresql://claude_portal:dev_password_change_in_production@localhost:5432/claude_portal
     services:
       postgres:
@@ -247,42 +244,8 @@ jobs:
           cache-key: "e2e"
           protoc: "true"
 
-      - name: Run E2E harness (migrates the fresh Postgres)
-        run: cargo test -p backend --test harness
-
-      - name: Run DB-backed backend unit tests
-        run: |
-          cargo test -p backend --lib migration_tests
-          cargo test -p backend --lib handlers::messages::db_tests
-          cargo test -p backend --lib handlers::agent_follow::tests
-          cargo test -p backend --lib handlers::session_activity::tests
-          cargo test -p backend --lib handlers::auth::secret_verification::tests
-          cargo test -p backend --lib handlers::auth::identity::tests
-          cargo test -p backend --lib refresh_token_rotates_after_half_life
-          cargo test -p backend --lib approval_checks_deadline_without_polling
-          cargo test -p backend --lib secrets::auth::tests
-          cargo test -p backend --lib handlers::session_access::db_tests
-          cargo test -p backend --lib handlers::websocket::replay::replay_tests
-          cargo test -p backend --lib handlers::session_stop::tests
-          cargo test -p backend --lib handlers::working_groups::reminders::tests
-          cargo test -p backend --lib db::launch_receipts::tests
-          cargo test -p backend --lib db::session_lifecycle::tests
-          cargo test -p backend --lib db::jsonb::tests
-          cargo test -p backend --lib handlers::push::db_tests
-          cargo test -p backend --lib handlers::session_imports::tests
-          cargo test -p backend --test history_api
-          cargo test -p backend --lib handlers::forward_proxy::stt_access_tests
-          cargo test -p backend --lib handlers::websocket::registration::tests
-          cargo test -p backend --lib handlers::websocket::web_client_socket::queued_input_tests
-          cargo test -p backend --lib handlers::websocket::permissions::db_tests
-          cargo test -p backend --test rename_sessions
-          cargo test -p backend --lib handlers::dashboard_rpc::tests
-          cargo test -p backend --lib operational_stats_tests
-          cargo test -p backend --lib push::vapid::tests
-          # Vault authorization, archive cleanup and rollback fences need real SQL.
-          cargo test -p backend --lib secrets:: -- --test-threads=4
-          cargo test -p backend --lib handlers::websocket::message_handlers::secret_tests -- --test-threads=4
-          cargo test -p backend --lib handlers::websocket::web_client_socket::owner_redaction_tests -- --test-threads=4
+      - name: Run backend unit and integration tests with PostgreSQL
+        run: cargo test -p backend --lib --tests -- --test-threads=1
 
   build-binaries:
     name: ${{ matrix.job-name }}

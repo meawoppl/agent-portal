@@ -119,6 +119,10 @@ const TEST_POOL_MAX_SIZE: u32 = 48;
 /// same bounded set of connections — see the module docs for why that matters.
 pub fn shared_pool() -> Option<DbPool> {
     if std::env::var("DATABASE_URL").is_err() {
+        assert!(
+            std::env::var("REQUIRE_DB_TESTS").as_deref() != Ok("1"),
+            "DATABASE_URL must be set when REQUIRE_DB_TESTS=1"
+        );
         eprintln!("DATABASE_URL not set, skipping DB-backed test");
         return None;
     }
