@@ -17,7 +17,7 @@ pub(crate) fn session_activity_states(
     let connected: Vec<_> = session_ids
         .iter()
         .copied()
-        .filter(|id| app_state.session_manager.is_proxy_connected(&id))
+        .filter(|id| app_state.session_manager.is_proxy_connected(id))
         .collect();
     let mut states = persisted_activity_states(conn, &connected)?;
     for id in session_ids {

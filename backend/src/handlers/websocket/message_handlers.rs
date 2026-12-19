@@ -296,24 +296,22 @@ pub fn handle_agent_output(ctx: AgentOutputContext<'_>, frame: AgentOutputFrame)
             let phase = ctx
                 .session_manager
                 .edit_stack_compaction_turn_ended(session_id);
-            if effect.created_at.is_some() {
-                if ctx.session_key.is_some() {
-                    if phase == Some(CompactionPhase::AwaitingReminder) {
-                        release_edit_stack_after_reminder_timeout(
-                            ctx.db_pool.clone(),
-                            ctx.session_manager.clone(),
-                            session_id,
-                        );
-                    }
-                    if crate::handlers::edit_stack::try_send_next_pending_edit_stack_item(
-                        ctx.db_pool,
-                        ctx.session_manager,
+            if effect.created_at.is_some() && ctx.session_key.is_some() {
+                if phase == Some(CompactionPhase::AwaitingReminder) {
+                    release_edit_stack_after_reminder_timeout(
+                        ctx.db_pool.clone(),
+                        ctx.session_manager.clone(),
                         session_id,
-                    )
-                    .is_err()
-                    {
-                        warn!("Could not promote queued work after sanitized output commit");
-                    }
+                    );
+                }
+                if crate::handlers::edit_stack::try_send_next_pending_edit_stack_item(
+                    ctx.db_pool,
+                    ctx.session_manager,
+                    session_id,
+                )
+                .is_err()
+                {
+                    warn!("Could not promote queued work after sanitized output commit");
                 }
             }
         }
