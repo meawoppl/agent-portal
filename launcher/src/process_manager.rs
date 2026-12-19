@@ -48,7 +48,23 @@ where
         .unwrap_or_default()
 }
 
+/// Read a sidecar map for an update. Unlike [`load_sidecar_map`], an
+/// unreadable or corrupt file is an error: writing back a map that started
+/// empty would erase every other session's entry.
+fn read_sidecar_map<T>(path: &std::path::Path) -> anyhow::Result<HashMap<Uuid, T>>
+where
+    T: serde::de::DeserializeOwned,
+{
+    match std::fs::read_to_string(path) {
+        Ok(body) => Ok(serde_json::from_str(&body)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Persist a sidecar map as pretty JSON, creating the parent directory first.
+/// The map is written to a sibling temp file and renamed over the original,
+/// so a concurrent reader or a restart never sees a truncated file.
 fn save_sidecar_map<T>(path: &std::path::Path, map: &HashMap<Uuid, T>) -> std::io::Result<()>
 where
     T: serde::Serialize,
@@ -58,39 +74,60 @@ where
     }
     let body = serde_json::to_string_pretty(map)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(path, body)
+    let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+    std::fs::write(&temp, body)?;
+    std::fs::rename(&temp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temp);
+    })
+}
+
+// Session tasks run concurrently, so every sidecar read-modify-write holds
+// this lock; otherwise two updates race and the later save drops the other's
+// entry. One lock covers all the files: updates are rare and some touch two.
+static SIDECAR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_sidecars() -> anyhow::Result<std::sync::MutexGuard<'static, ()>> {
+    SIDECAR_LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Launcher sidecar lock poisoned"))
+}
+
+/// Apply `update` to the map at `path` under the sidecar lock and save it.
+fn update_sidecar_map<T, R>(
+    path: &std::path::Path,
+    update: impl FnOnce(&mut HashMap<Uuid, T>) -> anyhow::Result<R>,
+) -> anyhow::Result<R>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let _guard = lock_sidecars()?;
+    let mut map = read_sidecar_map(path)?;
+    let result = update(&mut map)?;
+    save_sidecar_map(path, &map)?;
+    Ok(result)
 }
 
 fn load_codex_threads() -> HashMap<Uuid, String> {
     load_sidecar_map(&codex_threads_path())
 }
 
-// All Codex map updates share a lock, including discoveries emitted by live
-// sessions. Atomic replacement keeps readers and restarts from seeing half JSON.
-static CODEX_MAP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 fn update_codex_thread_map(
     session_id: Uuid,
     thread_id: &str,
     importing: bool,
 ) -> anyhow::Result<()> {
-    let _guard = CODEX_MAP_LOCK
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Codex session map lock poisoned"))?;
+    let _guard = lock_sidecars()?;
     update_codex_thread_map_at(&codex_threads_path(), session_id, thread_id, importing)
 }
 
+/// Caller holds the sidecar lock: this updates two files together.
 fn update_codex_thread_map_at(
     path: &std::path::Path,
     session_id: Uuid,
     thread_id: &str,
     importing: bool,
 ) -> anyhow::Result<()> {
-    let mut map: HashMap<Uuid, String> = match std::fs::read_to_string(path) {
-        Ok(body) => serde_json::from_str(&body)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let mut map: HashMap<Uuid, String> = read_sidecar_map(path)?;
     if importing {
         if map
             .iter()
@@ -110,29 +147,12 @@ fn update_codex_thread_map_at(
         // older launchers. Imported contexts need the Portal reminder on their
         // first user input after resume; native history has never received it.
         let imports_path = path.with_file_name("codex_imports.json");
-        let mut imports: HashMap<Uuid, String> = match std::fs::read_to_string(&imports_path) {
-            Ok(body) => serde_json::from_str(&body)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
-            Err(e) => return Err(e.into()),
-        };
+        let mut imports: HashMap<Uuid, String> = read_sidecar_map(&imports_path)?;
         imports.insert(session_id, thread_id.to_owned());
-        save_codex_map_atomically(&imports_path, &imports)?;
+        save_sidecar_map(&imports_path, &imports)?;
     }
     map.insert(session_id, thread_id.to_owned());
-    save_codex_map_atomically(path, &map)
-}
-
-fn save_codex_map_atomically(
-    path: &std::path::Path,
-    map: &HashMap<Uuid, String>,
-) -> anyhow::Result<()> {
-    let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
-    save_sidecar_map(&temp, map)?;
-    if let Err(e) = std::fs::rename(&temp, path) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(e.into());
-    }
-    Ok(())
+    Ok(save_sidecar_map(path, &map)?)
 }
 
 pub(crate) fn bind_imported_codex_thread(session_id: Uuid, thread_id: &str) -> anyhow::Result<()> {
@@ -174,33 +194,31 @@ pub(crate) fn bind_restored_session(
             {
                 anyhow::bail!("This session's Claude conversation is no longer on this computer");
             }
-            let mut map = load_claude_conversations();
-            map.insert(session_id, conversation);
-            save_sidecar_map(&claude_conversations_path(), &map)?;
+            update_sidecar_map(&claude_conversations_path(), |map| {
+                map.insert(session_id, conversation);
+                Ok(())
+            })?;
         }
         shared::AgentType::Codex => {
-            let _guard = CODEX_MAP_LOCK
-                .lock()
-                .map_err(|_| anyhow::anyhow!("Codex session map lock poisoned"))?;
-            let path = codex_threads_path();
-            let mut map: HashMap<Uuid, String> = load_sidecar_map(&path);
-            let thread = match map.get(&session_id) {
-                Some(thread) => thread.clone(),
-                None => map.remove(&source_session_id).ok_or_else(|| {
-                    anyhow::anyhow!("This session's Codex thread is no longer on this computer")
-                })?,
-            };
-            map.insert(session_id, thread);
-            save_codex_map_atomically(&path, &map)?;
+            update_sidecar_map(&codex_threads_path(), |map: &mut HashMap<Uuid, String>| {
+                let thread = match map.get(&session_id) {
+                    Some(thread) => thread.clone(),
+                    None => map.remove(&source_session_id).ok_or_else(|| {
+                        anyhow::anyhow!("This session's Codex thread is no longer on this computer")
+                    })?,
+                };
+                map.insert(session_id, thread);
+                Ok(())
+            })?;
         }
         shared::AgentType::Muse | shared::AgentType::Antigravity => {
             anyhow::bail!("Only Claude and Codex sessions can be restored")
         }
     }
-    let mut restored: HashMap<Uuid, Uuid> = load_sidecar_map(&restored_sessions_path());
-    restored.insert(session_id, source_session_id);
-    save_sidecar_map(&restored_sessions_path(), &restored)?;
-    Ok(())
+    update_sidecar_map(&restored_sessions_path(), |restored| {
+        restored.insert(session_id, source_session_id);
+        Ok(())
+    })
 }
 
 pub(crate) fn load_codex_thread_id(session_id: Uuid) -> Option<String> {
@@ -275,9 +293,10 @@ fn reset_missing_conversation_at(
     path: &std::path::Path,
 ) -> anyhow::Result<()> {
     let native_id = Uuid::new_v4();
-    let mut map: HashMap<Uuid, Uuid> = load_sidecar_map(path);
-    map.insert(config.session_id, native_id);
-    save_sidecar_map(path, &map)?;
+    update_sidecar_map(path, |map| {
+        map.insert(config.session_id, native_id);
+        Ok(())
+    })?;
     config.resume = false;
     config.replaces_session_id = None;
     config.startup_notice = Some("The local agent conversation was missing. Started a fresh conversation while preserving this Portal session and its parent/child policy. Earlier native context is unavailable.".into());
@@ -287,12 +306,13 @@ fn reset_missing_conversation_at(
 
 fn make_claude_conversation_id_sink(session_id: Uuid) -> ClaudeConversationIdSink {
     std::sync::Arc::new(move |conversation_id: Uuid| {
-        let mut map = load_claude_conversations();
-        if map.get(&session_id) == Some(&conversation_id) {
+        if load_claude_conversation_id(session_id) == Some(conversation_id) {
             return;
         }
-        map.insert(session_id, conversation_id);
-        match save_sidecar_map(&claude_conversations_path(), &map) {
+        match update_sidecar_map(&claude_conversations_path(), |map| {
+            map.insert(session_id, conversation_id);
+            Ok(())
+        }) {
             Ok(()) => info!(
                 "Claude conversation for session {} recorded as {}",
                 session_id, conversation_id
@@ -1261,9 +1281,46 @@ mod live_id_tests {
 
 #[cfg(test)]
 mod sidecar_tests {
-    use super::{load_sidecar_map, save_sidecar_map};
+    use super::{load_sidecar_map, save_sidecar_map, update_sidecar_map};
     use std::collections::HashMap;
     use uuid::Uuid;
+
+    #[test]
+    fn concurrent_updates_keep_every_entry_and_leave_no_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversations.json");
+        let ids: Vec<Uuid> = (0..32).map(|_| Uuid::new_v4()).collect();
+        std::thread::scope(|scope| {
+            for id in &ids {
+                let path = &path;
+                scope.spawn(move || {
+                    update_sidecar_map(path, |map: &mut HashMap<Uuid, Uuid>| {
+                        map.insert(*id, *id);
+                        Ok(())
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        let map: HashMap<Uuid, Uuid> = load_sidecar_map(&path);
+        assert_eq!(map.len(), ids.len());
+        assert!(ids.iter().all(|id| map.get(id) == Some(id)));
+        let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(files.len(), 1, "temp files must be renamed away");
+    }
+
+    #[test]
+    fn an_update_never_overwrites_an_unreadable_map() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversations.json");
+        std::fs::write(&path, "{\"truncated").unwrap();
+        let result = update_sidecar_map(&path, |map: &mut HashMap<Uuid, Uuid>| {
+            map.insert(Uuid::new_v4(), Uuid::new_v4());
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"truncated");
+    }
 
     #[test]
     fn sidecar_map_round_trips_and_tolerates_missing_or_corrupt_files() {
