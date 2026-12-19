@@ -1,12 +1,12 @@
 //! Git branch / PR metadata detection and session update emission.
 
+pub(super) use crate::git_metadata::{
+    get_branch_info, get_open_prs, get_pr_url, GitMetadataState, GitRefreshTrigger,
+};
+pub use crate::git_metadata::{get_git_branch, get_repo_url};
 use claude_codes::io::ContentBlock;
 use claude_codes::ClaudeOutput;
 use muse_codes::io::ToolResult;
-pub(super) use session_lib::git_metadata::{
-    get_branch_info, get_open_prs, get_pr_url, GitMetadataState, GitRefreshTrigger,
-};
-pub use session_lib::git_metadata::{get_git_branch, get_repo_url};
 use shared::ProxyToServer;
 use tracing::{debug, error};
 use uuid::Uuid;

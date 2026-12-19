@@ -1592,15 +1592,11 @@ dependencies = [
 name = "claude-session-lib"
 version = "2.15.20"
 dependencies = [
- "anyhow",
  "base64 0.22.1",
  "chrono",
  "chrono-tz",
  "claude-codes",
  "directories",
- "futures-util",
- "hostname",
- "muse-codes",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -1608,11 +1604,9 @@ dependencies = [
  "shared",
  "tempfile",
  "tokio",
- "tokio-tungstenite 0.28.0",
  "tracing",
  "uuid",
  "which",
- "ws-bridge",
 ]
 
 [[package]]
@@ -7192,6 +7186,7 @@ dependencies = [
  "claude-codes",
  "directories",
  "futures-util",
+ "hostname",
  "libc",
  "listeners",
  "muse-codes",

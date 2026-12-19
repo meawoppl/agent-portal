@@ -2,17 +2,13 @@
 name = "claude-session-lib"
 version.workspace = true
 edition.workspace = true
-description = "Claude Code backend for session-lib (ClaudeAgent + claude_io_task), plus the proxy_session connection loop."
+description = "Claude Code backend for session-lib (ClaudeAgent + claude_io_task)."
 license = "MIT"
 
 [dependencies]
 session-lib = { path = "../session-lib" }
 shared = { path = "../shared" }
 claude-codes = { workspace = true, features = ["async-client", "auth"] }
-# Types only (no async-client): the proxy session routes muse output too, and
-# its git-signal detection deserializes muse's typed `tool.result` payload
-# rather than poking at JSON field names.
-muse-codes = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -20,18 +16,11 @@ uuid = { workspace = true }
 chrono = { workspace = true, features = ["clock"] }
 chrono-tz = { workspace = true }
 tracing = { workspace = true }
-anyhow = { workspace = true }
 base64 = { workspace = true }
-hostname = { workspace = true }
 which = "8.0.0"
-ws-bridge = { workspace = true, features = ["native-client"] }
 rand = { workspace = true }
 directories = { workspace = true }
 tempfile = "3.27.0"
-
-[dev-dependencies]
-futures-util = "0.3"
-tokio-tungstenite = "0.28"
 
 [lints]
 workspace = true

@@ -6,8 +6,8 @@ use super::{
     connect_to_backend, get_git_branch, get_repo_url, hostname_or_unknown, register_session,
     run_message_loop, ConnectionResult, PortalInput, ProxySessionConfig, RegisterError,
 };
+use crate::{agent::Agent, output_buffer::PendingOutputBuffer, session::Session};
 use anyhow::Result;
-use session_lib::{agent::Agent, output_buffer::PendingOutputBuffer, session::Session};
 use shared::ProxyToServer;
 use std::{
     sync::{atomic::AtomicBool, Arc},

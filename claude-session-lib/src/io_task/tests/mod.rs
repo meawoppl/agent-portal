@@ -1,4 +1,5 @@
 use super::*;
+use session_lib::proxy_session::claude_frames::automated_user_echo_value;
 
 #[cfg(unix)]
 #[tokio::test]

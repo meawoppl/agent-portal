@@ -1,5 +1,5 @@
 // Re-export library types used by main.rs and shim.rs
-pub use claude_session_lib::proxy_session::*;
+pub use session_lib::proxy_session::*;
 
 // ---------------------------------------------------------------------------
 // Shim-mode WebSocket reader.

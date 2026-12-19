@@ -45,22 +45,6 @@ pub fn claude_transcript_id(session_id: Uuid, conversation_id: Option<Uuid>) -> 
     conversation_id.unwrap_or(session_id)
 }
 
-/// The rotated conversation id carried by a frame, or `None` while claude is
-/// still on the portal session's own id.
-///
-/// This is the *capture* half of the `/clear` handoff, the counterpart to
-/// [`claude_transcript_id`]'s *use* half. `/clear` makes the same claude process
-/// re-init onto a new conversation, and from that point every frame carries the
-/// new id — which is the successor identity. Deliberately reads the frame's own
-/// `session_id` and **not** the `conversation_reset` frame's
-/// `new_conversation_id`: that field was measured live (claude-codes #316) to
-/// match no session and no transcript on disk, and is never referenced again.
-pub fn diverged_conversation_id(frame_session_id: Option<&str>, portal_id: Uuid) -> Option<Uuid> {
-    frame_session_id
-        .and_then(|id| Uuid::parse_str(id).ok())
-        .filter(|id| *id != portal_id)
-}
-
 /// Classify the resume target for `session_id` in `working_directory`, resolving
 /// the home directory via `directories::BaseDirs`.
 pub fn claude_transcript_status(working_directory: &Path, session_id: Uuid) -> TranscriptStatus {
@@ -97,6 +81,7 @@ fn status_in_home(home: &Path, working_directory: &Path, session_id: Uuid) -> Tr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use session_lib::proxy_session::claude_frames::diverged_conversation_id;
 
     /// The `/clear` handoff, walked end to end over the frame sequence measured
     /// live in claude-codes #316: init on the portal id, a `conversation_reset`
