@@ -21,7 +21,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 mod authorization;
-use authorization::{OutboundAuthorization, LINKED_RECHECK_INTERVAL};
+use authorization::{authorize_linked_outbound, OutboundAuthorization, LINKED_RECHECK_INTERVAL};
 
 struct BrowserWriter {
     sink: SplitSink<WebSocket, Message>,
@@ -136,8 +136,7 @@ fn redact_outbound(
     frame: &ServerToClient,
     (viewer_rules, owner_rules): OutboundRules,
 ) -> Result<ServerToClient, crate::errors::AppError> {
-    use crate::errors::AppError;
-    let mut value = serde_json::to_value(frame)
+        let mut value = serde_json::to_value(frame)
         .map_err(|_| AppError::ServiceUnavailable("Content redaction unavailable"))?;
     viewer_rules.redact_transport_json(&mut value);
     if let Some(rules) = owner_rules {
@@ -229,8 +228,7 @@ fn redact_history(
     rules: Option<OutboundRules>,
     json: String,
 ) -> Result<String, crate::errors::AppError> {
-    use crate::errors::AppError;
-    let Some((viewer_rules, owner_rules)) = rules else {
+        let Some((viewer_rules, owner_rules)) = rules else {
         return Ok(json);
     };
     let error = |_| AppError::ServiceUnavailable("History redaction unavailable");
@@ -313,7 +311,7 @@ pub async fn handle_web_client_socket(
                 }
             }
             _ = recheck.tick(), if linked.is_some() => {
-                if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), true, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { lifetime.reason = "auth"; break; }
+                if authorize_linked_outbound(linked.as_ref(), &app_state, &mut outbound_auth, true).await.is_err() { lifetime.reason = "auth"; break; }
             }
             replayed = async {
                 match pending_replay.as_mut() {
@@ -323,7 +321,7 @@ pub async fn handle_web_client_socket(
             }, if pending_replay.is_some() => {
                 match replayed {
                     Some(Ok(msg)) => {
-                        if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), false, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { lifetime.reason = "auth"; break; }
+                        if authorize_linked_outbound(linked.as_ref(), &app_state, &mut outbound_auth, false).await.is_err() { lifetime.reason = "auth"; break; }
                         let Some(msg) = with_socket_redaction(&app_state, verified_session_id, |checked| {
                             redact_history(scoped_rules(checked, user_id), msg)
                         }).await else { break; };
@@ -345,7 +343,7 @@ pub async fn handle_web_client_socket(
                 if matches!(frame, ServerToClient::WorkingGroupsChanged) && !working_group_updates {
                     continue;
                 }
-                if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), false, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { lifetime.reason = "auth"; break; }
+                if authorize_linked_outbound(linked.as_ref(), &app_state, &mut outbound_auth, false).await.is_err() { lifetime.reason = "auth"; break; }
                 let Some(msg) = with_socket_redaction(&app_state, frame_session(verified_session_id, frame), |checked| {
                     let binding = verified_session_id.map(|id| (id, checked.owner, checked.catalog.generation));
                     sanitize_delivery(scoped_rules(checked, user_id), msg, &mut stream_redaction, binding)
@@ -359,7 +357,13 @@ pub async fn handle_web_client_socket(
                         let Some(client_msg) = with_socket_redaction(&app_state, None, |checked| {
                             crate::secrets::redaction::sanitize_for_user(&checked.catalog.scoped_for(user_id), client_msg)
                         }).await else { break; };
-                        if linked.as_ref().is_some_and(|auth| auth.authorize(&app_state, crate::handlers::federation::message_scope(&client_msg)).is_err()) { lifetime.reason = "auth"; break; }
+                        if let Some(auth) = &linked {
+                            let scope = crate::handlers::federation::message_scope(&client_msg);
+                            if auth.authorize_off_thread(&app_state, scope).await.is_err() {
+                                lifetime.reason = "auth";
+                                break;
+                            }
+                        }
                         // Negotiate inline: a rejection must reach the socket before
                         // closing, and no later pipelined mutation may dispatch.
                         let version = match &client_msg {

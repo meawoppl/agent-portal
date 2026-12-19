@@ -154,10 +154,29 @@ fn authenticate_for_refresh(
 impl LinkedAuth {
     pub fn authorize(&self, state: &AppState, required: TokenScope) -> Result<(), AppError> {
         let mut conn = state.conn()?;
+        self.authorize_with_conn(&mut conn, required)
+    }
+
+    pub(crate) async fn authorize_off_thread(
+        &self,
+        state: &AppState,
+        required: TokenScope,
+    ) -> Result<(), AppError> {
+        let auth = self.clone();
+        state
+            .with_db(move |conn| auth.authorize_with_conn(conn, required))
+            .await
+    }
+
+    fn authorize_with_conn(
+        &self,
+        conn: &mut PgConnection,
+        required: TokenScope,
+    ) -> Result<(), AppError> {
         let token = proxy_auth_tokens::table
             .find(self.token_id)
-            .first::<ProxyAuthToken>(&mut conn)?;
-        let live = validate_row(&mut conn, &token)?;
+            .first::<ProxyAuthToken>(conn)?;
+        let live = validate_row(conn, &token)?;
         if live.grant_id != self.grant_id
             || live.user_id != self.user_id
             || live.client_origin != self.client_origin
