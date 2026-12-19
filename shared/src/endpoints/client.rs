@@ -157,6 +157,24 @@ pub enum ClientToServer {
         capabilities: Vec<String>,
     },
 
+    /// Open a session stream on a socket that negotiated session subscriptions.
+    Subscribe {
+        subscription_id: Uuid,
+        session_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replay_after: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resuming: bool,
+    },
+    Unsubscribe {
+        subscription_id: Uuid,
+    },
+    /// Only session-scoped commands can be sent inside this envelope.
+    Session {
+        subscription_id: Uuid,
+        message: Box<ClientToServer>,
+    },
+
     /// Register to receive updates for a session
     Register(RegisterFields),
 
@@ -200,7 +218,9 @@ pub enum ClientToServer {
 
     /// Schedule a one-shot continuation that was detected by the proxy after
     /// Claude reported a hard session limit.
-    ScheduleLimitContinuation { continuation_id: Uuid },
+    ScheduleLimitContinuation {
+        continuation_id: Uuid,
+    },
 }
 
 /// Messages the backend sends to the frontend.
@@ -214,9 +234,26 @@ pub enum ServerToClient {
     /// Explicit result of browser protocol negotiation. Failure closes the socket.
     HelloAck {
         protocol_version: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<String>,
         success: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+    },
+
+    /// Registration result. An error affects only the requested subscription.
+    Subscribed {
+        subscription_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    Session {
+        subscription_id: Uuid,
+        message: Box<ServerToClient>,
+    },
+    SubscriptionEnded {
+        subscription_id: Uuid,
+        reason: String,
     },
 
     /// Output from Claude Code.

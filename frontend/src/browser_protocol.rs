@@ -93,6 +93,7 @@ fn handshake_frame(
         protocol_version,
         success,
         error,
+        ..
     } = frame
     {
         shared::protocol::check_protocol_version(Some(protocol_version), "server")
@@ -135,6 +136,7 @@ mod tests {
             let result = handshake_frame(
                 Some(Ok(ServerToClient::HelloAck {
                     protocol_version: major,
+                    capabilities: Vec::new(),
                     success,
                     error: None,
                 })),

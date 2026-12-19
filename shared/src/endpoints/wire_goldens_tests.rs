@@ -1124,6 +1124,7 @@ fn browser_hello_wire_contract() {
     assert_golden(
         &ServerToClient::HelloAck {
             protocol_version: 1,
+            capabilities: Vec::new(),
             success: true,
             error: None,
         },
@@ -1132,10 +1133,40 @@ fn browser_hello_wire_contract() {
     assert_golden(
         &ServerToClient::HelloAck {
             protocol_version: 1,
+            capabilities: Vec::new(),
             success: false,
             error: Some("Update the browser".into()),
         },
         json!({"type":"HelloAck","protocol_version":1,"success":false,"error":"Update the browser"}),
+    );
+}
+
+#[test]
+fn browser_session_subscription_wire_contract() {
+    let subscription_id = Uuid::nil();
+    let session_id = Uuid::from_u128(1);
+    assert_golden(
+        &ClientToServer::Subscribe {
+            subscription_id,
+            session_id,
+            replay_after: None,
+            resuming: false,
+        },
+        json!({"type":"Subscribe","subscription_id":subscription_id,"session_id":session_id}),
+    );
+    assert_golden(
+        &ClientToServer::Session {
+            subscription_id,
+            message: Box::new(ClientToServer::Interrupt),
+        },
+        json!({"type":"Session","subscription_id":subscription_id,"message":{"type":"Interrupt"}}),
+    );
+    assert_golden(
+        &ServerToClient::Subscribed {
+            subscription_id,
+            error: None,
+        },
+        json!({"type":"Subscribed","subscription_id":subscription_id}),
     );
 }
 

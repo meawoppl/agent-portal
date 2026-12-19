@@ -38,17 +38,20 @@ pub(super) fn replay_history(
     let (tx, rx) = tokio::sync::mpsc::channel(2);
     let pool = db_pool.clone();
     tokio::spawn(async move {
-        let result = stream_history_json(
-            &pool,
-            session_id,
-            replay_after,
-            initial_replay_limit,
-            |json| {
-                let tx = tx.clone();
-                async move { tx.send(Ok(json)).await.map_err(std::io::Error::other) }
-            },
-        )
-        .await;
+        let result = tokio::select! {
+            biased;
+            _ = tx.closed() => return,
+            result = stream_history_json(
+                &pool,
+                session_id,
+                replay_after,
+                initial_replay_limit,
+                |json| {
+                    let tx = tx.clone();
+                    async move { tx.send(Ok(json)).await.map_err(std::io::Error::other) }
+                },
+            ) => result,
+        };
         if let Err(error) = result {
             let _ = tx.send(Err(error)).await;
         }

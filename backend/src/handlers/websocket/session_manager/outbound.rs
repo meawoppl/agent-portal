@@ -174,6 +174,18 @@ impl<T> ConnReceiver<T> {
         self.in_flight = Some(permits);
         Some(value)
     }
+    pub(crate) fn poll_delivery(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Delivery<T>>> {
+        self.in_flight = None;
+        self.rx.poll_recv(cx).map(|queued| {
+            queued.map(|Queued { value, permits }| {
+                self.in_flight = Some(permits);
+                value
+            })
+        })
+    }
     pub fn try_recv(&mut self) -> Result<T, mpsc::error::TryRecvError>
     where
         T: Clone,
