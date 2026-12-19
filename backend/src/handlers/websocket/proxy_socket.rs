@@ -16,18 +16,7 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
-// A stripe covers the DB transition and the registry generation change.
-// Both paths already run on the blocking executor.
-fn lock_proxy_lifecycle(session_key: &uuid::Uuid) -> std::sync::MutexGuard<'static, ()> {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    const STRIPES: usize = 64;
-    static LOCKS: [std::sync::Mutex<()>; STRIPES] = [const { std::sync::Mutex::new(()) }; STRIPES];
-    let mut hash = DefaultHasher::new();
-    session_key.hash(&mut hash);
-    LOCKS[hash.finish() as usize % STRIPES]
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+use crate::db::session_lifecycle::lock_proxy_lifecycle;
 
 fn mark_proxy_disconnected(
     conn: &mut diesel::PgConnection,

@@ -101,6 +101,91 @@ pub fn spawn_periodic<S, F, Fut>(
     });
 }
 
+/// Transition stale `Active` candidates to `Disconnected`, serializing each
+/// candidate with `proxy_socket`'s register/disconnect paths via
+/// [`crate::db::session_lifecycle::lock_proxy_lifecycle`].
+///
+/// Acquires the per-session lifecycle stripe *before* checking
+/// `manager.is_proxy_connected` and borrowing a DB connection — matching the
+/// `lock_proxy_lifecycle(id) -> pool.get() -> SessionManager` lock order in
+/// `proxy_socket` so a concurrent re-registration that also writes `Active`
+/// cannot be clobbered back to `Disconnected` and pool exhaustion cannot
+/// deadlock.
+pub(crate) fn sweep_stale_active_sessions(
+    pool: &DbPool,
+    manager: &SessionManager,
+    candidate_ids: &[uuid::Uuid],
+) -> Vec<(uuid::Uuid, String)> {
+    let mut disconnected = Vec::new();
+    for &session_id in candidate_ids {
+        let _lifecycle = crate::db::session_lifecycle::lock_proxy_lifecycle(&session_id);
+        if manager.is_proxy_connected(&session_id) {
+            continue;
+        }
+        match pool.get() {
+            Ok(mut conn) => {
+                match crate::db::session_lifecycle::disconnect_if_active(&mut conn, session_id) {
+                    Ok(Some(session_name)) => disconnected.push((session_id, session_name)),
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::error!(
+                            session_id = %session_id,
+                            "Failed to mark stale session as disconnected: {e}"
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!(
+                    session_id = %session_id,
+                    "Failed to get DB connection for stale session cleanup: {e}"
+                );
+            }
+        }
+    }
+    disconnected
+}
+
+/// Promote demonstrably-live, unpaused `Disconnected` candidates back to
+/// `Active`, serializing each candidate with `proxy_socket` via
+/// [`crate::db::session_lifecycle::lock_proxy_lifecycle`] so a concurrent
+/// disconnect cannot be overwritten back to `Active`.
+pub(crate) fn reconcile_live_candidates(
+    pool: &DbPool,
+    manager: &SessionManager,
+    candidate_ids: &[uuid::Uuid],
+) -> usize {
+    let mut updated = 0;
+    for &session_id in candidate_ids {
+        let _lifecycle = crate::db::session_lifecycle::lock_proxy_lifecycle(&session_id);
+        if !manager.is_proxy_connected(&session_id) {
+            continue;
+        }
+        match pool.get() {
+            Ok(mut conn) => {
+                match crate::db::session_lifecycle::reconcile_live_disconnected(
+                    &mut conn, session_id,
+                ) {
+                    Ok(n) => updated += n,
+                    Err(e) => {
+                        tracing::error!(
+                            session_id = %session_id,
+                            "session status reconcile failed: {e}"
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!(
+                    session_id = %session_id,
+                    "Failed to get DB connection for session status reconcile: {e}"
+                );
+            }
+        }
+    }
+    updated
+}
+
 /// Deferred stale session cleanup: wait for proxies to reconnect before
 /// marking unreconnected sessions as disconnected. Without this grace
 /// period, a backend restart would immediately hide all sessions from the
@@ -121,74 +206,57 @@ pub fn spawn_stale_session_cleanup(
         );
         tokio::select! { biased; _ = cancel.cancelled() => return, _ = tokio::time::sleep(Duration::from_secs(RECONNECT_GRACE_SECS)) => {} }
 
-        let connected_keys: std::collections::HashSet<_> =
-            manager.registered_session_keys().into_iter().collect();
+        let result = tokio::task::spawn_blocking(move || {
+            let connected_keys: std::collections::HashSet<_> =
+                manager.registered_session_keys().into_iter().collect();
 
-        let Ok(mut conn) = pool.get() else {
-            tracing::error!("Failed to get DB connection for stale session cleanup");
-            return;
-        };
+            // Borrow and release the DB connection *before* acquiring any
+            // per-session lifecycle stripe to preserve lock ordering.
+            let active_ids: Vec<uuid::Uuid> = {
+                use diesel::prelude::*;
+                use schema::sessions;
+                let mut conn = pool.get()?;
+                sessions::table
+                    .filter(sessions::status.eq(shared::SessionStatus::Active.as_str()))
+                    .select(sessions::id)
+                    .load(&mut conn)?
+            };
 
-        use diesel::prelude::*;
-        use schema::sessions;
+            let candidate_ids: Vec<uuid::Uuid> = active_ids
+                .into_iter()
+                .filter(|id| !connected_keys.contains(id))
+                .collect();
 
-        let active_sessions: Vec<(uuid::Uuid, String)> = match sessions::table
-            .filter(sessions::status.eq(shared::SessionStatus::Active.as_str()))
-            .select((sessions::id, sessions::session_name))
-            .load(&mut conn)
-        {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::error!("Failed to query active sessions for cleanup: {}", e);
-                return;
+            if candidate_ids.is_empty() {
+                tracing::info!("No stale sessions to clean up after reconnect grace period");
+                return anyhow::Ok(Vec::new());
             }
-        };
 
-        // These were ACTIVE and lost their proxy across the grace period.
-        // Dispatch filters these candidates for unfinished work and deduplicates
-        // by accepted input. Keep the names to fill the notification payload.
-        let stale: Vec<(uuid::Uuid, String)> = active_sessions
-            .into_iter()
-            .filter(|(id, _)| !connected_keys.contains(id))
-            .collect();
+            anyhow::Ok(sweep_stale_active_sessions(&pool, &manager, &candidate_ids))
+        })
+        .await;
 
-        // Re-read the live set right before the write and drop anything that
-        // reconnected during the query window. Registration is the only writer
-        // that sets Active, and it is one-shot — so a proxy that registered
-        // between the snapshot above and this UPDATE would otherwise have its
-        // Active write clobbered back to Disconnected permanently (#1605). The
-        // `status.eq(Active)` guard on the UPDATE closes the remaining sliver:
-        // a row a concurrent registration flips can't be demoted here.
-        let reconnected: std::collections::HashSet<_> =
-            manager.registered_session_keys().into_iter().collect();
-        let stale: Vec<(uuid::Uuid, String)> = stale
-            .into_iter()
-            .filter(|(id, _)| !reconnected.contains(id))
-            .collect();
-
-        if stale.is_empty() {
-            tracing::info!("No stale sessions to clean up after reconnect grace period");
-            return;
-        }
-
-        let stale_ids: Vec<uuid::Uuid> = stale.iter().map(|(id, _)| *id).collect();
-
-        match crate::db::session_lifecycle::disconnect_stale_active(&mut conn, &stale_ids) {
-            Ok(disconnected) => {
-                tracing::info!(
-                    "Marked {} stale sessions as disconnected ({}s grace period elapsed)",
-                    disconnected.len(),
-                    RECONNECT_GRACE_SECS
-                );
-                for (session_id, session_name) in disconnected {
-                    notifications.emit(crate::push::NotificationEvent::SessionDisconnected {
-                        session_id,
-                        session_name,
-                    });
+        match result {
+            Ok(Ok(disconnected)) => {
+                if !disconnected.is_empty() {
+                    tracing::info!(
+                        "Marked {} stale sessions as disconnected ({}s grace period elapsed)",
+                        disconnected.len(),
+                        RECONNECT_GRACE_SECS
+                    );
+                    for (session_id, session_name) in disconnected {
+                        notifications.emit(crate::push::NotificationEvent::SessionDisconnected {
+                            session_id,
+                            session_name,
+                        });
+                    }
                 }
             }
+            Ok(Err(e)) => {
+                tracing::error!("Failed to query active sessions for cleanup: {}", e);
+            }
             Err(e) => {
-                tracing::error!("Failed to mark stale sessions as disconnected: {}", e);
+                tracing::error!("Stale session cleanup task panicked: {}", e);
             }
         }
     });
@@ -206,9 +274,9 @@ pub fn spawn_stale_session_cleanup(
 /// Promote-only by design: the demote direction (Active → Disconnected) is
 /// already handled correctly by the generation-guarded socket teardown and the
 /// startup sweep, and running it on a tick would both race those paths and
-/// re-fire `SessionDisconnected` pushes. This side only ever moves a
-/// demonstrably-live, unpaused session toward `Active`, so it cannot disturb
-/// `Replaced`, `paused`, or a genuinely-gone session.
+/// re-fire `SessionDisconnected` pushes. Each candidate is re-checked under
+/// [`crate::db::session_lifecycle::lock_proxy_lifecycle`], so this cannot
+/// disturb `Replaced`, `paused`, or a concurrently disconnecting session.
 pub async fn reconcile_session_status(app_state: Arc<AppState>) {
     let live: Vec<uuid::Uuid> = app_state.session_manager.registered_session_keys();
     if live.is_empty() {
@@ -216,19 +284,16 @@ pub async fn reconcile_session_status(app_state: Arc<AppState>) {
     }
 
     let pool = app_state.db_pool.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let mut conn = pool.get()?;
-        let updated = crate::db::session_lifecycle::reconcile_live_disconnected(&mut conn, &live)?;
-        anyhow::Ok(updated)
-    })
-    .await;
+    let manager = app_state.session_manager.clone();
+    let result =
+        tokio::task::spawn_blocking(move || reconcile_live_candidates(&pool, &manager, &live))
+            .await;
 
     match result {
-        Ok(Ok(n)) if n > 0 => {
+        Ok(n) if n > 0 => {
             tracing::info!("Reconciled {n} live session(s) from disconnected back to active");
         }
-        Ok(Ok(_)) => {}
-        Ok(Err(e)) => tracing::error!("session status reconcile failed: {e}"),
+        Ok(_) => {}
         Err(e) => tracing::error!("session status reconcile task panicked: {e}"),
     }
 }
@@ -1279,3 +1344,6 @@ mod archive_pending_sessions_db_tests;
 
 #[cfg(test)]
 mod retention_archive_hold_tests;
+
+#[cfg(test)]
+mod stale_sweep_race_tests;

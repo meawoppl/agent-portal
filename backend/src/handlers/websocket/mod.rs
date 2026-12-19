@@ -7,7 +7,7 @@ mod member_status;
 mod message_handlers;
 mod permissions;
 mod proxy_socket;
-mod registration;
+pub(crate) mod registration;
 mod replay;
 mod scheduled_report;
 mod session_manager;
