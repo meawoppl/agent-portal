@@ -1169,7 +1169,7 @@ impl Redactor {
                                     depth + 1,
                                 );
                             } else {
-                                child = serde_json::json!({});
+                                child = serde_json::Value::Object(Default::default());
                             }
                         }
                         "source" | "delivery" if context == EnvelopeContext::Metadata => {
