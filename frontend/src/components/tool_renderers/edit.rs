@@ -1,5 +1,5 @@
+use crate::components::tool_renderers::inputs::{EditInput, MultiEditInput, WriteInput};
 use serde_json::Value;
-use shared::{EditInput, MultiEditInput, WriteInput};
 use yew::prelude::*;
 
 use crate::components::diff::{DiffCard, DiffSource};

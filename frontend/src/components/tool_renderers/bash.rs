@@ -1,8 +1,8 @@
 use crate::components::markdown::linkify_urls;
 use crate::components::tool_renderers::extract_tool_input;
+use crate::components::tool_renderers::inputs::BashInput;
 use serde_json::Value;
 use shared::fmt::format_duration;
-use shared::BashInput;
 use yew::prelude::*;
 
 #[derive(Properties, PartialEq)]

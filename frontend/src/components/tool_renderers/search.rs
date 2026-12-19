@@ -1,5 +1,7 @@
+use crate::components::tool_renderers::inputs::{
+    GlobInput, GrepInput, WebFetchInput, WebSearchInput,
+};
 use serde_json::Value;
-use shared::{GlobInput, GrepInput, WebFetchInput, WebSearchInput};
 use yew::prelude::*;
 
 use crate::components::expandable::ExpandableText;

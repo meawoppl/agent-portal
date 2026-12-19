@@ -30,6 +30,7 @@ pub mod skip_permissions;
 pub mod sparkline;
 pub(crate) mod tool_card;
 mod tool_renderers;
+pub(crate) use tool_renderers::inputs as tool_input_views;
 pub(crate) mod turn_metrics_display;
 mod upload_notice;
 mod voice_input;
