@@ -518,7 +518,7 @@ impl<A: Agent> Session<A> {
             .filter(|p| {
                 p.request_id == request_id
                     && (self.config.agent_type == shared::AgentType::Codex
-                        && p.input.get("kind").and_then(|k| k.as_str()) == Some("humanCommand"))
+                        && shared::requires_fresh_human_decision(&p.input))
                         == response.human_decision.is_some()
             })
             .ok_or_else(|| SessionError::InvalidPermissionResponse(request_id.to_string()))?;

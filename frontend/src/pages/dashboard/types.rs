@@ -125,9 +125,11 @@ pub struct PendingPermission {
 }
 
 impl PendingPermission {
+    /// The backend's rule, applied to the raw input: decoding the whole
+    /// payload here would fail on any field a newer agent added and turn a
+    /// managed checkpoint into an ordinary prompt the backend can't accept.
     pub fn requires_fresh_human_decision(&self) -> bool {
-        serde_json::from_value::<shared::CodexPermissionInput>(self.input.clone())
-            .is_ok_and(|input| input.requires_fresh_human_decision())
+        shared::requires_fresh_human_decision(&self.input)
     }
 
     pub fn can_remember(&self) -> bool {
@@ -537,8 +539,12 @@ pub fn save_hidden_sessions(hidden: &HashSet<SessionKey>, user: Option<Uuid>) {
 /// compile time instead of silently falling through display code.
 pub fn format_permission_input(tool_name: &str, input: &serde_json::Value) -> String {
     // Codex-side: try to round-trip the typed envelope first. Closes #731.
+    // An unrecognised `tool` (a newer proxy, or a Claude input that happens to
+    // carry a `tool` field) falls through to the generic formatter.
     if let Ok(codex_input) = serde_json::from_value::<shared::CodexPermissionInput>(input.clone()) {
-        return format_codex_permission_input(&codex_input);
+        if codex_input != shared::CodexPermissionInput::Unknown {
+            return format_codex_permission_input(&codex_input);
+        }
     }
 
     format_claude_permission_input(tool_name, input)
@@ -614,7 +620,7 @@ fn format_codex_permission_input(input: &shared::CodexPermissionInput) -> String
             }
             if let Some(network) = network_approval_context {
                 details.push(format!(
-                    "Network destination: {} ({:?})",
+                    "Network destination: {} ({})",
                     network.host, network.protocol
                 ));
             }
@@ -634,6 +640,7 @@ fn format_codex_permission_input(input: &shared::CodexPermissionInput) -> String
             // typed pretty-print.
             pretty_input(input)
         }
+        C::Unknown => pretty_input(input),
     }
 }
 

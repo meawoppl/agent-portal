@@ -28,9 +28,9 @@ pub fn handle_permission_request(
         return;
     };
     let checkpoint = Uuid::new_v4();
-    // Treat even an incomplete humanCommand envelope as managed. A decode
-    // failure must never move a checkpoint onto the ordinary approval path.
-    let managed = input.get("kind").and_then(|v| v.as_str()) == Some("humanCommand");
+    // Same rule the browser uses to pick a managed response, so the pending
+    // row and the answer it receives can never disagree.
+    let managed = shared::requires_fresh_human_decision(&input);
     let snippet = permission_input_snippet(&input);
     let push_tool = tool_name.clone();
     let published = session_manager.with_permission_proxy(key, Some(socket), |proxy| {
