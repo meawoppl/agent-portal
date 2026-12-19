@@ -1,4 +1,6 @@
+mod step_view;
 use std::collections::HashMap;
+use step_view::parse_step_details;
 
 use serde_json::Value;
 use yew::prelude::*;
@@ -340,9 +342,9 @@ fn render_step_update(value: &Value) -> Html {
     let thinking = text(value, "thinking").filter(|s| shared::strings::is_non_empty(s));
     let step_kind = text(value, "step_kind").unwrap_or("Message");
     let error = text(value, "error_message").filter(|s| shared::strings::is_non_empty(s));
-    let mut update = parse_step_details(value);
-    let command = update.as_mut().and_then(|update| update.run_command.take());
-    let action = update.and_then(action_summary);
+    let step = parse_step_details(value).unwrap_or_default();
+    let command = step.command;
+    let action = step.action;
 
     html! {
         <>
@@ -401,43 +403,6 @@ fn render_trajectory_update(value: &Value) -> Html {
 fn render_unknown_event(value: &Value) -> Html {
     let display = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
     html! { <pre class="antigravity-action">{ display }</pre> }
-}
-
-fn parse_step_details(value: &Value) -> Option<antigravity_codes::protocol::StepUpdate> {
-    #[derive(serde::Deserialize)]
-    struct StepDetails {
-        update: antigravity_codes::protocol::StepUpdate,
-    }
-    serde_json::from_value::<StepDetails>(value.clone())
-        .ok()
-        .map(|details| details.update)
-}
-
-fn action_summary(update: antigravity_codes::protocol::StepUpdate) -> Option<String> {
-    if let Some(action) = update.read_url_content {
-        return match (
-            action.title.filter(|s| !s.is_empty()),
-            action.url.filter(|s| !s.is_empty()),
-        ) {
-            (Some(title), Some(url)) => Some(format!("fetch: {title} ({url})")),
-            (Some(title), None) => Some(format!("fetch: {title}")),
-            (None, Some(url)) => Some(format!("fetch: {url}")),
-            (None, None) => Some("fetch URL content".into()),
-        };
-    }
-    for (label, value) in [
-        ("view", update.view_file.and_then(|a| a.file_path)),
-        ("edit", update.edit_file.and_then(|a| a.file_path)),
-        ("create", update.create_file.and_then(|a| a.file_path)),
-        ("list", update.list_directory.and_then(|a| a.directory_path)),
-        ("search", update.search_directory.and_then(|a| a.query)),
-        ("find", update.find_file.and_then(|a| a.query)),
-    ] {
-        if let Some(value) = value.filter(|s| !s.is_empty()) {
-            return Some(format!("{label}: {value}"));
-        }
-    }
-    None
 }
 
 fn compact_state(state: &str) -> String {
@@ -556,7 +521,9 @@ mod typed_activity_tests {
         assert_eq!(step["is_final"], true);
         assert_eq!(text(step, "text"), Some("Search .github for binocle"));
         assert_eq!(
-            parse_step_details(step).and_then(action_summary).as_deref(),
+            parse_step_details(step)
+                .and_then(|step| step.action)
+                .as_deref(),
             Some("search: binocle")
         );
     }
@@ -722,7 +689,7 @@ mod typed_activity_tests {
         ] {
             assert_eq!(
                 parse_step_details(&serde_json::from_str(wire).unwrap())
-                    .and_then(action_summary)
+                    .and_then(|step| step.action)
                     .as_deref(),
                 Some("fetch: Reference (https://example.com)")
             );

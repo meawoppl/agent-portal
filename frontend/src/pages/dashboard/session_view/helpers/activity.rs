@@ -458,18 +458,6 @@ fn classify_antigravity_event(output: &str) -> Option<ActivityTag> {
     }
 }
 
-/// Typed envelope for the frontend's `muse_record` wire frame.
-/// The backend lifts `MuseRecord.payload_type` + `payload` into a `type:
-/// "muse_record"` envelope (`muse-session-lib/src/classifier.rs::to_event`);
-/// this mirrors that envelope without `serde_json::Value` pokes.
-#[derive(serde::Deserialize)]
-struct MuseActivityEnvelope {
-    #[serde(rename = "type")]
-    kind: String,
-    payload_type: String,
-    payload: serde_json::Value,
-}
-
 /// Map a Muse journal record to a cross-agent [`ActivityTag`] so the
 /// sparkline lights up on Muse sessions the same way it does on Claude/Codex.
 /// Muse emits ~100 `muse_record` JSON lines per turn; the reducer already
@@ -487,47 +475,13 @@ struct MuseActivityEnvelope {
 ///   → `Suppressed` (no tick, keeps the rail readable) — distinct from
 ///   returning `None` which would fall through to `Unknown` gray
 fn classify_muse_event(output: &str) -> Option<ActivityTag> {
-    let env = serde_json::from_str::<MuseActivityEnvelope>(output).ok()?;
-    if env.kind != "muse_record" {
-        return None;
-    }
-    let payload_type = env.payload_type;
-    let typed = muse_codes::MusePayload::from_parts(&payload_type, env.payload).ok()?;
-    match typed {
-        muse_codes::MusePayload::TaskStreamLinked(_) => Some(ActivityTag::Assistant),
-        muse_codes::MusePayload::TaskLifecycle(lc) => match lc.event {
-            muse_codes::TaskLifecycleEvent::Failed { .. }
-            | muse_codes::TaskLifecycleEvent::Rejected { .. }
-            | muse_codes::TaskLifecycleEvent::Cancelled { .. } => Some(ActivityTag::Error),
-            // `completed` is a task terminal but not a turn terminal — keep
-            // it as assistant-blue so the rail doesn't strobe orange on
-            // every tool-task; the turn's `run.terminal.completed` provides
-            // the single orange tick.
-            muse_codes::TaskLifecycleEvent::Completed { .. } => Some(ActivityTag::Assistant),
-            _ => Some(ActivityTag::Assistant),
-        },
-        muse_codes::MusePayload::ToolResult(tr) => match tr.outcome() {
-            Some("failure") => Some(ActivityTag::Error),
-            _ => Some(ActivityTag::Assistant),
-        },
-        muse_codes::MusePayload::RunTerminal(rt) => {
-            if rt.terminal == "completed" {
-                Some(ActivityTag::Result)
-            } else {
-                Some(ActivityTag::Error)
-            }
-        }
-        // Bookkeeping / streaming frames — no tick, distinct from "not a
-        // muse_record" (which returns None and falls through to Unknown gray).
-        muse_codes::MusePayload::ModelConfigured(_)
-        | muse_codes::MusePayload::RunStarted(_)
-        | muse_codes::MusePayload::RunUsage(_)
-        | muse_codes::MusePayload::CommandAccepted(_)
-        | muse_codes::MusePayload::SessionRunLinked(_)
-        | muse_codes::MusePayload::TurnInputUser(_)
-        | muse_codes::MusePayload::RunOutputDelta(_)
-        | muse_codes::MusePayload::Unknown { .. } => Some(ActivityTag::Suppressed),
-    }
+    use crate::components::muse_renderer::view::{classify_activity, MuseActivity};
+    Some(match classify_activity(output)? {
+        MuseActivity::Assistant => ActivityTag::Assistant,
+        MuseActivity::Error => ActivityTag::Error,
+        MuseActivity::Result => ActivityTag::Result,
+        MuseActivity::Suppressed => ActivityTag::Suppressed,
+    })
 }
 
 /// Map a Codex wire frame to a cross-agent [`ActivityTag`] so the sparkline

@@ -9,9 +9,11 @@
 //! renders it here — so a live turn's ~100 journal records read as one
 //! structural view instead of a hundred raw-JSON bubbles.
 
-use muse_codes::CommandResult;
+pub(crate) mod view;
+use view::{parse_command_result, CommandResult};
 use yew::prelude::*;
 
+#[cfg(test)]
 use crate::utils;
 
 use super::expandable::ExpandableText;
@@ -20,20 +22,6 @@ use super::tool_renderers::OUTPUT_PREVIEW_CHARS;
 pub mod task_tree;
 
 pub use task_tree::{TaskNode, TaskState, TaskTree};
-
-/// Recognize a command-execution `text` payload. Cheap guard first (only a JSON
-/// object can be one), then use muse-codes' provider-owned typed binding. The
-/// non-empty command guard prevents a stray future JSON blob from being drawn
-/// as a shell command.
-fn parse_command_result(text: &str) -> Option<CommandResult> {
-    let trimmed = text.trim_start();
-    if !trimmed.starts_with('{') {
-        return None;
-    }
-    serde_json::from_str::<CommandResult>(trimmed)
-        .ok()
-        .filter(|c| utils::is_non_blank(&c.command))
-}
 
 /// Render a muse command result via the shared [`CommandResultCard`] — the same
 /// green/collapsible treatment the Claude/Codex tool results use — rather than

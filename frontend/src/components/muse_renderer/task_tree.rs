@@ -212,10 +212,10 @@ impl TaskTree {
             }
             t if t.starts_with("task.lifecycle.") => self.apply_lifecycle(payload),
             "tool.result" => {
-                if let Ok(muse_codes::MusePayload::ToolResult(result)) =
-                    muse_codes::MusePayload::from_parts(payload_type, payload.clone())
-                {
-                    self.apply_tool_result(&result);
+                if let Some(outcome) = super::view::tool_outcome(payload) {
+                    if let Some(id) = self.tool_result_target(outcome.tool_name.as_deref()) {
+                        self.node_mut(&id).tool_results.push(outcome);
+                    }
                 }
             }
             "run.output.delta" => {
@@ -302,22 +302,6 @@ impl TaskTree {
                 }
             }
             _ => {}
-        }
-    }
-
-    fn apply_tool_result(&mut self, payload: &muse_codes::ToolResult) {
-        let outcome = ToolOutcome {
-            call_id: payload.call_id.clone(),
-            tool_name: payload.tool_name().map(str::to_string),
-            outcome: payload.outcome().map(str::to_string),
-            text: payload.text.clone(),
-            edit_path: payload
-                .edit_facts
-                .as_ref()
-                .and_then(|facts| str_field(facts, "path")),
-        };
-        if let Some(id) = self.tool_result_target(outcome.tool_name.as_deref()) {
-            self.node_mut(&id).tool_results.push(outcome);
         }
     }
 
