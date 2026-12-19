@@ -62,7 +62,7 @@ fn content_bearing_events_render_some_in_group() {
 fn app_server_reasoning_keeps_its_trace_and_lifecycle_id() {
     use super::super::events::codex_item_id;
     use super::super::CodexItem;
-    use codex_codes::protocol::ThreadItemPayload as AppServerThreadItem;
+    use crate::components::codex_renderer::app_view::ThreadItemPayload as AppServerThreadItem;
 
     let item: CodexItem = serde_json::from_str(
         r#"{"content":[],"id":"rs_9","summary":["first","second"],"type":"reasoning"}"#,

@@ -2,7 +2,7 @@
 //! available. Diagnostic JSON is capped while serializing, so a large payload
 //! never needs a second unbounded string just to build a preview.
 use super::tool_card::tool_card;
-use codex_codes::protocol::{
+use crate::components::codex_renderer::app_view::{
     DynamicToolCallOutputContentItem, FunctionCallOutputBody, FunctionCallOutputKind,
     GeneratedImageRef, SubAgentActivityKind, ThreadItemPayload,
 };
@@ -57,11 +57,11 @@ fn dynamic_output_preview(items: &[DynamicToolCallOutputContentItem]) -> String 
         .iter()
         .take(20)
         .map(|item| match item {
-            DynamicToolCallOutputContentItem::InputText { text } => Cow::Borrowed(text.as_str()),
-            DynamicToolCallOutputContentItem::InputImage { image_url } => {
+            DynamicToolCallOutputContentItem::Text { text } => Cow::Borrowed(text.as_str()),
+            DynamicToolCallOutputContentItem::Image { image_url } => {
                 Cow::Owned(format!("Image output ({} URL bytes)", image_url.len()))
             }
-            DynamicToolCallOutputContentItem::InputAudio { audio_url } => {
+            DynamicToolCallOutputContentItem::Audio { audio_url } => {
                 Cow::Owned(format!("Audio output ({} URL bytes)", audio_url.len()))
             }
         })

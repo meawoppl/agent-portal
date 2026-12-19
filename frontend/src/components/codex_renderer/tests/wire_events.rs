@@ -4,8 +4,8 @@
 use super::super::events::CodexUsage;
 use super::super::{codex_event_item_id, CodexEvent, CodexItem};
 use crate::components::agent_frame::{AgentFrameKind, AgentFrameRegistry};
-use codex_codes::io::items::{PatchChangeKind, ThreadItem};
-use codex_codes::protocol::ThreadItemPayload as AppServerThreadItem;
+use crate::components::codex_renderer::app_view::ThreadItemPayload as AppServerThreadItem;
+use crate::components::codex_renderer::exec_view::{PatchChangeKind, ThreadItem};
 
 // --- CodexEvent ↔ ThreadItem composition ---
 
@@ -175,7 +175,7 @@ fn event_item_completed_collab_agent_tool_call() {
     assert_eq!(agents_states.len(), 1);
     assert!(matches!(
         agents_states["019ed247-768f-7603-8c71-911fd841766e"].status,
-        codex_codes::protocol::CollabAgentStatus::PendingInit
+        crate::components::codex_renderer::app_view::CollabAgentStatus::PendingInit
     ));
     assert!(prompt.as_deref().unwrap().contains("main branch"));
 
@@ -365,7 +365,7 @@ fn normalized_image_keeps_portal_media_separate_from_provider_reference() {
     assert!(item.portal_media.as_ref().unwrap().uploaded);
     assert!(item.portal_media.as_ref().unwrap().image_id.is_some());
     assert!(
-        matches!(&item.payload, AppServerThreadItem::ImageGeneration { image: codex_codes::GeneratedImageRef::Inline { result }, .. } if result.is_empty())
+        matches!(&item.payload, AppServerThreadItem::ImageGeneration { image: crate::components::codex_renderer::app_view::GeneratedImageRef::Inline { result }, .. } if result.is_empty())
     );
 }
 
@@ -450,4 +450,45 @@ fn viewed_image_preserves_media_reference_and_reports_upload_outcome() {
     assert!(text.contains("View image"));
     assert!(text.contains("/tmp/fixture.png"));
     assert!(text.contains("Viewed image saved in the media message."));
+}
+
+#[test]
+fn future_items_keep_the_entire_wire_value_and_lifecycle_id() {
+    for stage in ["item.started", "item.updated", "item.completed"] {
+        for item in [
+            serde_json::json!({"id":"x", "type":"futureItem", "future":[1,2]}),
+            serde_json::json!({"id":"x", "type":"agentMessage", "phase":"futurePhase", "text":"kept"}),
+        ] {
+            let wire = serde_json::json!({"type":stage,"item":item});
+            let event: CodexEvent = serde_json::from_value(wire.clone()).unwrap();
+            assert!(!event.has_known_view());
+            assert_eq!(
+                super::super::codex_event_item_id(&event).as_deref(),
+                Some("x")
+            );
+            assert_eq!(serde_json::to_value(event).unwrap(), wire);
+        }
+    }
+}
+
+#[test]
+fn sdk_archived_and_live_items_decode_into_portal_views() {
+    let archived: codex_codes::io::items::ThreadItem = serde_json::from_value(
+        serde_json::json!({"type":"command_execution","id":"cmd","command":"pwd","status":"completed","aggregated_output":"/tmp","exit_code":0})
+    ).unwrap();
+    let archived = serde_json::to_value(archived).unwrap();
+    let view: CodexItem = serde_json::from_value(archived.clone()).unwrap();
+    assert!(matches!(
+        view,
+        CodexItem::Thread(ThreadItem::CommandExecution(_))
+    ));
+    assert_eq!(serde_json::to_value(view).unwrap(), archived);
+
+    let live: codex_codes::protocol::ThreadItem = serde_json::from_value(
+        serde_json::json!({"type":"contextCompaction","id":"ctx","startedAtMs":1000,"completedAtMs":1700})
+    ).unwrap();
+    let live = serde_json::to_value(live).unwrap();
+    let view: CodexItem = serde_json::from_value(live.clone()).unwrap();
+    assert!(matches!(view, CodexItem::AppServer(_)));
+    assert_eq!(serde_json::to_value(view).unwrap(), live);
 }

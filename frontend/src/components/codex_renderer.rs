@@ -1,8 +1,10 @@
-use codex_codes::{io::items::ThreadItem, protocol::ThreadItemPayload as AppServerThreadItem};
+use self::{app_view::ThreadItemPayload as AppServerThreadItem, exec_view::ThreadItem};
 use uuid::Uuid;
 use yew::prelude::*;
 
+pub(crate) mod app_view;
 mod events;
+pub(crate) mod exec_view;
 mod extended_items;
 mod hooks;
 
@@ -172,6 +174,9 @@ fn render_item(
 ) -> Option<Html> {
     let item = item?;
     match item {
+        CodexItem::Other(_) => {
+            Some(html! { <div class="tool-meta">{"Unrecognized Codex item"}</div> })
+        }
         CodexItem::Thread(item) => {
             render_thread_item(item, completed, session_id, bare_agent_message, None)
         }

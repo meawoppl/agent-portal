@@ -1063,10 +1063,15 @@ impl Redactor {
                     .get("payload_type")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned);
-                let muse_valid=tag=="muse_record"&&muse_tag.as_deref().is_some_and(known_muse_tag)&&object.get("payload").is_some_and(|payload|{
-                    let mut nodes=0;
-                    value_budget(payload,&mut nodes,0)&&matches!(muse_codes::MusePayload::from_parts(muse_tag.as_deref().unwrap_or_default(),payload.clone()),Ok(payload) if !matches!(payload,muse_codes::MusePayload::Unknown{..}))
-                });
+                let muse_valid = tag == "muse_record"
+                    && muse_tag.as_deref().is_some_and(|tag| {
+                        known_muse_tag(tag)
+                            && object.get("payload").is_some_and(|payload| {
+                                let mut nodes = 0;
+                                value_budget(payload, &mut nodes, 0)
+                                    && crate::provider::muse::known_payload(tag, payload)
+                            })
+                    });
                 let record_content = context == EnvelopeContext::Transport
                     && (object.contains_key("role") || object.contains_key("agent_type"));
                 let prior = std::mem::take(object);

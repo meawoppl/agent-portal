@@ -2,9 +2,9 @@
 //! no side effects. Cache/archive materialization happens only after the whole
 //! session/history transaction commits, so losing imports create no blobs.
 
+use crate::provider::codex::ImportedImage;
 use base64::Engine;
-use codex_codes::{GeneratedImageRef, ThreadItemPayload};
-use serde::{Deserialize, Serialize};
+
 use shared::api::{
     ImportedMessage, PreparedSessionImport, MAX_IMPORT_HISTORY_BYTES, MAX_IMPORT_MESSAGES,
 };
@@ -15,36 +15,6 @@ use uuid::Uuid;
 use crate::AppState;
 
 const MAX_IMPORT_IMAGES: usize = 128;
-
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
-enum EventKind {
-    #[serde(rename = "item.started")]
-    Started,
-    #[serde(rename = "item.updated")]
-    Updated,
-    #[serde(rename = "item.completed")]
-    Completed,
-}
-
-#[derive(Deserialize, Serialize)]
-struct ItemEvent {
-    #[serde(rename = "type")]
-    kind: EventKind,
-    item: codex_codes::protocol::ThreadItem,
-}
-#[derive(Serialize)]
-struct NormalizedEvent {
-    #[serde(rename = "type")]
-    kind: EventKind,
-    item: NormalizedItem,
-}
-#[derive(Serialize)]
-struct NormalizedItem {
-    #[serde(flatten)]
-    item: codex_codes::protocol::ThreadItem,
-    #[serde(rename = "portalMedia")]
-    media: CodexImageMedia,
-}
 
 pub(super) struct ImportMediaPlan {
     pub prepared: PreparedSessionImport,
@@ -103,30 +73,18 @@ impl ImportMediaPlan {
             }
             // A malformed known image must fail closed: never preserve the
             // original payload as a raw fallback containing its base64 bytes.
-            let Ok(mut event) = ItemEvent::deserialize(&message.content) else {
+            let Some(event) = ImportedImage::decode(&message.content) else {
                 message.content = metadata_failure();
                 messages.push(message);
                 continue;
             };
-            let ThreadItemPayload::ImageGeneration {
-                image, saved_path, ..
-            } = &mut event.item.payload
-            else {
-                message.content = metadata_failure();
-                messages.push(message);
-                continue;
-            };
-            let native_reference =
-                saved_path.is_some() || matches!(image, GeneratedImageRef::File { .. });
-            let inline = match image {
-                GeneratedImageRef::Inline { result } => std::mem::take(result),
-                GeneratedImageRef::File { .. } => String::new(),
-            };
+            let inline = &event.inline;
+            let native_reference = event.native_reference;
             let remaining = MAX_IMPORT_HISTORY_BYTES.saturating_sub(decoded_bytes);
             let can_expand = images.len() < MAX_IMPORT_IMAGES
                 && original_count.saturating_add(images.len()) < MAX_IMPORT_MESSAGES;
             let decoded = if can_expand {
-                decode_image(&inline, image_limit.min(remaining))
+                decode_image(inline, image_limit.min(remaining))
             } else {
                 Err("Imported image display budget exceeded; recover the asset in native Codex history.")
             };
@@ -158,11 +116,7 @@ impl ImportMediaPlan {
                         ..Default::default()
                     }
                 }
-                Err(_)
-                    if inline.is_empty()
-                        && !native_reference
-                        && matches!(event.kind, EventKind::Started) =>
-                {
+                Err(_) if inline.is_empty() && !native_reference && event.started() => {
                     CodexImageMedia::default()
                 }
                 Err(error) => CodexImageMedia {
@@ -170,13 +124,7 @@ impl ImportMediaPlan {
                     ..Default::default()
                 },
             };
-            message.content = serde_json::to_value(NormalizedEvent {
-                kind: event.kind,
-                item: NormalizedItem {
-                    item: event.item,
-                    media,
-                },
-            })?;
+            message.content = event.with_media(media)?;
             messages.push(message);
         }
         prepared.messages = messages;

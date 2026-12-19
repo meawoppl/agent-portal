@@ -5,9 +5,12 @@
 //! place:
 //! - [`SessionStatus::Replaced`] is strictly terminal — no lifecycle path
 //!   (`pause`, `resume`, `activate_on_registration`, `disconnect_if_active`,
-//!   `disconnect_stale_active`, `reconcile_live_disconnected`,
-//!   `record_launch_failure`, `claim_launch_lease`) may resurrect or mutate a
-//!   `Replaced` row.
+//!   `reconcile_live_disconnected`, `record_launch_failure`,
+//!   `claim_launch_lease`) may resurrect or mutate a `Replaced` row.
+//! - Paths that combine a `SessionManager` live-registry check/mutation with a
+//!   `sessions.status` transition (`proxy_socket` register/disconnect, startup
+//!   stale-session sweep, periodic live-session reconcile) serialize per
+//!   session via [`lock_proxy_lifecycle`].
 //! - Creation commits the session, fork metadata and owner membership together.
 //! - Tokens, websocket dispatch and queued input remain outside these
 //!   transactions: they involve live state and retain their existing
@@ -16,6 +19,25 @@ use crate::models::{NewSessionMember, NewSessionWithId, Session};
 use diesel::prelude::*;
 use shared::{SessionRole, SessionStatus};
 use uuid::Uuid;
+
+/// Per-session striped lock serializing `(sessions.status DB transition,
+/// SessionManager live-registry check/update)` across proxy registration,
+/// proxy disconnect, startup stale-session sweep, and periodic reconciliation.
+///
+/// **Lock-order invariant (deadlock freedom):** always acquire this stripe on a
+/// blocking thread *before* borrowing a DB connection from `DbPool` and never
+/// hold two stripes at once. All callers follow
+/// `lock_proxy_lifecycle(id) -> pool.get() -> SessionManager`.
+pub(crate) fn lock_proxy_lifecycle(session_id: &Uuid) -> std::sync::MutexGuard<'static, ()> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    const STRIPES: usize = 64;
+    static LOCKS: [std::sync::Mutex<()>; STRIPES] = [const { std::sync::Mutex::new(()) }; STRIPES];
+    let mut hash = DefaultHasher::new();
+    session_id.hash(&mut hash);
+    LOCKS[hash.finish() as usize % STRIPES]
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Pure transition rules for `sessions.status`, mirrored by the SQL guards in
 /// this module.
@@ -279,52 +301,20 @@ pub(crate) fn disconnect_if_active(
     .optional()
 }
 
-/// Bulk-transition stale `Active` sessions to `Disconnected` after startup
-/// reconnect grace elapses.
+/// Promote a single demonstrably-live, unpaused session from `Disconnected`
+/// back to `Active` during periodic status healing (#1605).
 ///
-/// Returns `(id, session_name)` only for rows that actually transitioned
-/// `Active -> Disconnected`, so callers never emit disconnect notifications
-/// for rows that were already disconnected or replaced concurrently.
-pub(crate) fn disconnect_stale_active(
-    conn: &mut PgConnection,
-    stale_ids: &[Uuid],
-) -> QueryResult<Vec<(Uuid, String)>> {
-    if stale_ids.is_empty() {
-        return Ok(Vec::new());
-    }
+/// Callers must hold [`lock_proxy_lifecycle`] and verify the proxy is still
+/// connected in `SessionManager` before calling so a concurrent disconnect
+/// cannot be overwritten back to `Active`. Also guarded against `Replaced`
+/// (via `status = Disconnected`) and `paused = true`.
+pub(crate) fn reconcile_live_disconnected(conn: &mut PgConnection, id: Uuid) -> QueryResult<usize> {
     use crate::schema::sessions;
     diesel::update(
         sessions::table
-            .filter(sessions::id.eq_any(stale_ids))
-            .filter(sessions::status.eq(SessionStatus::Active.as_str())),
-    )
-    .set((
-        sessions::status.eq(SessionStatus::Disconnected.as_str()),
-        sessions::updated_at.eq(diesel::dsl::now),
-    ))
-    .returning((sessions::id, sessions::session_name))
-    .load(conn)
-}
-
-/// Promote demonstrably-live, unpaused sessions from `Disconnected` back to
-/// `Active` during periodic status healing (#1605).
-///
-/// Promote-only and guarded against both `Replaced` (via `status = Disconnected`)
-/// and `paused = true` (so a concurrent stop/pause cannot be overwritten back
-/// to `Active` by a stale live snapshot).
-pub(crate) fn reconcile_live_disconnected(
-    conn: &mut PgConnection,
-    live_ids: &[Uuid],
-) -> QueryResult<usize> {
-    if live_ids.is_empty() {
-        return Ok(0);
-    }
-    use crate::schema::sessions;
-    diesel::update(
-        sessions::table
+            .find(id)
             .filter(sessions::status.eq(SessionStatus::Disconnected.as_str()))
-            .filter(sessions::paused.eq(false))
-            .filter(sessions::id.eq_any(live_ids)),
+            .filter(sessions::paused.eq(false)),
     )
     .set((
         sessions::status.eq(SessionStatus::Active.as_str()),
@@ -761,8 +751,7 @@ mod tests {
             assert_eq!(resume(conn, id)?, 0);
             assert_eq!(cancel_resume(conn, id)?, 0);
             assert_eq!(disconnect_if_active(conn, id)?, None);
-            assert!(disconnect_stale_active(conn, &[id])?.is_empty());
-            assert_eq!(reconcile_live_disconnected(conn, &[id])?, 0);
+            assert_eq!(reconcile_live_disconnected(conn, id)?, 0);
             assert_eq!(
                 record_launch_failure(conn, id)?,
                 LaunchFailureOutcome {
@@ -791,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn reconnect_pause_reconcile_stale_cleanup_and_launch_failure_semantics() {
+    fn reconnect_pause_reconcile_and_launch_failure_semantics() {
         let Some(pool) = shared_pool() else { return };
         let mut conn = pool.get().unwrap();
         conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
@@ -824,19 +813,12 @@ mod tests {
             assert_eq!(disconnect_if_active(conn, id)?, None);
 
             // Periodic live reconcile promotes unpaused Disconnected -> Active.
-            assert_eq!(reconcile_live_disconnected(conn, &[id])?, 1);
-            assert_eq!(reconcile_live_disconnected(conn, &[id])?, 0);
-
-            // Startup stale cleanup drops Active -> Disconnected and reports only transitioned rows.
-            let stale_other = insert_session(conn, owner.id, "already-replaced");
-            assert_eq!(mark_replaced(conn, stale_other.id)?, 1);
-            let dropped = disconnect_stale_active(conn, &[id, stale_other.id])?;
-            assert_eq!(dropped, vec![(id, "live-session".to_string())]);
-            assert!(disconnect_stale_active(conn, &[id])?.is_empty());
+            assert_eq!(reconcile_live_disconnected(conn, id)?, 1);
+            assert_eq!(reconcile_live_disconnected(conn, id)?, 0);
 
             // Pause blocks both bound proxy reattach AND periodic live reconcile.
             assert_eq!(pause(conn, id)?, 1);
-            assert_eq!(reconcile_live_disconnected(conn, &[id])?, 0);
+            assert_eq!(reconcile_live_disconnected(conn, id)?, 0);
             assert_eq!(activate_on_registration(conn, id, &reattach(false))?, 0);
 
             // Unbound reattach (explicit user/CLI attach) clears pause and activates.

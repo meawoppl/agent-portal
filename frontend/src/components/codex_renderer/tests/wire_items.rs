@@ -5,7 +5,7 @@
 //! the app-server protocol uses camelCase, and the SDK accepts both.
 
 use super::super::events::thread_item_id;
-use codex_codes::io::items::{PatchChangeKind, ThreadItem};
+use crate::components::codex_renderer::exec_view::{PatchChangeKind, ThreadItem};
 
 #[test]
 fn item_agent_message_snake_case() {

@@ -1,7 +1,9 @@
 //! Display metadata from the app-server item envelope. Keep it beside the
 //! exec-compatible payload: normalizing the payload must not discard clocks
 //! or the SDK's typed message phase.
-use codex_codes::protocol::{MessageFileEnvironment, MessagePhase, ThreadItem, ThreadItemPayload};
+use crate::components::codex_renderer::app_view::{
+    MessageFileEnvironment, MessagePhase, ThreadItem, ThreadItemPayload,
+};
 use serde::{Deserialize, Serialize};
 use yew::prelude::*;
 
