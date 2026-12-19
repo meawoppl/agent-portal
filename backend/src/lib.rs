@@ -373,7 +373,7 @@ pub async fn run() -> anyhow::Result<()> {
         app_state.clone(),
         background::purge_expired_device_codes,
     );
-    background::spawn_periodic(
+    background::spawn_cluster_sweep(
         &mut maintenance,
         "message retention task (every 60 seconds)",
         Duration::from_secs(60),
@@ -390,7 +390,7 @@ pub async fn run() -> anyhow::Result<()> {
         background::reconcile_session_status,
     );
     if app_state.session_max_age_days > 0 {
-        background::spawn_periodic(
+        background::spawn_cluster_sweep(
             &mut maintenance,
             &format!(
                 "session age cleanup task (every hour, max age {} days)",
@@ -421,7 +421,7 @@ pub async fn run() -> anyhow::Result<()> {
         // archive scan — an S3 list plus a GET per manifest — before a single
         // row renders.
         archive.warm_scan_cache();
-        background::spawn_periodic(
+        background::spawn_cluster_sweep(
             &mut maintenance,
             "session archive sweep (every 5 minutes)",
             Duration::from_secs(archive::ARCHIVE_SWEEP_INTERVAL_SECS),

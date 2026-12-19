@@ -13,9 +13,12 @@ use crate::models;
 use crate::schema;
 use crate::AppState;
 
+mod maintenance;
+
 #[derive(Default)]
 pub struct Maintenance {
     cancel: tokio_util::sync::CancellationToken,
+    sweep_lane: Arc<tokio::sync::Mutex<()>>,
     tasks: tokio::task::JoinSet<()>,
 }
 
@@ -32,6 +35,34 @@ impl Maintenance {
             }
         }
     }
+}
+
+/// Run maintenance that can archive or delete session history under one
+/// database-scoped lock, independent of in-memory session ownership.
+pub fn spawn_cluster_sweep<F, Fut>(
+    maintenance: &mut Maintenance,
+    name: &str,
+    period: Duration,
+    state: Arc<AppState>,
+    f: F,
+) where
+    F: Fn(Arc<AppState>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let lane = maintenance.sweep_lane.clone();
+    let cancel = maintenance.token();
+    let f = Arc::new(f);
+    spawn_periodic(maintenance, name, period, state, move |state| {
+        let (lane, cancel, f) = (lane.clone(), cancel.clone(), f.clone());
+        async move {
+            let _local = tokio::select! { biased; _ = cancel.cancelled() => return, guard = lane.lock() => guard };
+            match maintenance::cluster_guard().await {
+                Ok(Some(_lock)) if !cancel.is_cancelled() => f(state).await,
+                Ok(_) => {}
+                Err(e) => tracing::error!(%e, "Could not acquire maintenance sweep lock"),
+            }
+        }
+    });
 }
 
 /// Spawn a tokio task that runs `f` on a fixed interval forever.
