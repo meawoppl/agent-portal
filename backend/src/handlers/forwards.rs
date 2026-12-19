@@ -332,6 +332,8 @@ pub async fn create_forward(
         Ok((session, row, label, replaced_port))
     })?;
 
+    drop(conn);
+
     // Drop the replaced port from the proxy's allowlist (and its live
     // streams), plus its cached health verdict.
     if let Some(old) = replaced_port {

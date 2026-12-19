@@ -269,7 +269,8 @@ pub async fn delete_session(
         current_user_id,
     )?;
 
-    close_session(&app_state, conn, &session).await?;
+    drop(conn);
+    close_session(&app_state, &session).await?;
 
     Ok(EmptyResponse::NO_CONTENT)
 }
@@ -277,7 +278,6 @@ pub async fn delete_session(
 /// Shared close path for owner and administrator endpoints.
 pub(crate) async fn close_session(
     app_state: &AppState,
-    mut conn: crate::db::DbConnection,
     session: &crate::models::Session,
 ) -> Result<(), AppError> {
     let session_id = session.id;
@@ -310,6 +310,7 @@ pub(crate) async fn close_session(
         }
     }
 
+    let mut conn = app_state.conn()?;
     app_state.session_manager.disconnect_session(session_id);
     app_state.session_manager.stop_session_on_launcher(
         session_id,
@@ -706,6 +707,64 @@ pub async fn update_session_member_role(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn archive_close_works_with_one_database_connection() {
+        let Some(shared) = crate::test_support::shared_pool() else {
+            return;
+        };
+        let (user, session) = {
+            let mut conn = shared.get().unwrap();
+            let user = crate::test_support::insert_user(&mut conn, "single-slot-close");
+            let session =
+                crate::test_support::insert_session(&mut conn, user.id, "single-slot-close");
+            (user, session)
+        };
+        let pool = diesel::r2d2::Pool::builder()
+            .max_size(1)
+            .connection_timeout(std::time::Duration::from_secs(1))
+            .build(diesel::r2d2::ConnectionManager::new(
+                std::env::var("DATABASE_URL").unwrap(),
+            ))
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = crate::test_support::test_app_state(pool.into());
+        state.archive = Some(Arc::new(
+            crate::archive::ArchiveRuntime::new(crate::archive::ArchiveConfig {
+                backend: crate::archive::ArchiveBackendConfig::Local {
+                    root: dir.path().to_path_buf(),
+                },
+                transcripts: true,
+                media: false,
+            })
+            .unwrap(),
+        ));
+
+        delete_session(
+            State(Arc::new(state)),
+            CurrentUserId(user.id),
+            Path(session.id),
+            axum::http::HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        assert!(dir
+            .path()
+            .join(crate::archive::manifest_key(user.id, session.id))
+            .is_file());
+
+        let mut conn = shared.get().unwrap();
+        use crate::schema::{sessions, users};
+        assert!(sessions::table
+            .find(session.id)
+            .first::<Session>(&mut conn)
+            .optional()
+            .unwrap()
+            .is_none());
+        diesel::delete(users::table.find(user.id))
+            .execute(&mut conn)
+            .unwrap();
+    }
 
     #[test]
     fn invalid_member_role_validation_is_bad_request() {

@@ -440,7 +440,8 @@ pub async fn delete_session(
     // first, tell the proxy and the launcher to stop, then delete the rows.
     // Keeping both routes on one implementation preserves configured history
     // and ensures the launcher cannot retain a process for a deleted session.
-    super::sessions::close_session(&app_state, conn, &session).await?;
+    drop(conn);
+    super::sessions::close_session(&app_state, &session).await?;
 
     crate::audit::observe(
         &app_state,
