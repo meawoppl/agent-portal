@@ -26,6 +26,8 @@ use uuid::Uuid;
 mod agent_progress;
 mod client_fanout;
 mod correlation;
+mod forward_plane;
+pub use forward_plane::ForwardPlane;
 mod data_plane;
 mod edit_stack_compaction;
 mod input_dedup;
@@ -171,30 +173,7 @@ pub struct SessionManager {
     launcher_dedup: Arc<DashMap<(Uuid, String), Uuid>>,
     pending_launcher_requests: Arc<LauncherRequests>,
     pending_file_downloads: Arc<DashMap<Uuid, oneshot::Sender<FileDownloadResponseFields>>>,
-    /// Pending `ForwardOpen` → `ForwardStatus` round-trips, keyed by
-    /// `(session_id, port)` — the reply frame carries no request id.
-    pending_forward_status: Arc<DashMap<(SessionId, u16), oneshot::Sender<ForwardStatusFields>>>,
-    /// Last reported forward-port health, keyed by `(session, port)` — NOT
-    /// per-session, so a stale in-flight status for a just-replaced port can
-    /// never clobber the current port's verdict (codex review on #1257).
-    /// Fed by the proxy's background probe; drives the forward chip's
-    /// green/red tint and app-name tooltip (docs/PORT_FORWARDING.md).
-    /// In-memory only — unknown after a backend restart until the next
-    /// probe report.
-    forward_health: Arc<DashMap<(SessionId, u16), ForwardHealth>>,
-    /// Recent forward-routing failures per session (newest first, capped),
-    /// surfaced back to the owning agent via `GET …/forwards` so a failure the
-    /// browser hit is visible to the agent that caused it instead of debugging
-    /// blind (docs/PORT_FORWARDING.md, #1476). In-memory only.
-    forward_failures: Arc<DashMap<SessionId, ForwardFailureLog>>,
-    /// Live backend tunnel streams (docs/PORT_FORWARDING.md), keyed by
-    /// stream id; the reverse proxy opens them, proxy sockets feed them.
-    tunnel_streams: TunnelStreamMap,
-    /// Dedicated binary data-plane sockets for port forwarding, keyed by
-    /// session key and tagged with the control connection's generation
-    /// (#1506, see `data_plane.rs`). Optional state: absence simply means
-    /// tunnel bytes take the JSON-over-control-socket path.
-    data_planes: DataPlaneMap,
+    pub forwards: ForwardPlane,
     pending_launch_sessions: Arc<DashMap<Uuid, Uuid>>,
     /// Tracks who sent the last input for each session (session_id → (user_id, display_name))
     last_input_sender: Arc<DashMap<SessionId, (Uuid, String)>>,
@@ -244,11 +223,7 @@ impl Default for SessionManager {
             launcher_dedup: Arc::new(DashMap::new()),
             pending_launcher_requests: Arc::new(DashMap::new()),
             pending_file_downloads: Arc::new(DashMap::new()),
-            pending_forward_status: Arc::new(DashMap::new()),
-            forward_health: Arc::new(DashMap::new()),
-            forward_failures: Arc::new(DashMap::new()),
-            tunnel_streams: Arc::new(DashMap::new()),
-            data_planes: Arc::new(DashMap::new()),
+            forwards: ForwardPlane::default(),
             pending_launch_sessions: Arc::new(DashMap::new()),
             last_input_sender: Arc::new(DashMap::new()),
             subagent_tokens: Arc::new(DashMap::new()),

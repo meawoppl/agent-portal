@@ -698,6 +698,7 @@ fn tunnel_error_to_forward(e: &crate::handlers::websocket::TunnelError) -> Forwa
 fn note_reachability(app_state: &AppState, session_id: Uuid, port: u16, listening: bool) {
     if app_state
         .session_manager
+        .forwards
         .note_forward_reachability(session_id, port, listening)
     {
         app_state.session_manager.broadcast_to_web_clients(
@@ -762,6 +763,7 @@ async fn proxy_request(
                 }
                 app_state
                     .session_manager
+                    .forwards
                     .record_forward_failure(session_id, port, ferr);
                 warn!(
                     "Tunnel open failed for {}:{}: {} ({})",

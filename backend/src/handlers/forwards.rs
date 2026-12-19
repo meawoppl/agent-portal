@@ -68,6 +68,7 @@ fn to_forward_info(
     // until a probe has reported (drives the chip tint + app-name tooltip).
     let health = app_state
         .session_manager
+        .forwards
         .forward_health(row.session_id, row.port as u16);
     Ok(ForwardInfo {
         port: row.port as u16,
@@ -298,6 +299,7 @@ pub async fn create_forward(
     if let Some(old) = replaced_port {
         app_state
             .session_manager
+            .forwards
             .forget_forward_health(session_id, old);
         app_state.session_manager.send_to_connected_session(
             &session.id,
@@ -309,6 +311,7 @@ pub async fn create_forward(
     // probe verdict.
     let status_rx = app_state
         .session_manager
+        .forwards
         .register_forward_status(session_id, req.port);
     let sent = app_state.session_manager.send_to_connected_session(
         &session.id,
@@ -320,6 +323,7 @@ pub async fn create_forward(
             _ => {
                 app_state
                     .session_manager
+                    .forwards
                     .cancel_forward_status(session_id, req.port);
                 (None, None)
             }
@@ -327,6 +331,7 @@ pub async fn create_forward(
     } else {
         app_state
             .session_manager
+            .forwards
             .cancel_forward_status(session_id, req.port);
         (None, None)
     };
@@ -401,6 +406,7 @@ pub async fn list_forwards(
 fn recent_failures(app_state: &AppState, session_id: Uuid) -> Vec<ForwardFailure> {
     app_state
         .session_manager
+        .forwards
         .recent_forward_failures(session_id)
         .into_iter()
         .filter_map(|(epoch, err, port)| {
@@ -447,6 +453,7 @@ pub async fn delete_forward(
     // Best effort — a disconnected proxy re-syncs from the DB on reconnect.
     app_state
         .session_manager
+        .forwards
         .forget_forward_health(session_id, port);
     app_state.session_manager.send_to_connected_session(
         &session.id,
