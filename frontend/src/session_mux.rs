@@ -27,8 +27,9 @@ const RESOLVE_TIMEOUT_MS: u32 = 20_000;
 /// What a subscription's route delivers.
 #[derive(Debug)]
 pub(crate) enum RouteEvent {
-    /// `Subscribed`, `Session` or `SubscriptionEnded` for this subscription.
-    Frame(ServerToClient),
+    Subscribed,
+    Message(Box<ServerToClient>),
+    Ended(String),
     /// The user socket carrying the subscription is gone.
     Lost,
 }
@@ -138,28 +139,33 @@ pub(crate) fn forget(conn: ConnId) {
 /// Deliver a subscription frame from `conn`'s user socket to its view.
 /// Returns the frame back when it is not a subscription frame.
 pub(crate) fn route(conn: ConnId, frame: ServerToClient) -> Option<ServerToClient> {
-    let (id, last) = match &frame {
+    let (id, event) = match frame {
         ServerToClient::Subscribed {
             subscription_id,
             error,
-        } => (*subscription_id, error.is_some()),
+        } => (
+            subscription_id,
+            error.map_or(RouteEvent::Subscribed, RouteEvent::Ended),
+        ),
         ServerToClient::Session {
-            subscription_id, ..
-        } => (*subscription_id, false),
+            subscription_id,
+            message,
+        } => (subscription_id, RouteEvent::Message(message)),
         ServerToClient::SubscriptionEnded {
-            subscription_id, ..
-        } => (*subscription_id, true),
-        _ => return Some(frame),
+            subscription_id,
+            reason,
+        } => (subscription_id, RouteEvent::Ended(reason)),
+        other => return Some(other),
     };
     with_slot(conn, |slot| {
-        let route = if last {
+        let route = if matches!(event, RouteEvent::Ended(_)) {
             slot.routes.remove(&id)
         } else {
             slot.routes.get(&id).cloned()
         };
         // A frame for an id no view holds (one it already left) is dropped.
         if let Some(route) = route {
-            let _ = route.unbounded_send(RouteEvent::Frame(frame));
+            let _ = route.unbounded_send(event);
         }
     });
     None
@@ -326,7 +332,7 @@ mod tests {
         assert!(route(conn, frame).is_none());
         assert!(matches!(
             second.next().now_or_never(),
-            Some(Some(RouteEvent::Frame(ServerToClient::Session { .. })))
+            Some(Some(RouteEvent::Message(_)))
         ));
         assert!(first.next().now_or_never().is_none(), "isolated per id");
         assert!(route(conn, ServerToClient::SessionListChanged).is_some());
@@ -359,10 +365,7 @@ mod tests {
         );
         assert!(matches!(
             refused.next().now_or_never(),
-            Some(Some(RouteEvent::Frame(ServerToClient::Subscribed {
-                error: Some(_),
-                ..
-            })))
+            Some(Some(RouteEvent::Ended(message))) if message == "Access denied"
         ));
         drop(refused);
         assert!(wire.try_recv().is_err(), "a refused id is not left");

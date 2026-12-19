@@ -243,7 +243,7 @@ async fn run_subscription(
     };
     while let Some(event) = subscription.next().await {
         match event {
-            RouteEvent::Frame(ServerToClient::Subscribed { error: None, .. }) => {
+            RouteEvent::Subscribed => {
                 let (queue_tx, mut queue_rx) = futures_channel::mpsc::unbounded::<ClientToServer>();
                 let (id, sender) = (subscription.id(), subscription.sender());
                 lifetime.spawn(async move {
@@ -259,20 +259,11 @@ async fn run_subscription(
                 });
                 on_event.emit(WsEvent::Connected(queue_tx));
             }
-            RouteEvent::Frame(ServerToClient::Subscribed {
-                error: Some(error), ..
-            }) => {
-                on_event.emit(WsEvent::Error(error));
-                return;
-            }
-            RouteEvent::Frame(ServerToClient::Session { message, .. }) => {
-                handle_proxy_message(*message, on_event);
-            }
-            RouteEvent::Frame(ServerToClient::SubscriptionEnded { reason, .. }) => {
+            RouteEvent::Message(message) => handle_proxy_message(*message, on_event),
+            RouteEvent::Ended(reason) => {
                 on_event.emit(WsEvent::Error(reason));
                 return;
             }
-            RouteEvent::Frame(_) => {}
             RouteEvent::Lost => break,
         }
     }
