@@ -119,6 +119,21 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets
 
+      # Released CLI binaries use rustls. A member crate taking reqwest's
+      # default features silently re-adds native-tls (system OpenSSL) through
+      # feature unification, so check the resolved graph, not the manifests.
+      - name: Check CLI binaries do not link OpenSSL
+        run: |
+          status=0
+          for pkg in agent-portal claude-portal; do
+            if cargo tree -p "$pkg" -e normal -i openssl-sys 2>/dev/null | grep -q .; then
+              echo "::error::$pkg links openssl-sys:"
+              cargo tree -p "$pkg" -e normal,features -i openssl-sys
+              status=1
+            fi
+          done
+          exit $status
+
   build-backend:
     name: Build Backend
     runs-on: ubuntu-latest

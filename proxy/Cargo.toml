@@ -56,7 +56,7 @@ hostname = { workspace = true }
 url = "2.5"
 
 # HTTP client for pre-spawn backend session resolution
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
 
 # Config file management
 directories = { workspace = true }
@@ -72,7 +72,7 @@ portal-update = { path = "../portal-update" }
 session-lib = { path = "../session-lib" }
 claude-session-lib = { path = "../claude-session-lib" }
 portal-auth = { path = "../portal-auth" }
-base64 = "0.22"
+base64 = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tracing-journald = "0.3"

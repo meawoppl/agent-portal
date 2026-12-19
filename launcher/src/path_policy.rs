@@ -2,7 +2,9 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
 pub fn home_dir() -> Result<PathBuf> {
-    dirs::home_dir().context("Could not determine launcher user's home directory")
+    directories::BaseDirs::new()
+        .map(|dirs| dirs.home_dir().to_path_buf())
+        .context("Could not determine launcher user's home directory")
 }
 
 pub fn expand_home_path(path: &str) -> Result<PathBuf> {

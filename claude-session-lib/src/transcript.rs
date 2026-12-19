@@ -62,10 +62,10 @@ pub fn diverged_conversation_id(frame_session_id: Option<&str>, portal_id: Uuid)
 }
 
 /// Classify the resume target for `session_id` in `working_directory`, resolving
-/// the home directory via `dirs::home_dir`.
+/// the home directory via `directories::BaseDirs`.
 pub fn claude_transcript_status(working_directory: &Path, session_id: Uuid) -> TranscriptStatus {
-    match dirs::home_dir() {
-        Some(home) => status_in_home(&home, working_directory, session_id),
+    match directories::BaseDirs::new() {
+        Some(dirs) => status_in_home(dirs.home_dir(), working_directory, session_id),
         None => TranscriptStatus::Unknown,
     }
 }
