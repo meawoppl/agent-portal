@@ -1,9 +1,9 @@
 use super::tool_card::tool_card;
-use crate::components::expandable::ExpandableText;
-use codex_codes::io::items::{
+use crate::components::codex_renderer::app_view::{CollabAgentState, ReasoningEffort};
+use crate::components::codex_renderer::exec_view::{
     CommandExecutionItem, CommandExecutionStatus, McpToolCallItem, McpToolCallStatus, TodoItem,
 };
-use codex_codes::protocol::{CollabAgentState, ReasoningEffort};
+use crate::components::expandable::ExpandableText;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use yew::prelude::*;

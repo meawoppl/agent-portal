@@ -113,7 +113,7 @@ impl AgentFrame {
             Ok(ClaudeMessage::LocalError(error)) => {
                 if agent_type == shared::AgentType::Codex {
                     if let Ok(event) = serde_json::from_str::<CodexEvent>(json) {
-                        if !matches!(event, CodexEvent::Unknown) {
+                        if event.has_known_view() {
                             return Self::Codex(event);
                         }
                     }
@@ -126,7 +126,7 @@ impl AgentFrame {
 
         if agent_type == shared::AgentType::Codex {
             if let Ok(event) = serde_json::from_str::<CodexEvent>(json) {
-                if !matches!(event, CodexEvent::Unknown) {
+                if event.has_known_view() {
                     return Self::Codex(event);
                 }
             }

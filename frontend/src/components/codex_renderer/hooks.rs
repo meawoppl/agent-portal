@@ -1,6 +1,8 @@
 //! Hook diagnostics are plain text, never model context or executable markup.
 
-use codex_codes::{HookCompletedNotification, HookEventName, HookOutputEntryKind, HookRunStatus};
+use crate::components::codex_renderer::app_view::{
+    HookCompletedNotification, HookEventName, HookOutputEntryKind, HookRunStatus,
+};
 use yew::prelude::*;
 
 fn hook_event_label(event: &HookEventName) -> &'static str {

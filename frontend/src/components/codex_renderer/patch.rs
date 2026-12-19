@@ -1,7 +1,9 @@
 use super::tool_card::tool_card;
+use crate::components::codex_renderer::exec_view::{
+    FileChangeItem, FileUpdateChange, PatchApplyStatus, PatchChangeKind,
+};
 use crate::components::diff::{DiffCard, DiffSource};
 use crate::utils;
-use codex_codes::io::items::{FileChangeItem, FileUpdateChange, PatchApplyStatus, PatchChangeKind};
 use yew::prelude::*;
 
 fn patch_status_label(status: &PatchApplyStatus) -> &'static str {
