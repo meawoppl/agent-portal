@@ -218,7 +218,9 @@ pub enum ClientToServer {
 
     /// Schedule a one-shot continuation that was detected by the proxy after
     /// Claude reported a hard session limit.
-    ScheduleLimitContinuation { continuation_id: Uuid },
+    ScheduleLimitContinuation {
+        continuation_id: Uuid,
+    },
 }
 
 /// Messages the backend sends to the frontend.

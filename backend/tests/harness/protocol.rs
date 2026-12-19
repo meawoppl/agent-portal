@@ -878,6 +878,219 @@ async fn attention_is_pushed_on_hello_and_on_change_only_to_capable_browsers() {
 }
 
 #[tokio::test]
+async fn browser_subscriptions_isolate_replay_commands_revocation_and_unsubscribe() {
+    use backend::schema::session_members;
+    use diesel::prelude::*;
+    use uuid::Uuid;
+    if std::env::var("DATABASE_URL").is_err() {
+        return;
+    }
+    let url = format!("ws://{}", spawn_test_app().await);
+    let register = |fields: RegisterFields| {
+        let url = url.clone();
+        async move {
+            let mut proxy = connect::<SessionEndpoint>(&url).await.unwrap();
+            proxy.send(ProxyToServer::Register(fields)).await.unwrap();
+            receive::<SessionEndpoint>(&mut proxy, |frame| {
+                matches!(frame, ServerToProxy::RegisterAck { success: true, .. })
+            })
+            .await;
+            proxy
+        }
+    };
+    let (a, b) = (test_register_fields(), test_register_fields());
+    let (a_id, b_id, denied_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let mut proxy_a = register(a.clone()).await;
+    let mut proxy_b = register(b.clone()).await;
+
+    async fn output(
+        proxy: &mut ws_bridge::native_client::Connection<SessionEndpoint>,
+        seq: u64,
+        text: &str,
+    ) {
+        proxy.send(ProxyToServer::SequencedOutput {
+            seq,
+            content: serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":text}]}}),
+            agent_type: AgentType::Claude,
+        }).await.unwrap();
+        receive::<SessionEndpoint>(
+            proxy,
+            |frame| matches!(frame, ServerToProxy::OutputAck {ack_seq, ..} if *ack_seq == seq),
+        )
+        .await;
+    }
+    output(&mut proxy_a, 1, "history A").await;
+    output(&mut proxy_b, 1, "history B").await;
+
+    let mut browser = connect::<ClientEndpoint>(&url).await.unwrap();
+    let capability = shared::protocol::CLIENT_CAPABILITY_SESSION_SUBSCRIPTIONS;
+    browser
+        .send(ClientToServer::Hello {
+            protocol_version: shared::protocol::PROTOCOL_VERSION,
+            capabilities: vec![capability.into()],
+        })
+        .await
+        .unwrap();
+    let hello = receive::<ClientEndpoint>(&mut browser, |frame| {
+        matches!(frame, ServerToClient::HelloAck { .. })
+    })
+    .await;
+    assert!(
+        matches!(hello, ServerToClient::HelloAck { success: true, capabilities, .. } if capabilities == vec![capability])
+    );
+    for (subscription_id, session_id) in [
+        (a_id, a.session_id),
+        (b_id, b.session_id),
+        (denied_id, Uuid::new_v4()),
+    ] {
+        browser
+            .send(ClientToServer::Subscribe {
+                subscription_id,
+                session_id,
+                replay_after: None,
+                resuming: false,
+            })
+            .await
+            .unwrap();
+    }
+
+    // Keep every incoming routed frame visible to the assertion. A predicate
+    // filtering the subscription ID would conceal a cross-session leak.
+    let mut histories = std::collections::HashMap::new();
+    let mut acknowledged = std::collections::HashSet::new();
+    let mut denied = false;
+    while histories.len() < 2 || !denied {
+        match receive::<ClientEndpoint>(&mut browser, |_| true).await {
+            ServerToClient::Subscribed {
+                subscription_id,
+                error,
+            } => {
+                if subscription_id == denied_id {
+                    assert!(error.is_some());
+                    denied = true;
+                } else {
+                    assert!(error.is_none());
+                    acknowledged.insert(subscription_id);
+                }
+            }
+            ServerToClient::Session {
+                subscription_id,
+                message,
+            } => {
+                assert!(acknowledged.contains(&subscription_id));
+                if let ServerToClient::HistoryBatch {
+                    entries,
+                    last_created_at,
+                    ..
+                } = *message
+                {
+                    assert_eq!(entries.len(), 1);
+                    let expected = if subscription_id == a_id {
+                        "history A"
+                    } else {
+                        assert_eq!(subscription_id, b_id);
+                        "history B"
+                    };
+                    assert_eq!(
+                        entries[0].content["message"]["content"][0]["text"],
+                        expected
+                    );
+                    histories.insert(subscription_id, last_created_at.unwrap());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    browser
+        .send(ClientToServer::Session {
+            subscription_id: b_id,
+            message: Box::new(ClientToServer::Interrupt),
+        })
+        .await
+        .unwrap();
+    receive::<SessionEndpoint>(&mut proxy_b, |frame| {
+        matches!(frame, ServerToProxy::Interrupt)
+    })
+    .await;
+
+    // Remove B's membership, then publish new private output. Its stream
+    // must end without forwarding the output, while A stays usable.
+    diesel::delete(session_members::table.filter(session_members::session_id.eq(b.session_id)))
+        .execute(&mut test_pool().get().unwrap())
+        .unwrap();
+    output(&mut proxy_b, 2, "revoked B").await;
+    loop {
+        match receive::<ClientEndpoint>(&mut browser, |_| true).await {
+            ServerToClient::SubscriptionEnded {
+                subscription_id, ..
+            } => {
+                assert_eq!(subscription_id, b_id);
+                break;
+            }
+            ServerToClient::Session {
+                subscription_id,
+                message,
+            } if subscription_id == b_id => {
+                assert!(!matches!(*message, ServerToClient::AgentOutput { .. }));
+            }
+            _ => {}
+        }
+    }
+
+    // Unsubscribe A, then use a second denied registration as an ordered
+    // processing barrier before publishing. The fresh retry must only
+    // replay history after A's own reported cursor.
+    browser
+        .send(ClientToServer::Unsubscribe {
+            subscription_id: a_id,
+        })
+        .await
+        .unwrap();
+    browser
+        .send(ClientToServer::Subscribe {
+            subscription_id: denied_id,
+            session_id: Uuid::new_v4(),
+            replay_after: None,
+            resuming: false,
+        })
+        .await
+        .unwrap();
+    receive::<ClientEndpoint>(&mut browser, |frame| matches!(frame, ServerToClient::Subscribed { subscription_id, error: Some(_) } if *subscription_id == denied_id)).await;
+    output(&mut proxy_a, 2, "replay A").await;
+    let resumed = Uuid::new_v4();
+    browser
+        .send(ClientToServer::Subscribe {
+            subscription_id: resumed,
+            session_id: a.session_id,
+            replay_after: histories.remove(&a_id),
+            resuming: true,
+        })
+        .await
+        .unwrap();
+    loop {
+        if let ServerToClient::Session {
+            subscription_id,
+            message,
+        } = receive::<ClientEndpoint>(&mut browser, |_| true).await
+        {
+            assert_eq!(
+                subscription_id, resumed,
+                "closed subscription must not emit frames"
+            );
+            if let ServerToClient::HistoryBatch { entries, .. } = *message {
+                assert_eq!(entries.len(), 1);
+                assert_eq!(
+                    entries[0].content["message"]["content"][0]["text"],
+                    "replay A"
+                );
+                break;
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn browser_register_skew_uses_legacy_error_frame() {
     if std::env::var("DATABASE_URL").is_err() {
         return;

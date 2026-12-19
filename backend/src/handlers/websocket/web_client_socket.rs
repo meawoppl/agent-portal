@@ -1,4 +1,5 @@
 mod claude_stream_redaction;
+mod subscriptions;
 
 use super::browser_redaction::{CheckFailed, CheckedRules};
 use super::permissions::{handle_permission_response, replay_pending_permission};
@@ -23,6 +24,7 @@ use uuid::Uuid;
 
 mod authorization;
 use authorization::{authorize_linked_outbound, OutboundAuthorization, LINKED_RECHECK_INTERVAL};
+use subscriptions::{SubscriptionEvent, Subscriptions};
 
 struct BrowserWriter {
     sink: SplitSink<WebSocket, Message>,
@@ -267,6 +269,8 @@ pub async fn handle_web_client_socket(
     let mut dashboard_jobs = tokio::task::JoinSet::new();
     let mut dashboard_ids = std::collections::HashSet::new();
     let mut compatibility_checked = false;
+    let mut multiplex = false;
+    let mut subscriptions = Subscriptions::default();
     let mut session_list_updates = false;
     let mut working_group_updates = false;
     let mut attention_updates = false;
@@ -288,7 +292,7 @@ pub async fn handle_web_client_socket(
     let mut outbound_auth = OutboundAuthorization::default();
     let mut stream_redaction = claude_stream_redaction::Stream::default();
     let mut recheck = tokio::time::interval(LINKED_RECHECK_INTERVAL);
-    loop {
+    'socket: loop {
         tokio::select! {
             _ = queue_cancel.cancelled() => { lifetime.reason = "server_closed"; break; },
             completed = dashboard_jobs.join_next(), if !dashboard_jobs.is_empty() => {
@@ -302,8 +306,35 @@ pub async fn handle_web_client_socket(
                     break;
                 }
             }
-            _ = recheck.tick(), if linked.is_some() => {
+            _ = recheck.tick(), if linked.is_some() || !subscriptions.is_empty() => {
                 if authorize_linked_outbound(linked.as_ref(), &app_state, &mut outbound_auth, true).await.is_err() { lifetime.reason = "auth"; break; }
+                if !subscriptions.is_empty() {
+                    for ended in subscriptions.sweep_revoked(&app_state, user_id).await {
+                        if ws_sender.send(ended).await.is_err() { lifetime.reason = "write_failed"; break 'socket; }
+                    }
+                }
+            }
+            (subscription_id, event) = subscriptions.next(), if !subscriptions.is_empty() => {
+                let outgoing = match event {
+                    SubscriptionEvent::Ended(reason) => {
+                        subscriptions::Outgoing::Control(subscriptions.end(subscription_id, reason))
+                    }
+                    event => subscriptions.prepare_delivery(subscription_id, event, &app_state, user_id).await,
+                };
+                match outgoing {
+                    subscriptions::Outgoing::Session { session_id, json } => {
+                        // Check after redaction and mailbox waits, immediately before delivery.
+                        if subscriptions::check_delivery(&app_state, linked.as_ref(), session_id, user_id).await.is_err() {
+                            if ws_sender.send(subscriptions.end(subscription_id, "Session access unavailable")).await.is_err() { break; }
+                        } else if ws_sender.send_json(json).await.is_err() {
+                            lifetime.reason = "write_failed";
+                            break;
+                        }
+                    }
+                    subscriptions::Outgoing::Control(frame) => {
+                        if ws_sender.send(frame).await.is_err() { lifetime.reason = "write_failed"; break; }
+                    }
+                }
             }
             replayed = async {
                 match pending_replay.as_mut() {
@@ -366,6 +397,7 @@ pub async fn handle_web_client_socket(
                             let error = shared::protocol::check_protocol_version(version, "browser").err();
                             compatibility_checked = error.is_none();
                             if let ClientToServer::Hello { capabilities, .. } = &client_msg {
+                                if session_key.is_some() || !subscriptions.is_empty() { break; }
                                 if let Some(auth) = &linked {
                                     if auth.authorize_off_thread(&app_state, shared::api::TokenScope::Read).await.is_err() {
                                         lifetime.reason = "auth";
@@ -373,11 +405,13 @@ pub async fn handle_web_client_socket(
                                     }
                                 }
                                 let rejected = error.is_some();
+                                multiplex = !rejected && capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_SESSION_SUBSCRIPTIONS);
                                 session_list_updates = capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_SESSION_LIST);
                                 working_group_updates = capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_WORKING_GROUPS);
                                 attention_updates = capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_SESSION_ATTENTION);
                                 if ws_sender.send(ServerToClient::HelloAck {
                                     protocol_version: shared::protocol::PROTOCOL_VERSION,
+                                    capabilities: if multiplex { vec![shared::protocol::CLIENT_CAPABILITY_SESSION_SUBSCRIPTIONS.into()] } else { Vec::new() },
                                     success: !rejected,
                                     error,
                                 }).await.is_err() || rejected { break; }
@@ -418,6 +452,18 @@ pub async fn handle_web_client_socket(
                                     (request_id, result)
                                 });
                             }
+                            continue;
+                        }
+                        if multiplex {
+                            if let Some(reply) = subscriptions.handle(
+                                client_msg, &app_state, linked.as_ref(), user_id, browser_consent_until,
+                            ).await {
+                                if ws_sender.send(reply).await.is_err() { lifetime.reason = "write_failed"; break; }
+                            }
+                            continue;
+                        }
+                        if matches!(client_msg, ClientToServer::Subscribe { .. } | ClientToServer::Unsubscribe { .. } | ClientToServer::Session { .. }) {
+                            if ws_sender.send(ServerToClient::Error { message: "Session subscriptions require negotiation".into() }).await.is_err() { break; }
                             continue;
                         }
                         let state = app_state.clone();
@@ -513,6 +559,9 @@ fn handle_web_client_message(
         ..
     } = ctx;
     match client_msg {
+        ClientToServer::Subscribe { .. }
+        | ClientToServer::Unsubscribe { .. }
+        | ClientToServer::Session { .. } => false, // handled by subscriptions
         ClientToServer::Dashboard { .. } => false, // handled asynchronously by the socket
         // Consumed by the socket handshake before command dispatch.
         ClientToServer::Hello { .. } => false,

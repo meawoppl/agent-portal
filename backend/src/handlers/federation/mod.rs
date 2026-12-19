@@ -187,7 +187,7 @@ impl LinkedAuth {
             .await?
     }
 
-    fn authorize_with_conn(
+    pub(crate) fn authorize_with_conn(
         &self,
         conn: &mut PgConnection,
         required: TokenScope,
@@ -260,10 +260,12 @@ fn route_scope(method: &Method, route: &str) -> Option<TokenScope> {
 /// Exhaustive so new message types require an explicit scope decision.
 pub fn message_scope(message: &shared::ClientToServer) -> TokenScope {
     match message {
-        shared::ClientToServer::Register(_) | shared::ClientToServer::Hello { .. } => {
-            TokenScope::Read
-        }
-        shared::ClientToServer::Dashboard { .. }
+        shared::ClientToServer::Subscribe { .. }
+        | shared::ClientToServer::Unsubscribe { .. }
+        | shared::ClientToServer::Register(_)
+        | shared::ClientToServer::Hello { .. } => TokenScope::Read,
+        shared::ClientToServer::Session { .. }
+        | shared::ClientToServer::Dashboard { .. }
         | shared::ClientToServer::AgentInput { .. }
         | shared::ClientToServer::PermissionResponse(_)
         | shared::ClientToServer::ManagedPermissionResponse { .. }
