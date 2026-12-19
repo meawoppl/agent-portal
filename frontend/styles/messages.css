@@ -299,14 +299,41 @@
     color: var(--text-primary);
 }
 
-.antigravity-thinking {
-    margin-top: 0.35rem;
+.antigravity-tool-details > summary {
+    cursor: pointer;
+    list-style: none;
 }
 
-.antigravity-thinking summary {
+.antigravity-tool-details > summary::-webkit-details-marker {
+    display: none;
+}
+
+.antigravity-tool-summary {
     color: var(--text-secondary);
-    cursor: pointer;
-    font-size: 0.8rem;
+    font-size: 0.82rem;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.antigravity-tool-body {
+    display: grid;
+    gap: 0.35rem;
+    margin-top: 0.4rem;
+}
+
+.antigravity-tool-description {
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+}
+
+.antigravity-tool-error {
+    color: var(--error);
+    font-size: 0.85rem;
+    margin-top: 0.3rem;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
 }
 
 .antigravity-action {

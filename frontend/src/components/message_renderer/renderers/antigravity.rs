@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod parity_tests;
 mod step_view;
 use std::collections::HashMap;
 use step_view::parse_step_details;
@@ -5,49 +7,199 @@ use step_view::parse_step_details;
 use serde_json::Value;
 use yew::prelude::*;
 
-/// Render one group, folding step and trajectory diagnostics into one notice
+/// Render one group as transcript parts, each a complete
+/// `grouped-message-part`. Consecutive visible thinking folds into one
+/// thinking row ahead of what it led to, each tool step is one compact card at
+/// its latest state, and step and trajectory diagnostics fold into one notice
 /// at each terminal frame. A live or archived partial turn also shows errors.
 pub(crate) fn render_antigravity_turn_parts(frames: impl IntoIterator<Item = Value>) -> Vec<Html> {
+    let frames = coalesce_steps(frames);
+    let last_terminal = frames.iter().rposition(is_terminal);
+    let turn_tokens = turn_thinking_tokens(&frames);
     let mut parts = Vec::new();
+    let mut thinking = ThinkingFold::default();
     let mut failure = TurnFailure::default();
-    for frame in coalesce_steps(frames) {
-        if let Some(diagnostic) = diagnostic(&frame) {
+    for (index, frame) in frames.iter().enumerate() {
+        let turn_ended = last_terminal.is_some_and(|last| index < last);
+        thinking.turn_tokens = turn_tokens[index];
+        if let Some(diagnostic) = diagnostic(frame) {
             failure.record(diagnostic);
-        } else if text(&frame, "type") == Some("antigravity_turn_completed") {
+        } else if is_terminal(frame) {
+            thinking.flush(&mut parts, true);
+            thinking.finish_turn(&mut parts, index);
             let failed = frame.get("is_error").and_then(Value::as_bool) == Some(true);
             if failed || failure.has_error {
-                parts.push(std::mem::take(&mut failure).render(failed, failed.then_some(&frame)));
+                parts.push(part(
+                    std::mem::take(&mut failure).render(failed, failed.then_some(frame)),
+                ));
             }
             if !failed {
-                parts.extend(render_antigravity_frame_content(&frame));
+                parts.extend(render_antigravity_frame_content(frame).map(part));
             }
-        } else {
-            parts.extend(render_antigravity_frame_content(&frame));
+        } else if is_step_update(frame) {
+            if is_prompt_echo(frame) {
+                continue;
+            }
+            let step = StepParts::of(frame, turn_ended);
+            if let Some(text) = step.thinking {
+                thinking.add(frame, text, step.thinking_done);
+            }
+            if let Some(body) = step.body {
+                thinking.flush(&mut parts, true);
+                parts.push(part(body));
+            }
+        } else if let Some(content) = render_antigravity_frame_content(frame) {
+            thinking.flush(&mut parts, true);
+            parts.push(part(content));
         }
     }
+    thinking.flush(&mut parts, false);
     if failure.has_error {
-        parts.push(failure.render(false, None));
+        parts.push(part(failure.render(false, None)));
     }
     parts
 }
 
+fn part(content: Html) -> Html {
+    html! { <div class="grouped-message-part">{ content }</div> }
+}
+
+fn is_terminal(frame: &Value) -> bool {
+    text(frame, "type") == Some("antigravity_turn_completed")
+}
+
+fn is_step_update(frame: &Value) -> bool {
+    text(frame, "type") == Some("antigravity_event") && text(frame, "event") == Some("step_update")
+}
+
+/// Whether a step kind is a tool call rather than a reply or a diagnostic.
+fn is_tool_kind(kind: &str) -> bool {
+    !matches!(kind, "Message" | "Error")
+}
+
+/// A tool call, by kind or by payload: an update that carries an error object
+/// classifies as `Error` even when it also carries the tool's payload.
+fn is_tool_step(frame: &Value) -> bool {
+    text(frame, "step_kind").is_some_and(is_tool_kind)
+        || parse_step_details(frame).is_some_and(|step| step.tool().is_some())
+}
+
+/// For each frame, the reasoning tokens of the turn it belongs to: the count
+/// on the turn's terminal frame, when it reported a positive one. A turn
+/// still running has no count yet.
+fn turn_thinking_tokens(frames: &[Value]) -> Vec<Option<i64>> {
+    let mut counts = vec![None; frames.len()];
+    let mut current = None;
+    for (index, frame) in frames.iter().enumerate().rev() {
+        if is_terminal(frame) {
+            current = frame
+                .get("thinking_tokens")
+                .and_then(Value::as_i64)
+                .filter(|tokens| *tokens > 0);
+        }
+        counts[index] = current;
+    }
+    counts
+}
+
+/// Visible thinking from consecutive steps, shown as one thinking row in the
+/// Claude and Codex style. Steps carry no token count or duration, so a row
+/// shows neither. The provider reports reasoning tokens only per turn; that
+/// count appears once, on the turn's first thinking row, or on a row of its
+/// own when the turn showed no thinking.
+#[derive(Default)]
+struct ThinkingFold {
+    key: Option<String>,
+    texts: Vec<String>,
+    done: bool,
+    turn_tokens: Option<i64>,
+    count_shown: bool,
+}
+
+impl ThinkingFold {
+    fn add(&mut self, frame: &Value, thinking: String, done: bool) {
+        self.key.get_or_insert_with(|| {
+            format!(
+                "thinking-{}-{}",
+                text(frame, "trajectory_id").unwrap_or_default(),
+                frame.get("step_index").and_then(Value::as_u64).unwrap_or(0)
+            )
+        });
+        self.texts.push(thinking);
+        self.done = done;
+    }
+
+    /// Emit the pending row. `followed` means something came after it, so the
+    /// thinking it shows has finished.
+    fn flush(&mut self, parts: &mut Vec<Html>, followed: bool) {
+        let Some(key) = self.key.take() else {
+            return;
+        };
+        let tokens = self.take_count();
+        self.push(parts, key, tokens, followed || self.done);
+        self.done = false;
+    }
+
+    /// Close the turn: show its count on a row of its own if no thinking row
+    /// carried it.
+    fn finish_turn(&mut self, parts: &mut Vec<Html>, index: usize) {
+        if let Some(tokens) = self.take_count() {
+            self.push(parts, format!("thinking-turn-{index}"), Some(tokens), true);
+        }
+        self.count_shown = false;
+    }
+
+    fn take_count(&mut self) -> Option<i64> {
+        if self.count_shown {
+            return None;
+        }
+        self.count_shown = self.turn_tokens.is_some();
+        self.turn_tokens
+    }
+
+    fn push(&mut self, parts: &mut Vec<Html>, key: String, tokens: Option<i64>, completed: bool) {
+        let run = super::super::group_renderer::ThinkingRun {
+            tokens,
+            completed,
+            duration_ms: None,
+            texts: std::mem::take(&mut self.texts),
+            last: 0,
+            ends_with_estimate: false,
+        };
+        parts.push(super::super::group_renderer::thinking_line(
+            key, &run, false,
+        ));
+    }
+}
+
 /// The adapter re-emits a step's full snapshot on every update: a reply as
-/// its text accumulates, a tool call on each state change (active … done).
-/// Merge each step into its first position using the harness step identity
-/// so it shows once, at its latest state. Error steps are left alone; they
-/// fold into the turn's failure notice.
+/// its text accumulates, a tool call on each state change (active … done or
+/// error). Merge each step into its first position using the harness step
+/// identity so it shows once, at its latest state. A tool step's failure
+/// stays on its card. Other error steps are left alone; they fold into the
+/// turn's failure notice.
 fn coalesce_steps(frames: impl IntoIterator<Item = Value>) -> Vec<Value> {
     let mut parts: Vec<Value> = Vec::new();
     let mut step_positions = HashMap::new();
     for frame in frames {
-        if text(&frame, "type") == Some("antigravity_turn_completed") {
+        if is_terminal(&frame) {
             step_positions.clear();
         }
         if let Some(key) = step_key(&frame) {
-            let position = *step_positions.entry(key).or_insert(parts.len());
-            if position < parts.len() {
-                merge_snapshot(&mut parts[position], frame);
-                continue;
+            if diagnostic(&frame).is_some() {
+                let tool = step_positions
+                    .get(&key)
+                    .filter(|&&position| is_tool_step(&parts[position]));
+                if let Some(&position) = tool {
+                    merge_snapshot(&mut parts[position], frame);
+                    continue;
+                }
+            } else {
+                let position = *step_positions.entry(key).or_insert(parts.len());
+                if position < parts.len() {
+                    merge_snapshot(&mut parts[position], frame);
+                    continue;
+                }
             }
         }
         parts.push(frame);
@@ -58,25 +210,39 @@ fn coalesce_steps(frames: impl IntoIterator<Item = Value>) -> Vec<Value> {
 /// Overlay a later snapshot of a step onto an earlier one. A later snapshot
 /// can be sparse: `update` is the raw latest harness update, so a state-only
 /// `STATE_DONE` carries no tool payload, and `step_kind`, recomputed from that
-/// payload, falls back to `Message`. Empty or missing values therefore never
-/// erase earlier content, and a tool kind is not downgraded to `Message`.
+/// payload, falls back to `Message`; one carrying an error object classifies
+/// as `Error`. Empty or missing values therefore never erase earlier content,
+/// and a tool kind is not downgraded to `Message` or `Error`.
 fn merge_snapshot(earlier: &mut Value, later: Value) {
     let earlier_kind = text(earlier, "step_kind")
-        .filter(|kind| *kind != "Message")
+        .filter(|kind| is_tool_kind(kind))
         .map(str::to_owned);
     merge_values(earlier, later);
     if let (Some(kind), Some(map)) = (earlier_kind, earlier.as_object_mut()) {
-        if map.get("step_kind").and_then(Value::as_str) == Some("Message") {
+        if map
+            .get("step_kind")
+            .and_then(Value::as_str)
+            .is_some_and(|later| !is_tool_kind(later))
+        {
             map.insert("step_kind".into(), Value::String(kind));
         }
     }
 }
 
+/// Overlay `later` onto `earlier`, keeping what a sparse snapshot leaves out.
+/// The wrapper writes an absent state, source or target as its
+/// `*_UNSPECIFIED` default, so that never erases a known one; and a step once
+/// final stays final. An empty list never replaces a filled one: tool results
+/// only grow, so a later snapshot cannot clear a list.
 fn merge_values(earlier: &mut Value, later: Value) {
     match (earlier, later) {
         (Value::Object(into), Value::Object(from)) => {
             for (key, value) in from {
+                let unspecified = matches!(key.as_str(), "state" | "source" | "target")
+                    && value.as_str().is_some_and(|s| s.ends_with("_UNSPECIFIED"));
                 match into.get_mut(&key) {
+                    Some(Value::Bool(true)) if key == "is_final" => {}
+                    Some(_) if unspecified => {}
                     Some(existing) => merge_values(existing, value),
                     None => {
                         into.insert(key, value);
@@ -86,16 +252,24 @@ fn merge_values(earlier: &mut Value, later: Value) {
         }
         (_, Value::Null) => {}
         (_, Value::String(s)) if s.is_empty() => {}
+        (_, Value::Array(items)) if items.is_empty() => {}
         (earlier, later) => *earlier = later,
     }
 }
 
+/// The harness identity of a step update. The adapter writes a missing
+/// `stepIndex` as step zero, so a raw update that names its trajectory but no
+/// index has no identity; otherwise an unrelated error would merge into the
+/// turn's first step. A missing trajectory is written as `""`, which the
+/// wrapper check already rejects.
 fn step_key(frame: &Value) -> Option<(String, u64)> {
-    if text(frame, "type") != Some("antigravity_event")
-        || text(frame, "event") != Some("step_update")
-        || diagnostic(frame).is_some()
-    {
+    if !is_step_update(frame) {
         return None;
+    }
+    if let Some(update) = frame.get("update") {
+        if update.get("trajectoryId").is_some() && update.get("stepIndex").is_none() {
+            return None;
+        }
     }
     let trajectory = text(frame, "trajectory_id").filter(|s| !s.is_empty())?;
     let step = frame.get("step_index")?.as_u64()?;
@@ -122,6 +296,8 @@ fn diagnostic(value: &Value) -> Option<Diagnostic<'_>> {
         return None;
     }
     match text(value, "event") {
+        // A failed tool call stays on its own card.
+        Some("step_update") if is_tool_step(value) => None,
         Some("step_update") => {
             let error = text(value, "error_message").filter(|s| !s.trim().is_empty());
             (text(value, "step_kind") == Some("Error") || error.is_some()).then(|| Diagnostic {
@@ -309,7 +485,17 @@ pub fn render_antigravity_frame_content(value: &Value) -> Option<Html> {
         }
         Some("antigravity_event") => match value.get("event").and_then(Value::as_str) {
             Some("step_update") if is_prompt_echo(value) => None,
-            Some("step_update") => Some(render_step_update(value)),
+            Some("step_update") => {
+                let step = StepParts::of(value, false);
+                let mut parts = Vec::new();
+                if let Some(thinking) = step.thinking {
+                    let mut fold = ThinkingFold::default();
+                    fold.add(value, thinking, step.thinking_done);
+                    fold.flush(&mut parts, step.body.is_some());
+                }
+                parts.extend(step.body);
+                (!parts.is_empty()).then(|| html! { <>{ for parts }</> })
+            }
             Some("trajectory_state_update") if is_routine_trajectory(value) => None,
             Some("trajectory_state_update") => Some(render_trajectory_update(value)),
             _ => Some(render_unknown_event(value)),
@@ -335,46 +521,206 @@ fn is_routine_trajectory(value: &Value) -> bool {
         )
 }
 
-fn render_step_update(value: &Value) -> Html {
-    let frame_text = text(value, "text")
-        .filter(|s| shared::strings::is_non_empty(s))
-        .or_else(|| text(value, "text_delta").filter(|s| shared::strings::is_non_empty(s)));
-    let thinking = text(value, "thinking").filter(|s| shared::strings::is_non_empty(s));
-    let step_kind = text(value, "step_kind").unwrap_or("Message");
-    let error = text(value, "error_message").filter(|s| shared::strings::is_non_empty(s));
-    let step = parse_step_details(value).unwrap_or_default();
-    let command = step.command;
-    let action = step.action;
+/// A step's visible pieces: its thinking, which joins the turn's thinking
+/// row, and its body, a reply or a tool card.
+struct StepParts {
+    thinking: Option<String>,
+    thinking_done: bool,
+    body: Option<Html>,
+}
 
-    html! {
+impl StepParts {
+    /// `turn_ended` means a terminal frame follows, so a step still marked
+    /// active will get no further update.
+    fn of(frame: &Value, turn_ended: bool) -> Self {
+        let thinking = non_blank(frame, "thinking").map(str::to_owned);
+        let state = text(frame, "state").unwrap_or_default();
+        let body = if is_tool_step(frame) {
+            Some(render_tool_card(frame, turn_ended))
+        } else {
+            render_reply(frame)
+        };
+        StepParts {
+            thinking,
+            thinking_done: turn_ended || matches!(state, "STATE_DONE" | "STATE_ERROR"),
+            body,
+        }
+    }
+}
+
+fn non_blank<'a>(frame: &'a Value, key: &str) -> Option<&'a str> {
+    text(frame, key).filter(|s| shared::strings::is_non_empty(s))
+}
+
+fn render_reply(frame: &Value) -> Option<Html> {
+    let reply = non_blank(frame, "text").or_else(|| non_blank(frame, "text_delta"));
+    let kind = text(frame, "step_kind").filter(|kind| *kind != "Message");
+    if reply.is_none() && kind.is_none() {
+        return None;
+    }
+    Some(html! {
         <>
-            if let Some(command) = command.filter(|command| command.command_line.is_some()) {
-                <crate::components::tool_renderers::CommandResultCard
-                    command={AttrValue::from(command.command_line.unwrap_or_default())}
-                    output={command.combined_output.map(AttrValue::from)}
-                    exit_code={command.exit_code.map(i64::from)}
-                />
-            } else if let Some(action) = action {
-                <div class="tool-use">
-                    <div class="tool-use-header"><span class="tool-name">{ step_kind }</span></div>
-                    <pre class="tool-input-content">{ action }</pre>
-                </div>
-            } else if step_kind != "Message" {
-                <div class="antigravity-meta">{ step_kind }</div>
+            if let Some(kind) = kind {
+                <div class="antigravity-meta">{ kind }</div>
             }
-            if let Some(text) = frame_text {
-                <div class="antigravity-text">{ crate::components::markdown::render_markdown(text) }</div>
-            }
-            if let Some(thinking) = thinking {
-                <details class="antigravity-thinking">
-                    <summary>{ "thinking" }</summary>
-                    <pre>{ thinking }</pre>
-                </details>
-            }
-            if let Some(error) = error {
-                <div class="antigravity-error">{ error }</div>
+            if let Some(reply) = reply {
+                <div class="antigravity-text">{ crate::components::markdown::render_markdown(reply) }</div>
             }
         </>
+    })
+}
+
+/// Where a tool call stands, from its state, error and exit code.
+#[derive(Debug, PartialEq)]
+enum ToolStatus {
+    Running,
+    Completed,
+    /// Done, but nothing says whether it succeeded (a command without an
+    /// exit code).
+    Finished,
+    Failed(String),
+    /// The turn ended while the step was still marked active.
+    NoResult,
+}
+
+impl ToolStatus {
+    fn of(frame: &Value, exit_code: Option<i32>, command: bool, turn_ended: bool) -> Self {
+        let state = text(frame, "state").unwrap_or_default();
+        if let Some(code) = exit_code.filter(|code| *code != 0) {
+            return Self::Failed(format!("exit {code}"));
+        }
+        if state == "STATE_ERROR" || non_blank(frame, "error_message").is_some() {
+            return Self::Failed("failed".into());
+        }
+        match state {
+            "STATE_DONE" if command && exit_code.is_none() => Self::Finished,
+            "STATE_DONE" => Self::Completed,
+            _ if turn_ended => Self::NoResult,
+            _ => Self::Running,
+        }
+    }
+
+    fn render(&self) -> Html {
+        let done = |kind: Option<&'static str>, glyph: Option<&'static str>, label: &str| {
+            html! {
+                <span class={classes!("codex-cmd-status", "done", kind)}>
+                    if let Some(glyph) = glyph {
+                        <span class="codex-cmd-glyph">{ glyph }</span>
+                    }
+                    { label.to_owned() }
+                </span>
+            }
+        };
+        match self {
+            Self::Running => html! {
+                <span class="codex-cmd-status running">
+                    { "running" }<span class="codex-running-dots"></span>
+                </span>
+            },
+            Self::Completed => done(Some("ok"), Some("\u{2713}"), "completed"),
+            Self::Finished => done(None, None, "finished"),
+            Self::Failed(label) => done(Some("err"), Some("\u{2717}"), label),
+            Self::NoResult => done(None, None, "no result"),
+        }
+    }
+}
+
+/// `ListDirectory` → `List directory`.
+fn tool_label(kind: &str) -> String {
+    let mut label = String::with_capacity(kind.len() + 4);
+    for (index, c) in kind.chars().enumerate() {
+        if index > 0 && c.is_ascii_uppercase() {
+            label.push(' ');
+            label.push(c.to_ascii_lowercase());
+        } else {
+            label.push(c);
+        }
+    }
+    label
+}
+
+fn tool_icon(kind: &str) -> &'static str {
+    match kind {
+        "RunCommand" => "$",
+        "ViewFile" => "\u{1f4d6}",
+        "EditFile" | "CreateFile" => "\u{270f}\u{fe0f}",
+        "ListDirectory" => "\u{1f4c1}",
+        "SearchDirectory" | "FindFile" | "SearchWeb" => "\u{1f50d}",
+        "ReadUrlContent" => "\u{1f310}",
+        "McpTool" => "\u{1f50c}",
+        _ => "\u{26a1}",
+    }
+}
+
+/// One tool call as a compact card: icon, name, a short argument summary and
+/// its status on one line, with the full arguments and output folded under it.
+/// A failure stays readable while the card is collapsed.
+fn render_tool_card(frame: &Value, turn_ended: bool) -> Html {
+    let step = parse_step_details(frame).unwrap_or_default();
+    let kind = step
+        .tool()
+        .or_else(|| text(frame, "step_kind").filter(|kind| is_tool_kind(kind)))
+        .unwrap_or("Tool");
+    let command = step
+        .command
+        .filter(|command| command.command_line.is_some());
+    let status = ToolStatus::of(
+        frame,
+        command.as_ref().and_then(|command| command.exit_code),
+        command.is_some(),
+        turn_ended,
+    );
+    let description = non_blank(frame, "text");
+    let summary = command
+        .as_ref()
+        .and_then(|command| command.command_line.clone())
+        .or_else(|| {
+            step.action.as_deref().map(|action| {
+                action
+                    .split_once(": ")
+                    .map_or(action, |(_, value)| value)
+                    .to_owned()
+            })
+        })
+        .or_else(|| description.map(str::to_owned));
+    let error = non_blank(frame, "error_message");
+    let failed = matches!(status, ToolStatus::Failed(_));
+    html! {
+        <div class={classes!("tool-use", "antigravity-tool", failed.then_some("failed"))}>
+            <details class="antigravity-tool-details">
+                <summary class="tool-use-header">
+                    <span class="tool-icon">{ tool_icon(kind) }</span>
+                    <span class="tool-name">{ tool_label(kind) }</span>
+                    if let Some(summary) = summary.as_deref() {
+                        <code class="antigravity-tool-summary">{ summary }</code>
+                    }
+                    <span class="tool-header-spacer"></span>
+                    <span class="tool-meta">{ status.render() }</span>
+                </summary>
+                <div class="antigravity-tool-body">
+                    if let Some(description) = description.filter(|d| Some(*d) != summary.as_deref()) {
+                        <div class="antigravity-tool-description">{ description }</div>
+                    }
+                    if let Some(command) = command {
+                        <crate::components::tool_renderers::CommandResultCard
+                            command={AttrValue::from(command.command_line.unwrap_or_default())}
+                            output={command.combined_output.map(AttrValue::from)}
+                            exit_code={command.exit_code.map(i64::from)}
+                        />
+                    } else if let Some(arguments) = step.arguments {
+                        <crate::components::expandable::ExpandableText
+                            full_text={arguments}
+                            max_len={crate::components::expandable::limits::TOOL_OUTPUT}
+                            tag="pre"
+                            class={classes!("tool-input-content")}
+                        />
+                    }
+                </div>
+            </details>
+            if let Some(error) = error {
+                <div class="antigravity-tool-error">{ crate::components::markdown::linkify_urls(error) }</div>
+            }
+        </div>
     }
 }
 
