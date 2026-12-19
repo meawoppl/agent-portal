@@ -145,11 +145,8 @@ strip = "none"
 
 # Panic/error policy (#1165 item 8). `unwrap`/`expect` in production code hide
 # error context and, in background tasks, die silently. We deny them
-# workspace-wide and ratchet existing usage down per crate/module: crates or
-# files that still have production unwraps carry a local
-# `#![allow(clippy::unwrap_used, expect_used)]` (removed as each is cleaned);
-# already-clean crates (portal-auth, portal-update) are enforced today. Tests
-# are exempt via clippy.toml (allow-unwrap-in-tests / allow-expect-in-tests).
+# workspace-wide. Scope exceptions to existing call sites or modules and
+# remove them as those sites are cleaned. Tests are exempt via clippy.toml.
 # Each member crate opts in with `[lints] workspace = true`.
 [workspace.lints.clippy]
 unwrap_used = "deny"

@@ -2028,6 +2028,7 @@ mod tests {
 /// the `codex` binary that answers the handshake, starts a thread and a turn,
 /// and asks for a ChatGPT token refresh while idle and mid-turn.
 #[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used)]
 mod token_refresh_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

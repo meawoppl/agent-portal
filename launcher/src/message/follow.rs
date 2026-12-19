@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
 //! Long polling waits on backend activity, not a client peek timer. Output
 //! checkpoints advance only after a whole batch has been written and flushed.
 use anyhow::{Context, Result};

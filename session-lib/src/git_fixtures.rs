@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used)]
 //! Throwaway git repositories for tests (#1656).
 //!
 //! Everything in [`git_metadata`](crate::git_metadata) shells out to real

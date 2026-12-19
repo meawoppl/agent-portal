@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used)]
 //! Agent child lifecycle commands use only the process's session credential.
 //! Never fall back to launcher.json: that is an owner's broader credential.
 use anyhow::{anyhow, Context, Result};

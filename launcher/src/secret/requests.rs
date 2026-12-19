@@ -1,3 +1,4 @@
+#![allow(clippy::expect_used)]
 //! Agents request approval metadata, never plaintext or a human credential.
 use super::{bindings::BoundAgent, client, input};
 use anyhow::{bail, Context};

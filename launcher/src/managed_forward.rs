@@ -574,6 +574,7 @@ pub(crate) async fn supervise() -> Result<()> {
 }
 
 #[cfg(all(test, unix))]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
     use std::sync::{
