@@ -52,6 +52,8 @@ pub struct UseClientWebSocket {
     /// `use_effect_with` on it to refetch `/api/launchers` (#710).
     pub launcher_event_counter: u32,
     pub session_list_revisions: HashMap<ConnId, u32>,
+    /// Pushed attention snapshot per live connection; see `ClientWsState`.
+    pub session_attention: HashMap<ConnId, std::rc::Rc<Vec<shared::api::SessionAttention>>>,
     /// Ticks when the home portal's working groups change.
     pub working_groups_revision: u32,
     /// Services monitor table (backend plus the user's launchers), from the
@@ -224,7 +226,7 @@ fn use_live_client_websocket() -> UseClientWebSocket {
                                     }
                                 }
                                 if portal.conn() == ConnId::HOME { shutdown_reason.set(Some("Connecting to server".into())); }
-                                match crate::browser_protocol::connect(&portal, &[shared::protocol::CLIENT_CAPABILITY_SESSION_LIST, shared::protocol::CLIENT_CAPABILITY_WORKING_GROUPS], |msg| {
+                                match crate::browser_protocol::connect(&portal, &[shared::protocol::CLIENT_CAPABILITY_SESSION_LIST, shared::protocol::CLIENT_CAPABILITY_WORKING_GROUPS, shared::protocol::CLIENT_CAPABILITY_SESSION_ATTENTION], |msg| {
                                     handle_server_message(portal.conn(), msg, &shutdown_reason, &live);
                                 }).await {
                                         Ok((conn, config)) => {
@@ -359,6 +361,12 @@ fn use_live_client_websocket() -> UseClientWebSocket {
             .iter()
             .filter(|(conn, _)| current.contains(conn))
             .map(|(conn, rev)| (*conn, *rev))
+            .collect(),
+        session_attention: live
+            .session_attention
+            .iter()
+            .filter(|(conn, _)| current.contains(conn))
+            .map(|(conn, rows)| (*conn, rows.clone()))
             .collect(),
         working_groups_revision: live.working_groups_revision,
         service_stats: live.service_stats.clone(),

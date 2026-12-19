@@ -800,6 +800,83 @@ async fn browser_hello_accepts_current_and_then_registration() {
     .await;
 }
 
+/// The attention row for `session` in a pushed snapshot, if the frame is one.
+fn pushed_attention(
+    frame: &ServerToClient,
+    session: uuid::Uuid,
+) -> Option<shared::api::SessionAttention> {
+    match frame {
+        ServerToClient::SessionAttention { sessions } => sessions
+            .iter()
+            .find(|row| row.session_id == session)
+            .cloned(),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attention_is_pushed_on_hello_and_on_change_only_to_capable_browsers() {
+    if std::env::var("DATABASE_URL").is_err() {
+        return;
+    }
+    let url = format!("ws://{}", spawn_test_app_with_attention().await);
+    let fields = test_register_fields();
+    let session = fields.session_id;
+    let mut proxy = connect::<SessionEndpoint>(&url).await.unwrap();
+    proxy
+        .send(ProxyToServer::Register(fields.clone()))
+        .await
+        .unwrap();
+    receive::<SessionEndpoint>(&mut proxy, |f| {
+        matches!(f, ServerToProxy::RegisterAck { success: true, .. })
+    })
+    .await;
+
+    let hello = |capabilities: Vec<&str>| ClientToServer::Hello {
+        protocol_version: shared::protocol::PROTOCOL_VERSION,
+        capabilities: capabilities.into_iter().map(str::to_string).collect(),
+    };
+    let mut legacy = connect::<ClientEndpoint>(&url).await.unwrap();
+    legacy
+        .send(hello(vec![
+            shared::protocol::CLIENT_CAPABILITY_SESSION_LIST,
+        ]))
+        .await
+        .unwrap();
+    let mut browser = connect::<ClientEndpoint>(&url).await.unwrap();
+    browser
+        .send(hello(vec![
+            shared::protocol::CLIENT_CAPABILITY_SESSION_ATTENTION,
+        ]))
+        .await
+        .unwrap();
+
+    // Hello earns a snapshot even though nothing has changed.
+    let frame =
+        receive::<ClientEndpoint>(&mut browser, |f| pushed_attention(f, session).is_some()).await;
+    assert!(pushed_attention(&frame, session).unwrap().connected);
+
+    // A change is pushed without any request.
+    proxy.close().await.unwrap();
+    receive::<ClientEndpoint>(&mut browser, |f| {
+        pushed_attention(f, session).is_some_and(|row| !row.connected)
+    })
+    .await;
+
+    // A browser that did not advertise the capability never sees the frame.
+    let legacy_saw_attention = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(frame)) = legacy.recv().await {
+            if matches!(frame, ServerToClient::SessionAttention { .. }) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    assert!(!legacy_saw_attention);
+}
+
 #[tokio::test]
 async fn browser_register_skew_uses_legacy_error_frame() {
     if std::env::var("DATABASE_URL").is_err() {

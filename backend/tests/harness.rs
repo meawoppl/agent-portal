@@ -55,11 +55,26 @@ fn test_pool() -> backend::db::DbPool {
 /// path resolves the seeded dev user without a real auth token. No dispatcher
 /// is spawned, so notification emits are silently no-ops.
 async fn spawn_test_app() -> SocketAddr {
+    serve(test_state()).await
+}
+
+/// Like [`spawn_test_app`], plus the attention watcher that pushes
+/// `ServerToClient::SessionAttention`.
+async fn spawn_test_app_with_attention() -> SocketAddr {
+    let state = test_state();
+    tokio::spawn(backend::background::watch_session_attention(state.clone()));
+    serve(state).await
+}
+
+fn test_state() -> Arc<AppState> {
     let mut state = test_app_state(test_pool());
     state.dev_mode = true;
     state.device_flow_store = Some(DeviceFlowStore::default());
+    Arc::new(state)
+}
 
-    let app = backend::routes::build_router(Arc::new(state)).expect("router builds");
+async fn serve(state: Arc<AppState>) -> SocketAddr {
+    let app = backend::routes::build_router(state).expect("router builds");
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind ephemeral port");

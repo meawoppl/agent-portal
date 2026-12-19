@@ -237,6 +237,12 @@ pub const HEAP_PROFILE_CAPTURED: &str = "HEAP_PROFILE_CAPTURED";
 /// timed REST refresh until the next successful invalidation sweep.
 pub const SESSION_LIST_WATCH_FAILED: &str = "SESSION_LIST_WATCH_FAILED";
 
+/// The attention watcher could not read connected users' attention rows.
+/// Browsers keep their last pushed snapshot, so unread and approval badges go
+/// stale until a sweep succeeds. A burst means DB trouble; check DB health and
+/// the attention query. Owed reconnect snapshots are retried on the next sweep.
+pub const SESSION_ATTENTION_WATCH_FAILED: &str = "SESSION_ATTENTION_WATCH_FAILED";
+
 /// A committed assistant reply contained a scheduled outcome whose receipt could not be written.
 /// Restore DB access and inspect the run transcript for the reported outcome.
 pub const SCHEDULED_REPORT_PERSIST_FAILED: &str = "SCHEDULED_REPORT_PERSIST_FAILED";
@@ -273,6 +279,7 @@ mod tests {
         PLUGIN_COMMAND_RECORD_FAILED,
         MEMBER_STATUS_FANOUT_FAILED,
         SESSION_LIST_WATCH_FAILED,
+        SESSION_ATTENTION_WATCH_FAILED,
         SCHEDULED_REPORT_PERSIST_FAILED,
         HEAP_PROFILE_CAPTURED,
     ];
@@ -329,6 +336,7 @@ mod tests {
         let sources: &[&str] = &[
             include_str!("audit.rs"),
             include_str!("background.rs"),
+            include_str!("background/session_attention.rs"),
             include_str!("background/session_lists.rs"),
             include_str!("heap_profile.rs"),
             include_str!("lib.rs"),
