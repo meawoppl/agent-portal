@@ -758,15 +758,30 @@ mod tests {
     fn parse_visible_claude_output_gates_typed_side_effects() {
         use serde_json::json;
 
+        // Newly advertised capabilities must still reach the typed init handler.
+        let capabilities = [
+            "rewind_refuse_if_open_elsewhere_v1",
+            "rewind_if_unanswered_v1",
+        ];
+        let init = json!({
+            "type": "system", "subtype": "init", "session_id": "s",
+            "capabilities": capabilities
+        });
+        let Some(ClaudeOutput::System(system)) = parse_visible_claude_output(&init) else {
+            panic!("expected system frame");
+        };
+        assert_eq!(system.as_init().unwrap().capabilities, capabilities);
+
         // Valid Claude Result → Some (wiggum DONE detection can fire).
         let result = json!({
             "type": "result", "subtype": "success", "is_error": false,
             "duration_ms": 1, "duration_api_ms": 1, "num_turns": 1,
-            "result": "DONE", "session_id": "s", "total_cost_usd": 0.0
+            "result": "DONE", "session_id": "s", "total_cost_usd": 0.0,
+            "terminal_reason": "conversation_ended"
         });
         assert!(matches!(
             parse_visible_claude_output(&result),
-            Some(ClaudeOutput::Result(_))
+            Some(ClaudeOutput::Result(result)) if result.terminal_reason.as_deref() == Some("conversation_ended")
         ));
 
         // Malformed / non-Claude frames → None (forward raw, no panic).
