@@ -1,3 +1,4 @@
+pub(crate) mod claude_view;
 mod dispatch;
 mod group_renderer;
 mod grouping;

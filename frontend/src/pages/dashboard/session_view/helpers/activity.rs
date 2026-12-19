@@ -278,7 +278,9 @@ pub(crate) fn extract_user_text(m: &ClaudeMessage) -> Option<String> {
     let texts: Vec<&str> = blocks
         .iter()
         .filter_map(|b| match b {
-            shared::ContentBlock::Text(t) => Some(t.text.as_str()),
+            crate::components::message_renderer::claude_view::ContentBlock::Text(t) => {
+                Some(t.text.as_str())
+            }
             _ => None,
         })
         .collect();

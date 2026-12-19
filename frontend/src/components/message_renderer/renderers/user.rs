@@ -24,21 +24,28 @@ fn preserve_user_newlines(text: &str) -> String {
 /// Extract the joined text content and tool-result presence from a user
 /// message's content blocks. Shared by [`render_user_message`] and
 /// [`render_user_message_content`].
-fn user_message_text_and_tool_results(msg: &shared::UserMessage) -> (String, bool) {
+fn user_message_text_and_tool_results(
+    msg: &crate::components::message_renderer::claude_view::UserMessage,
+) -> (String, bool) {
     let blocks = &msg.message.content;
 
     let text_content: String = blocks
         .iter()
         .filter_map(|block| match block {
-            shared::ContentBlock::Text(t) => Some(t.text.clone()),
+            crate::components::message_renderer::claude_view::ContentBlock::Text(t) => {
+                Some(t.text.clone())
+            }
             _ => None,
         })
         .collect::<Vec<_>>()
         .join("\n");
 
-    let has_tool_results = blocks
-        .iter()
-        .any(|b| matches!(b, shared::ContentBlock::ToolResult(_)));
+    let has_tool_results = blocks.iter().any(|b| {
+        matches!(
+            b,
+            crate::components::message_renderer::claude_view::ContentBlock::ToolResult(_)
+        )
+    });
 
     (text_content, has_tool_results)
 }
@@ -82,7 +89,7 @@ pub fn render_optimistic_user_message(
 }
 
 pub fn render_user_message(
-    msg: &shared::UserMessage,
+    msg: &crate::components::message_renderer::claude_view::UserMessage,
     meta: Option<&shared::PortalMeta>,
     current_user_id: Option<&str>,
     timestamp: Option<&str>,
@@ -190,15 +197,18 @@ fn render_upload_preview(name: &str, session_id: Uuid) -> Html {
 /// Render a user message's body, returning `None` when it produces nothing
 /// (empty text, or a tool-result envelope whose results are all empty) so
 /// callers can drop the surrounding wrapper/card rather than emit a blank one.
-pub fn render_user_message_content(msg: &shared::UserMessage, session_id: Uuid) -> Option<Html> {
+pub fn render_user_message_content(
+    msg: &crate::components::message_renderer::claude_view::UserMessage,
+    session_id: Uuid,
+) -> Option<Html> {
     if let Some(Ok(input)) =
         msg.tool_use_result_as::<crate::components::tool_renderers::inputs::AskUserQuestionInput>()
     {
         if has_askuserquestion_answers(&input) {
             let approvals = msg.message.content.iter().filter_map(|block| match block {
-                shared::ContentBlock::ToolResult(result) => {
-                    render_tool_result_permission(msg, &result.tool_use_id)
-                }
+                crate::components::message_renderer::claude_view::ContentBlock::ToolResult(
+                    result,
+                ) => render_tool_result_permission(msg, &result.tool_use_id),
                 _ => None,
             });
             return Some(html! { <>{ for approvals }{ render_askuserquestion_result(&input) }</> });
@@ -211,7 +221,7 @@ pub fn render_user_message_content(msg: &shared::UserMessage, session_id: Uuid) 
         let rendered: Vec<_> = msg.message.content.iter().filter_map(|block| {
             let body = render_content_blocks(std::slice::from_ref(block), session_id);
             let permission = match block {
-                shared::ContentBlock::ToolResult(result) => render_tool_result_permission(msg, &result.tool_use_id),
+                crate::components::message_renderer::claude_view::ContentBlock::ToolResult(result) => render_tool_result_permission(msg, &result.tool_use_id),
                 _ => None,
             };
             if body.is_none() && permission.is_none() { return None; }
@@ -261,7 +271,10 @@ fn permission_decision_label(decision: &claude_codes::ToolPermissionDecision) ->
     format!("{action} by {origin}")
 }
 
-fn render_tool_result_permission(msg: &shared::UserMessage, tool_use_id: &str) -> Option<Html> {
+fn render_tool_result_permission(
+    msg: &crate::components::message_renderer::claude_view::UserMessage,
+    tool_use_id: &str,
+) -> Option<Html> {
     // Join by id, never by array position: one user wrapper may answer
     // several calls and metadata can be partial or arrive in another order.
     let metadata = msg
@@ -369,7 +382,7 @@ mod transcript_metadata_tests {
         let parts = serde_json::json!([
             {"kind":"report","length":2}, {"kind":"future","length":1}
         ]);
-        let message: shared::UserMessage = serde_json::from_value(serde_json::json!({
+        let message: crate::components::message_renderer::claude_view::UserMessage = serde_json::from_value(serde_json::json!({
             "session_id": Uuid::nil(),
             "message":{"role":"user","content":[
                 {"type":"tool_result","tool_use_id":"tool-a","content":"🚀!"}
@@ -389,7 +402,7 @@ mod transcript_metadata_tests {
 
     #[test]
     fn permission_chips_join_results_by_id_and_render_without_tool_output() {
-        let mut message: shared::UserMessage = serde_json::from_str(r#"{"session_id":"00000000-0000-0000-0000-000000000000","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-a"}]},"tool_result_meta":[{"id":"tool-b","permission_decision":{"decision":"accept","source":"classifier","reason_type":"classifier"}},{"id":"tool-a","permission_decision":{"decision":"reject","source":"hook","reason_type":"hook"}}]}"#).unwrap();
+        let mut message: crate::components::message_renderer::claude_view::UserMessage = serde_json::from_str(r#"{"session_id":"00000000-0000-0000-0000-000000000000","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-a"}]},"tool_result_meta":[{"id":"tool-b","permission_decision":{"decision":"accept","source":"classifier","reason_type":"classifier"}},{"id":"tool-a","permission_decision":{"decision":"reject","source":"hook","reason_type":"hook"}}]}"#).unwrap();
         let text =
             super::super::visible_text(&render_tool_result_permission(&message, "tool-a").unwrap());
         assert!(text.contains("Denied by hook"));

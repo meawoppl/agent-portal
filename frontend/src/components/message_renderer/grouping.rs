@@ -191,16 +191,18 @@ fn source_identity(
 /// `content` field, because that field is the optimistic-send envelope shape
 /// and can leak onto real echoes through the cross-process wire wrapping.
 /// Gating on it broke serial Read tool-use grouping in the wild (#758).
-fn user_is_tool_result_envelope(msg: &shared::UserMessage) -> bool {
+fn user_is_tool_result_envelope(
+    msg: &crate::components::message_renderer::claude_view::UserMessage,
+) -> bool {
     let blocks = &msg.message.content;
     !blocks.is_empty()
         && blocks.iter().all(|b| {
             matches!(
                 b,
-                shared::ContentBlock::ToolResult(_)
-                    | shared::ContentBlock::WebSearchToolResult(_)
-                    | shared::ContentBlock::McpToolResult(_)
-                    | shared::ContentBlock::CodeExecutionToolResult(_)
+                crate::components::message_renderer::claude_view::ContentBlock::ToolResult(_)
+                    | crate::components::message_renderer::claude_view::ContentBlock::WebSearchToolResult(_)
+                    | crate::components::message_renderer::claude_view::ContentBlock::McpToolResult(_)
+                    | crate::components::message_renderer::claude_view::ContentBlock::CodeExecutionToolResult(_)
             )
         })
 }
@@ -212,12 +214,15 @@ fn user_is_tool_result_envelope(msg: &shared::UserMessage) -> bool {
 /// We deliberately require *all* nested blocks to be `Text` so we don't
 /// silently roll a tool-result envelope into User — those belong with
 /// Assistant and are caught by `user_is_tool_result_envelope`.
-fn user_is_plain_text(msg: &shared::UserMessage) -> bool {
+fn user_is_plain_text(msg: &crate::components::message_renderer::claude_view::UserMessage) -> bool {
     let blocks = &msg.message.content;
     !blocks.is_empty()
-        && blocks
-            .iter()
-            .all(|b| matches!(b, shared::ContentBlock::Text(_)))
+        && blocks.iter().all(|b| {
+            matches!(
+                b,
+                crate::components::message_renderer::claude_view::ContentBlock::Text(_)
+            )
+        })
 }
 
 /// True iff `text` is a claude-echoed inter-agent message
@@ -229,13 +234,17 @@ fn is_inter_agent_text(text: &str) -> bool {
 
 /// True iff a plain-text user message is actually a claude-echoed inter-agent
 /// message. See [`is_inter_agent_text`].
-fn user_message_is_inter_agent(msg: &shared::UserMessage) -> bool {
+fn user_message_is_inter_agent(
+    msg: &crate::components::message_renderer::claude_view::UserMessage,
+) -> bool {
     let text = msg
         .message
         .content
         .iter()
         .filter_map(|b| match b {
-            shared::ContentBlock::Text(t) => Some(t.text.as_str()),
+            crate::components::message_renderer::claude_view::ContentBlock::Text(t) => {
+                Some(t.text.as_str())
+            }
             _ => None,
         })
         .collect::<Vec<_>>()
