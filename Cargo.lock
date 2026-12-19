@@ -4950,7 +4950,6 @@ name = "muse-session-lib"
 version = "2.15.20"
 dependencies = [
  "chrono",
- "claude-codes",
  "muse-codes",
  "serde",
  "serde_json",

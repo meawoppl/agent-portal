@@ -23,7 +23,7 @@ fn probe_agents_for_response() -> Vec<shared::AgentInstall> {
                     shared::AgentType::Codex => codex_session_lib::auth::probe_login(),
                     // Muse persists no account identity (no whoami at 0.1.0),
                     // so the cell is presence-only.
-                    shared::AgentType::Muse => session_lib::probe::probe_muse_login(),
+                    shared::AgentType::Muse => muse_session_lib::auth::probe_login(),
                     shared::AgentType::Antigravity => session_lib::probe::probe_antigravity_login(),
                 }
             } else {
