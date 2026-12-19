@@ -13,28 +13,89 @@ use crate::models;
 use crate::schema;
 use crate::AppState;
 
+mod maintenance;
+
+#[derive(Default)]
+pub struct Maintenance {
+    cancel: tokio_util::sync::CancellationToken,
+    sweep_lane: Arc<tokio::sync::Mutex<()>>,
+    tasks: tokio::task::JoinSet<()>,
+}
+
+impl Maintenance {
+    pub fn token(&self) -> tokio_util::sync::CancellationToken {
+        self.cancel.clone()
+    }
+
+    pub async fn drain(&mut self) {
+        self.cancel.cancel();
+        while let Some(result) = self.tasks.join_next().await {
+            if let Err(error) = result {
+                tracing::error!(%error, "Maintenance worker failed");
+            }
+        }
+    }
+}
+
+/// Run maintenance that can archive or delete session history under one
+/// database-scoped lock, independent of in-memory session ownership.
+pub fn spawn_cluster_sweep<F, Fut>(
+    maintenance: &mut Maintenance,
+    name: &str,
+    period: Duration,
+    state: Arc<AppState>,
+    f: F,
+) where
+    F: Fn(Arc<AppState>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let lane = maintenance.sweep_lane.clone();
+    let cancel = maintenance.token();
+    let f = Arc::new(f);
+    spawn_periodic(maintenance, name, period, state, move |state| {
+        let (lane, cancel, f) = (lane.clone(), cancel.clone(), f.clone());
+        async move {
+            let _local = tokio::select! { biased; _ = cancel.cancelled() => return, guard = lane.lock() => guard };
+            match maintenance::cluster_guard().await {
+                Ok(Some(_lock)) if !cancel.is_cancelled() => f(state).await,
+                Ok(_) => {}
+                Err(e) => tracing::error!(%e, "Could not acquire maintenance sweep lock"),
+            }
+        }
+    });
+}
+
 /// Spawn a tokio task that runs `f` on a fixed interval forever.
 ///
 /// `name` is the human-readable task description used in the startup log
 /// line (`"Started {name}"`).
-pub fn spawn_periodic<F, Fut>(name: &str, period: Duration, state: Arc<AppState>, f: F)
-where
-    F: Fn(Arc<AppState>) -> Fut + Send + 'static,
+pub fn spawn_periodic<S, F, Fut>(
+    maintenance: &mut Maintenance,
+    name: &str,
+    period: Duration,
+    state: Arc<S>,
+    f: F,
+) where
+    S: Send + Sync + 'static,
+    F: Fn(Arc<S>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
     let name = name.to_string();
     tracing::info!("Started {name}");
-    tokio::spawn(async move {
+    let cancel = maintenance.token();
+    maintenance.tasks.spawn(async move {
         let mut interval = tokio::time::interval(period);
         loop {
-            interval.tick().await;
-            // Run each tick in its own task so a panic surfaces as a JoinError
-            // we log and recover from, rather than aborting this loop for the
-            // rest of the process lifetime (#1487). Without this, one panicking
-            // tick silently retires a maintenance loop — no error line, and
-            // /api/health stays 200.
-            if let Err(e) = tokio::spawn(f(state.clone())).await {
-                tracing::error!("Background task '{name}' tick panicked: {e}");
+            tokio::select! { biased; _ = cancel.cancelled() => break, _ = interval.tick() => {} }
+            // Keep the supervisor alive after a tick panics, while retaining
+            // ownership of the future for the entire shutdown deadline.
+            use futures_util::FutureExt;
+            if std::panic::AssertUnwindSafe(async { f(state.clone()).await })
+                .catch_unwind()
+                .await
+                .is_err()
+            {
+                tracing::error!("Background task '{name}' tick panicked");
             }
         }
     });
@@ -46,17 +107,19 @@ where
 /// frontend (which only shows status="active") and users would have to
 /// restart launchers to get sessions back.
 pub fn spawn_stale_session_cleanup(
+    maintenance: &mut Maintenance,
     pool: DbPool,
     manager: SessionManager,
     notifications: crate::push::NotificationSender,
 ) {
-    tokio::spawn(async move {
+    let cancel = maintenance.token();
+    maintenance.tasks.spawn(async move {
         const RECONNECT_GRACE_SECS: u64 = shared::protocol::MAX_RECONNECT_BACKOFF_SECS * 2;
         tracing::info!(
             "Waiting {}s for proxies to reconnect before cleaning stale sessions",
             RECONNECT_GRACE_SECS
         );
-        tokio::time::sleep(std::time::Duration::from_secs(RECONNECT_GRACE_SECS)).await;
+        tokio::select! { biased; _ = cancel.cancelled() => return, _ = tokio::time::sleep(Duration::from_secs(RECONNECT_GRACE_SECS)) => {} }
 
         let connected_keys: std::collections::HashSet<_> =
             manager.registered_session_keys().into_iter().collect();
