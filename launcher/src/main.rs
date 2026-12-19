@@ -227,7 +227,7 @@ enum Command {
         #[command(subcommand)]
         action: PluginAction,
     },
-    /// Terminate the agent session this command is running inside.
+    /// Close this agent session, archiving its history when configured.
     Seppuku,
 }
 
