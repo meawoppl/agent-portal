@@ -596,7 +596,7 @@ mod tests {
     /// parses, or the live card falls back to an empty placeholder.
     #[test]
     fn every_partial_preview_parses_as_the_typed_input() {
-        use crate::*;
+        use claude_codes::tool_inputs::*;
         fn check<T: serde::de::DeserializeOwned>(tool: &str, raw: &str) {
             for end in (1..=raw.len()).filter(|e| raw.is_char_boundary(*e)) {
                 if let Some(value) = decode_preview(tool, &raw[..end]) {
