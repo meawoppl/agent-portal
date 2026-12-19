@@ -6,7 +6,12 @@ use super::*;
 impl SessionView {
     pub(super) fn handle_ws_event(&mut self, ctx: &Context<Self>, event: WsEvent) -> bool {
         match event {
+            WsEvent::ReplayComplete => {
+                self.persisted_rows.finish_replay();
+                false
+            }
             WsEvent::Connected(sender) => {
+                self.persisted_rows.begin_replay();
                 // Pending requests are replayed after registration. Reset first
                 // so a cancellation missed while offline cannot leave a dialog.
                 let had_item_previews = !self.item_previews.is_empty();
@@ -304,10 +309,14 @@ impl SessionView {
             }
         }
         let buffer = self.messages.edit();
-        *buffer = messages
-            .into_iter()
-            .map(|m| RenderedMessage::new(m.content, m.meta))
-            .collect();
+        self.persisted_rows.clear();
+        *buffer = self.persisted_rows.unseen_replay(
+            messages
+                .into_iter()
+                .map(|m| RenderedMessage::new(m.content, m.meta))
+                .collect(),
+        );
+        self.persisted_rows.finish_replay();
         deduplicate_secret_notices(buffer);
         self.last_message_timestamp = last_timestamp;
     }

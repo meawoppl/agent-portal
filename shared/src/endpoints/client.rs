@@ -64,6 +64,9 @@ pub enum MessageSource {
 /// every field is optional + `serde(default)` for wire-compat across versions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortalMeta {
+    /// Durable database row identity. Absent on optimistic or live-only frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<Uuid>,
     /// Server-assigned persisted-row timestamp (ISO-8601 µs); the frontend's
     /// reconnect-replay watermark. `Option` because optimistic (pre-persist)
     /// rows and non-DB broadcast paths have no server timestamp yet — a
@@ -304,6 +307,9 @@ pub enum ServerToClient {
         /// This is the first batch of a replacement window after a large gap.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+        /// Last batch in this subscription's replay (including an empty replay).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replay_complete: bool,
     },
 
     /// Delivery-progress update for a previously-sent `AgentInput`, keyed by

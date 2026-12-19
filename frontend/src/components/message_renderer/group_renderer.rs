@@ -212,7 +212,7 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                             && run.last + 1 == messages.len()
                             && messages[run.last].is_live();
                         let key = message
-                            .raw_iso()
+                            .row_key()
                             .map(|iso| format!("thinking-{iso}"))
                             .unwrap_or_else(|| format!("thinking-{i}"));
                         return Some(thinking_line(key, &run, animate));
@@ -233,7 +233,7 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                     let key = item_id
                         .as_ref()
                         .map(|id| format!("i-{id}"))
-                        .or_else(|| message.raw_iso().map(|iso| format!("m-{iso}")))
+                        .or_else(|| message.row_key().map(|id| format!("m-{id}")))
                         .unwrap_or_else(|| format!("m{i}"));
                     Some(html! { <div {key} class="grouped-message-part">{ content }</div> })
                 })

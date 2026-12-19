@@ -1,51 +1,54 @@
-//! Replay/live overlap.
-//!
-//! The server registers a view for live frames before it reads the history it
-//! replays, so a row persisted in between arrives twice: once live and once
-//! in the replay batch, in either order, and any number of rows can overlap.
-//! Frames carry no row id, so a persisted row is identified by its server
-//! timestamp (microseconds) together with its content. Content is the parsed
-//! JSON re-serialized with sorted keys, so wire key order does not matter.
-//!
-//! The index is kept apart from the transcript because the render budget
-//! trims rendered rows long before an overlap of that size ends; checking the
-//! transcript alone would re-append trimmed rows after newer ones.
-//!
-//! This is a heuristic with a safe failure direction. A row whose live and
-//! replayed content differ is not matched and renders twice, as it would
-//! without deduplication. Two distinct rows match only if they share both the
-//! microsecond timestamp and the content, and a replay batch never collapses
-//! its own rows. Rows without a server timestamp (optimistic sends, error
-//! envelopes) are never treated as duplicates.
+//! Deduplicate persisted transcript rows across replay and live delivery.
+//! During replay keep the full overlap window, independent of render budget.
+//! At the replay boundary release live-only IDs and retain the snapshot's IDs
+//! until reconnect, so arbitrarily late live copies can still be recognized.
+//! Ordinary live traffic uses a bounded tail. Legacy frames keep the timestamp
+//! and content heuristic and never collapse identical rows in their own batch.
 
 use std::collections::hash_map::{DefaultHasher, Entry};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
+use uuid::Uuid;
 
 use crate::components::message_renderer::RenderedMessage;
 
-/// How many recent persisted rows are remembered. An overlap spans the rows
-/// persisted while one replay was being read. The bound is best effort: it
-/// exceeds the default retention count (1000) that caps a replay, but
-/// retention is configurable, and a row overlapping past it renders twice.
 const REMEMBERED_ROWS: usize = 4096;
 
-/// Recently delivered persisted rows, by a hash of timestamp and content.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum RowKey {
+    Durable(Uuid),
+    Legacy(u64),
+}
+
 #[derive(Default)]
 pub(crate) struct PersistedRows {
-    order: VecDeque<u64>,
-    counts: HashMap<u64, u32>,
+    order: VecDeque<RowKey>,
+    counts: HashMap<RowKey, u32>,
+    replay_ids: HashSet<Uuid>,
+    live_during_replay: Option<HashSet<Uuid>>,
 }
 
 impl PersistedRows {
-    fn key(message: &RenderedMessage) -> Option<u64> {
+    pub(crate) fn begin_replay(&mut self) {
+        self.replay_ids.clear();
+        self.live_during_replay = Some(HashSet::new());
+    }
+
+    pub(crate) fn finish_replay(&mut self) {
+        self.live_during_replay = None;
+    }
+
+    fn key(message: &RenderedMessage) -> Option<RowKey> {
+        if let Some(id) = message.message_id() {
+            return Some(RowKey::Durable(id));
+        }
         let at = message.raw_iso()?;
         let mut hasher = DefaultHasher::new();
         (at, message.content()).hash(&mut hasher);
-        Some(hasher.finish())
+        Some(RowKey::Legacy(hasher.finish()))
     }
 
-    fn remember(&mut self, key: u64) {
+    fn remember(&mut self, key: RowKey) {
         *self.counts.entry(key).or_default() += 1;
         self.order.push_back(key);
         if self.order.len() <= REMEMBERED_ROWS {
@@ -67,6 +70,16 @@ impl PersistedRows {
         let Some(key) = Self::key(message) else {
             return false;
         };
+        if let RowKey::Durable(id) = key {
+            if self.replay_ids.contains(&id)
+                || self
+                    .live_during_replay
+                    .as_mut()
+                    .is_some_and(|seen| !seen.insert(id))
+            {
+                return true;
+            }
+        }
         if self.counts.contains_key(&key) {
             return true;
         }
@@ -81,7 +94,18 @@ impl PersistedRows {
         let keyed: Vec<_> = batch
             .into_iter()
             .map(|row| (Self::key(&row), row))
-            .filter(|(key, _)| key.is_none_or(|key| !self.counts.contains_key(&key)))
+            .filter(|(key, _)| match key {
+                Some(RowKey::Durable(id)) => {
+                    self.replay_ids.insert(*id)
+                        && !self
+                            .live_during_replay
+                            .as_ref()
+                            .is_some_and(|seen| seen.contains(id))
+                        && !self.counts.contains_key(&RowKey::Durable(*id))
+                }
+                Some(key) => !self.counts.contains_key(key),
+                None => true,
+            })
             .collect();
         keyed
             .into_iter()
@@ -96,6 +120,7 @@ impl PersistedRows {
 
     /// Forget everything, when the transcript restarts from a full replay.
     pub(crate) fn clear(&mut self) {
+        self.begin_replay();
         self.order.clear();
         self.counts.clear();
     }
@@ -117,6 +142,51 @@ mod tests {
                 ..Default::default()
             }),
         )
+    }
+
+    fn identified(id: u128, body: &str) -> RenderedMessage {
+        RenderedMessage::new(
+            body.into(),
+            Some(PortalMeta {
+                message_id: Some(Uuid::from_u128(id)),
+                created_at: Some(AT.into()),
+                ..Default::default()
+            }),
+        )
+    }
+
+    #[test]
+    fn distinct_identical_rows_survive_but_changed_or_repeated_copies_do_not() {
+        let mut seen = PersistedRows::default();
+        seen.begin_replay();
+        assert!(!seen.seen_live(&identified(1, REPLY)));
+        let kept = seen.unseen_replay(vec![
+            identified(1, "{}"),
+            identified(2, REPLY),
+            identified(2, "{}"),
+        ]);
+        assert_eq!(kept.len(), 1);
+        assert_ne!(identified(1, REPLY).row_key(), kept[0].row_key());
+        seen.finish_replay();
+        assert!(seen.seen_live(&identified(2, "{}")));
+        assert!(!seen.seen_live(&identified(3, REPLY)));
+    }
+
+    #[test]
+    fn durable_overlap_can_exceed_the_live_tail_in_either_order() {
+        let mut seen = PersistedRows::default();
+        seen.begin_replay();
+        for n in 0..=REMEMBERED_ROWS as u128 {
+            assert!(!seen.seen_live(&identified(n, REPLY)));
+        }
+        assert!(seen.unseen_replay(vec![identified(0, "{}")]).is_empty());
+        let batch = (10000..=10000 + REMEMBERED_ROWS as u128)
+            .map(|n| identified(n, REPLY))
+            .collect();
+        assert_eq!(seen.unseen_replay(batch).len(), REMEMBERED_ROWS + 1);
+        seen.finish_replay();
+        assert!(seen.live_during_replay.is_none());
+        assert!(seen.seen_live(&identified(10000, "{}")));
     }
 
     fn numbered(index: usize) -> RenderedMessage {

@@ -126,6 +126,16 @@ impl RenderedMessage {
         self.secret_request_id
     }
 
+    pub(crate) fn message_id(&self) -> Option<uuid::Uuid> {
+        self.meta.as_ref()?.message_id
+    }
+
+    pub(crate) fn row_key(&self) -> Option<String> {
+        self.message_id()
+            .map(|id| id.to_string())
+            .or_else(|| self.raw_iso().map(str::to_owned))
+    }
+
     pub fn raw_iso(&self) -> Option<&str> {
         shared::created_at_iso(self.meta.as_ref())
     }

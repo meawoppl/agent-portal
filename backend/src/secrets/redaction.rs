@@ -859,6 +859,9 @@ fn structural_field(context: EnvelopeContext, tag: &str, key: &str, muse: Option
     if context == EnvelopeContext::Counters {
         return false;
     }
+    if context == EnvelopeContext::Metadata && key == "message_id" {
+        return true;
+    }
     if key == "type" || key == "method" {
         return true;
     }

@@ -28,6 +28,7 @@ pub enum WsEvent {
     /// the backend is pre-#784). Used to set the reconnect watermark on
     /// initial load.
     HistoryBatch(Vec<RenderedMessage>, Option<String>, bool),
+    ReplayComplete,
     Permission(PendingPermission),
     PermissionCancelled(String),
     BranchChanged(
@@ -301,12 +302,19 @@ fn handle_proxy_message(msg: ServerToClient, on_event: &Callback<WsEvent>) {
             entries,
             last_created_at,
             truncated,
+            replay_complete,
         } => {
             let rendered: Vec<RenderedMessage> = entries
                 .into_iter()
                 .map(|entry| RenderedMessage::new(entry.content.to_string(), entry.meta))
                 .collect();
-            on_event.emit(WsEvent::HistoryBatch(rendered, last_created_at, truncated));
+            if !(replay_complete && rendered.is_empty() && !truncated && last_created_at.is_none())
+            {
+                on_event.emit(WsEvent::HistoryBatch(rendered, last_created_at, truncated));
+            }
+            if replay_complete {
+                on_event.emit(WsEvent::ReplayComplete);
+            }
         }
         ServerToClient::PermissionRequest {
             request_id,
@@ -589,6 +597,7 @@ mod tests {
             content: serde_json::json!({"type": "assistant", "text": "hi"}),
             agent_type: shared::AgentType::Claude,
             meta: Some(shared::PortalMeta {
+                message_id: None,
                 source_created_at: None,
                 created_at: Some(server_ts.clone()),
                 source: None,
@@ -633,6 +642,7 @@ mod tests {
             }),
             agent_type: shared::AgentType::Codex,
             meta: Some(shared::PortalMeta {
+                message_id: None,
                 source_created_at: None,
                 created_at: None,
                 source: Some(shared::MessageSource::Agent {
@@ -701,6 +711,7 @@ mod tests {
             entries: vec![shared::HistoryEntry {
                 content: serde_json::json!({"type": "assistant"}),
                 meta: Some(shared::PortalMeta {
+                    message_id: None,
                     source_created_at: None,
                     created_at: Some(ts.clone()),
                     source: None,
@@ -709,6 +720,7 @@ mod tests {
             }],
             last_created_at: Some(ts.clone()),
             truncated: false,
+            replay_complete: false,
         };
 
         handle_proxy_message(msg, &cb);
@@ -738,6 +750,7 @@ mod tests {
             entries: vec![],
             last_created_at: None,
             truncated: false,
+            replay_complete: false,
         };
 
         handle_proxy_message(msg, &cb);
@@ -812,6 +825,7 @@ mod tests {
     /// hand-rolled variant tag for assertion failure messages.
     fn debug_event(ev: &WsEvent) -> &'static str {
         match ev {
+            WsEvent::ReplayComplete => "ReplayComplete",
             WsEvent::Connected(_) => "Connected",
             WsEvent::Error(_) => "Error",
             WsEvent::Incompatible(_) => "Incompatible",
