@@ -147,112 +147,115 @@ pub async fn list_messages(
     Path(session_id): Path<uuid::Uuid>,
     Query(params): Query<ListMessagesQuery>,
 ) -> Result<Json<MessagesListResponse<MessageWithSender>>, AppError> {
-    let mut conn = app_state.conn()?;
+    let retention_count = app_state.message_retention_count;
+    app_state
+        .with_db(move |conn| {
+            let session = verify_session_reader(conn, session_id, current_user_id)?;
 
-    let session = verify_session_reader(&mut conn, session_id, current_user_id)?;
+            // Validate params before querying the message page so a malformed cursor
+            // fails fast with `400` rather than e.g. silently returning everything
+            // (the historic behavior when `replay_after` failed to parse).
+            if params.before.is_some() && params.after.is_some() {
+                return Err(AppError::BadRequest(
+                    "`before` and `after` are mutually exclusive",
+                ));
+            }
+            if params.render_limit.is_some()
+                && (params.limit.is_some() || params.before.is_some() || params.after.is_some())
+            {
+                return Err(AppError::BadRequest(
+                    "`render_limit` cannot be combined with `limit`, `before`, or `after`",
+                ));
+            }
+            if let Some(l) = params.limit.or(params.render_limit) {
+                if l <= 0 {
+                    return Err(AppError::BadRequest("`limit` must be > 0"));
+                }
+                if l > MAX_LIST_MESSAGES_LIMIT {
+                    return Err(AppError::BadRequest("`limit` exceeds maximum"));
+                }
+            }
+            let limit = params
+                .limit
+                .unwrap_or(retention_count)
+                .min(MAX_LIST_MESSAGES_LIMIT);
 
-    // Validate + parse params before touching the DB so a malformed cursor
-    // fails fast with `400` rather than e.g. silently returning everything
-    // (the historic behavior when `replay_after` failed to parse).
-    if params.before.is_some() && params.after.is_some() {
-        return Err(AppError::BadRequest(
-            "`before` and `after` are mutually exclusive",
-        ));
-    }
-    if params.render_limit.is_some()
-        && (params.limit.is_some() || params.before.is_some() || params.after.is_some())
-    {
-        return Err(AppError::BadRequest(
-            "`render_limit` cannot be combined with `limit`, `before`, or `after`",
-        ));
-    }
-    if let Some(l) = params.limit.or(params.render_limit) {
-        if l <= 0 {
-            return Err(AppError::BadRequest("`limit` must be > 0"));
-        }
-        if l > MAX_LIST_MESSAGES_LIMIT {
-            return Err(AppError::BadRequest("`limit` exceeds maximum"));
-        }
-    }
-    let limit = params
-        .limit
-        .unwrap_or(app_state.message_retention_count)
-        .min(MAX_LIST_MESSAGES_LIMIT);
-
-    let before_ts = match params.before.as_deref() {
-        Some(s) => Some(parse_iso_cursor(s).ok_or(AppError::BadRequest(
-            "`before` is not a valid ISO timestamp",
-        ))?),
-        None => None,
-    };
-    let after_ts = match params.after.as_deref() {
-        Some(s) => Some(
-            parse_iso_cursor(s)
-                .ok_or(AppError::BadRequest("`after` is not a valid ISO timestamp"))?,
-        ),
-        None => None,
-    };
-
-    // Build the page. When forward-paging (`after`) we order ASC and the page
-    // already arrives oldest-first. Otherwise (default + `before`) we order
-    // DESC with a limit so the DB returns just the tail; then we reverse
-    // in-memory before serializing so the wire shape stays chronological —
-    // matches the prior `order(created_at.asc())` contract that the frontend
-    // depends on (it appends to a chronological vector and trims the front).
-    let message_list: Vec<Message> = if let Some(render_limit) = params.render_limit {
-        fetch_render_window(&mut conn, session_id, render_limit as usize)?
-    } else if let Some(after) = after_ts {
-        messages::table
-            .filter(messages::session_id.eq(session_id))
-            .filter(messages::created_at.gt(after))
-            .order(messages::created_at.asc())
-            .limit(limit)
-            .load(&mut conn)?
-    } else {
-        let mut query = messages::table
-            .filter(messages::session_id.eq(session_id))
-            .into_boxed();
-        if let Some(before) = before_ts {
-            query = query.filter(messages::created_at.lt(before));
-        }
-        let mut newest_first: Vec<Message> = query
-            .order(messages::created_at.desc())
-            .limit(limit)
-            .load(&mut conn)?;
-        newest_first.reverse();
-        newest_first
-    };
-
-    let rules = crate::secrets::redaction::snapshot_for_user(&mut conn, session.user_id)?;
-    let message_list: Vec<_> = message_list
-        .into_iter()
-        .map(|mut row: Message| {
-            row.content = rules.redact_agent_content(&row.content);
-            row
-        })
-        .collect();
-
-    // Look up sender names for user-role messages
-    let user_names = sender_names(&mut conn, &message_list);
-
-    let total = message_list.len() as i64;
-    let enriched: Vec<MessageWithSender> = message_list
-        .into_iter()
-        .map(|msg| {
-            let sender_name = if msg.role == "user" {
-                user_names.get(&msg.user_id).cloned()
-            } else {
-                None
+            let before_ts = match params.before.as_deref() {
+                Some(s) => Some(parse_iso_cursor(s).ok_or(AppError::BadRequest(
+                    "`before` is not a valid ISO timestamp",
+                ))?),
+                None => None,
             };
-            let meta = Some(msg.portal_meta(sender_name));
-            MessageWithSender { message: msg, meta }
-        })
-        .collect();
+            let after_ts = match params.after.as_deref() {
+                Some(s) => Some(
+                    parse_iso_cursor(s)
+                        .ok_or(AppError::BadRequest("`after` is not a valid ISO timestamp"))?,
+                ),
+                None => None,
+            };
 
-    Ok(Json(MessagesListResponse {
-        messages: enriched,
-        total,
-    }))
+            // Build the page. When forward-paging (`after`) we order ASC and the page
+            // already arrives oldest-first. Otherwise (default + `before`) we order
+            // DESC with a limit so the DB returns just the tail; then we reverse
+            // in-memory before serializing so the wire shape stays chronological —
+            // matches the prior `order(created_at.asc())` contract that the frontend
+            // depends on (it appends to a chronological vector and trims the front).
+            let message_list: Vec<Message> = if let Some(render_limit) = params.render_limit {
+                fetch_render_window(conn, session_id, render_limit as usize)?
+            } else if let Some(after) = after_ts {
+                messages::table
+                    .filter(messages::session_id.eq(session_id))
+                    .filter(messages::created_at.gt(after))
+                    .order(messages::created_at.asc())
+                    .limit(limit)
+                    .load(conn)?
+            } else {
+                let mut query = messages::table
+                    .filter(messages::session_id.eq(session_id))
+                    .into_boxed();
+                if let Some(before) = before_ts {
+                    query = query.filter(messages::created_at.lt(before));
+                }
+                let mut newest_first: Vec<Message> = query
+                    .order(messages::created_at.desc())
+                    .limit(limit)
+                    .load(conn)?;
+                newest_first.reverse();
+                newest_first
+            };
+
+            let rules = crate::secrets::redaction::snapshot_for_user(conn, session.user_id)?;
+            let message_list: Vec<_> = message_list
+                .into_iter()
+                .map(|mut row: Message| {
+                    row.content = rules.redact_agent_content(&row.content);
+                    row
+                })
+                .collect();
+
+            // Look up sender names for user-role messages
+            let user_names = sender_names(conn, &message_list);
+
+            let total = message_list.len() as i64;
+            let enriched: Vec<MessageWithSender> = message_list
+                .into_iter()
+                .map(|msg| {
+                    let sender_name = if msg.role == "user" {
+                        user_names.get(&msg.user_id).cloned()
+                    } else {
+                        None
+                    };
+                    let meta = Some(msg.portal_meta(sender_name));
+                    MessageWithSender { message: msg, meta }
+                })
+                .collect();
+
+            Ok(Json(MessagesListResponse {
+                messages: enriched,
+                total,
+            }))
+        })
+        .await
 }
 
 /// Slack rows fetched beyond `render_limit` on the first pass, absorbing the

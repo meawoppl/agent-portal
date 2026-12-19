@@ -23,13 +23,16 @@ type RawPool = Pool<ConnectionManager<PgConnection>>;
 pub struct DbPool {
     pool: RawPool,
     pending_checkouts: Arc<AtomicUsize>,
+    pub(crate) async_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl From<RawPool> for DbPool {
     fn from(pool: RawPool) -> Self {
+        let async_slots = Arc::new(tokio::sync::Semaphore::new(pool.max_size() as usize));
         Self {
             pool,
             pending_checkouts: Arc::default(),
+            async_slots,
         }
     }
 }

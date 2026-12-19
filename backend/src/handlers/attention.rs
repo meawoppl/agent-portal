@@ -33,7 +33,8 @@ pub async fn list(
     State(state): State<Arc<AppState>>,
     CurrentUserId(user): CurrentUserId,
 ) -> Result<Json<SessionAttentionResponse>, AppError> {
-    let mut conn = state.conn()?;
+    let activity_state = state.clone();
+    state.with_db(move |conn| {
     let rows = diesel::sql_query("SELECT s.id AS session_id, a.reply_id, a.reply_at,
         COALESCE(a.preview, '') AS preview,
         COALESCE(a.generation > COALESCE(r.seen_generation, 0), FALSE) AS unread,
@@ -49,9 +50,9 @@ pub async fn list(
         LEFT JOIN session_attention a ON a.session_id = s.id
         LEFT JOIN session_attention_receipts r ON r.session_id = s.id AND r.user_id = $1
         WHERE s.status <> 'replaced' AND s.scheduled_task_id IS NULL AND NOT s.paused")
-        .bind::<SqlUuid,_>(user).load::<AttentionRow>(&mut conn)?;
+        .bind::<SqlUuid,_>(user).load::<AttentionRow>(conn)?;
     let ids: Vec<_> = rows.iter().map(|r| r.session_id).collect();
-    let activity = super::session_activity::session_activity_states(&state, &mut conn, &ids)?;
+    let activity = super::session_activity::session_activity_states(&activity_state, conn, &ids)?;
     Ok(Json(SessionAttentionResponse {
         sessions: rows
             .into_iter()
@@ -64,12 +65,13 @@ pub async fn list(
                 needs_approval: r.needs_approval,
                 muted: r.muted,
                 working: activity.get(&r.session_id).is_some_and(|s| s.is_active()),
-                connected: state
+                connected: activity_state
                     .session_manager
                     .is_proxy_connected(&r.session_id.to_string()),
             })
             .collect(),
     }))
+    }).await
 }
 
 pub async fn update(

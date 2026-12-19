@@ -134,32 +134,6 @@ pub(crate) fn ensure_subdomain_label(
     existing_label(conn, session_id)?.map_or_else(|| rotate_subdomain_label(conn, session_id), Ok)
 }
 
-/// Map a subdomain label back to its session (the reverse-proxy Host route).
-/// A label resolves via the admin custom-subdomain table first, then the auto
-/// `forward_subdomains` LUT — both route to the same session. The two
-/// namespaces can't collide (auto labels are always 8-hex; custom labels are
-/// rejected if 8-hex), so order only matters for the lookup, not correctness.
-pub(crate) fn session_for_label(
-    conn: &mut crate::db::DbConnection,
-    label: &str,
-) -> Result<Uuid, AppError> {
-    use crate::schema::{custom_subdomains as cs, forward_subdomains as fs};
-    if let Some(session_id) = cs::table
-        .filter(cs::label.eq(label))
-        .select(cs::session_id)
-        .first::<Uuid>(conn)
-        .optional()?
-    {
-        return Ok(session_id);
-    }
-    fs::table
-        .filter(fs::label.eq(label))
-        .select(fs::session_id)
-        .first::<Uuid>(conn)
-        .optional()?
-        .ok_or(AppError::NotFound("forward"))
-}
-
 /// The session's current auto subdomain label, if one has been allocated.
 fn existing_label(
     conn: &mut crate::db::DbConnection,
@@ -185,21 +159,6 @@ pub(crate) fn active_forward_port(
         .first::<i32>(conn)
         .optional()?
         .map(|p| p as u16))
-}
-
-/// The session's forwarded `(port, public)`, if a forward is active. The
-/// reverse proxy needs both: `public` decides whether to require auth.
-pub(crate) fn active_forward(
-    conn: &mut crate::db::DbConnection,
-    session_id: Uuid,
-) -> Result<Option<(u16, bool)>, AppError> {
-    use crate::schema::session_forwards as sf;
-    Ok(sf::table
-        .filter(sf::session_id.eq(session_id))
-        .select((sf::port, sf::public))
-        .first::<(i32, bool)>(conn)
-        .optional()?
-        .map(|(port, public)| (port as u16, public)))
 }
 
 /// Authorize `user_id` as a member of `session_id` and return the session.
