@@ -1,9 +1,6 @@
-//! Thin frontend-only wrappers around the shared Claude Code wire types.
-//!
-//! Claude messages should parse through `shared::ClaudeOutput`, which re-exports
-//! `claude-codes` types. The local shapes below exist only for Portal's
-//! frontend-specific envelope and optimistic user messages synthesized before
-//! the proxy echoes a typed Claude user frame.
+//! Transcript frame dispatch shared by the live and archived renderers.
+//! Claude assistant/user projections and Portal-local envelopes have distinct
+//! shapes even where their top-level tags coincide.
 
 use super::grouping::FrameFacts;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -152,10 +149,10 @@ impl RenderedMessage {
 pub enum ClaudeMessage {
     System(shared::SystemMessage),
     /// Keep large SDK payloads off the stack of every rendered message.
-    Assistant(Box<shared::AssistantMessage>),
+    Assistant(Box<super::claude_view::AssistantMessage>),
     /// Keep growing SDK result diagnostics off the stack of every rendered message.
     Result(Box<shared::ResultMessage>),
-    User(Box<shared::UserMessage>),
+    User(Box<super::claude_view::UserMessage>),
     Error(shared::AnthropicError),
     Portal(shared::PortalMessage),
     /// Keep growing rate-limit diagnostics off the stack of every rendered message.
@@ -187,60 +184,60 @@ impl ClaudeMessage {
     /// (#1675): the old `Unknown` sentinel let a new wire shape vanish into a
     /// nondescript bubble with no signal that a renderer was missing.
     pub fn parse(json: &str) -> Result<Self, serde_json::Error> {
-        use serde::de::Error;
-        if let Ok(output) = serde_json::from_str::<shared::ClaudeOutput>(json) {
-            return Self::from_output(output)
-                .ok_or_else(|| serde_json::Error::custom("ClaudeOutput variant has no renderer"));
-        }
-
-        let value: serde_json::Value = serde_json::from_str(json)?;
-        Self::from_value(value)
-            .ok_or_else(|| serde_json::Error::custom("not a claude or portal-local frame"))
-    }
-
-    /// Shared dispatch for a typed [`shared::ClaudeOutput`], used by both
-    /// [`Self::parse`] and the [`serde::Deserialize`] impl so the two can
-    /// never drift apart (a new wire variant added in one path only would
-    /// render in some transcripts and raw-bubble in others).
-    fn from_output(output: shared::ClaudeOutput) -> Option<Self> {
-        match output {
-            shared::ClaudeOutput::System(msg) => Some(Self::System(msg)),
-            shared::ClaudeOutput::User(msg) => Some(Self::User(Box::new(msg))),
-            shared::ClaudeOutput::Assistant(msg) => Some(Self::Assistant(Box::new(msg))),
-            shared::ClaudeOutput::Result(msg) => Some(Self::Result(Box::new(msg))),
-            shared::ClaudeOutput::Error(msg) => Some(Self::Error(msg)),
-            shared::ClaudeOutput::RateLimitEvent(msg) => Some(Self::RateLimitEvent(Box::new(msg))),
-            shared::ClaudeOutput::CommandLifecycle(msg) => Some(Self::CommandLifecycle(msg)),
-            shared::ClaudeOutput::ConversationReset(msg) => Some(Self::ConversationReset(msg)),
-            // Wildcard: control frames plus the 2.1.160 wire additions
-            // (stream_event, tool_progress, transcript variants, …) that
-            // have no dedicated renderer yet. `None` → the caller falls back
-            // to the RawJson bubble, which is loud on purpose.
-            _ => None,
-        }
-    }
-
-    /// A non-`ClaudeOutput` frame is either portal-authored (a
-    /// [`shared::LocalFrame`]) or foreign — the raw-bubble fallback reserved
-    /// for agent shapes the renderer does not type yet.
-    fn from_value(value: serde_json::Value) -> Option<Self> {
-        parse_local_frame(&value)
+        serde_json::from_str(json)
     }
 }
 
 impl<'de> Deserialize<'de> for ClaudeMessage {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
-        let value = serde_json::Value::deserialize(deserializer)?;
-        if let Ok(output) = serde_json::from_value::<shared::ClaudeOutput>(value.clone()) {
-            return Self::from_output(output)
-                .ok_or_else(|| D::Error::custom("ClaudeOutput variant has no renderer"));
-        }
-        Self::from_value(value)
-            .ok_or_else(|| D::Error::custom("not a claude or portal-local frame"))
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        // SDK leaf payloads take the envelope tag separately. In particular,
+        // system metadata has a flattened extra map which must not absorb it.
+        let tag = value
+            .as_object_mut()
+            .and_then(|object| object.remove("type"))
+            .ok_or_else(|| D::Error::missing_field("type"))?;
+        let kind = tag.as_str();
+        let message = match kind {
+            Some("assistant") => super::claude_view::AssistantMessage::deserialize(&value)
+                .ok()
+                .map(Box::new)
+                .map(Self::Assistant),
+            Some("user") => super::claude_view::UserMessage::deserialize(&value)
+                .ok()
+                .map(Box::new)
+                .map(Self::User),
+            Some("system") => shared::SystemMessage::deserialize(&value)
+                .ok()
+                .map(Self::System),
+            Some("result") if value.get("subtype").is_some() => {
+                shared::ResultMessage::deserialize(&value)
+                    .ok()
+                    .map(Box::new)
+                    .map(Self::Result)
+            }
+            Some("error") => shared::AnthropicError::deserialize(&value)
+                .ok()
+                .map(Self::Error),
+            Some("rate_limit_event") => shared::RateLimitEvent::deserialize(&value)
+                .ok()
+                .map(Box::new)
+                .map(Self::RateLimitEvent),
+            Some("command_lifecycle") => shared::CommandLifecycleMessage::deserialize(&value)
+                .ok()
+                .map(Self::CommandLifecycle),
+            Some("conversation_reset") => shared::ConversationResetMessage::deserialize(&value)
+                .ok()
+                .map(Self::ConversationReset),
+            _ => None,
+        };
+        message
+            .or_else(|| {
+                value.as_object_mut()?.insert("type".to_owned(), tag);
+                parse_local_frame(&value)
+            })
+            .ok_or_else(|| D::Error::custom("not a supported Claude or Portal frame"))
     }
 }
 

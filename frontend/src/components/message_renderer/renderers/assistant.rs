@@ -1,3 +1,5 @@
+use super::super::claude_view::AssistantMessage;
+use super::super::claude_view::{Citation, ContentBlock, ToolResultContent};
 use super::super::shorten_model_name;
 use super::media::render_image_source;
 use super::tools::{
@@ -10,8 +12,7 @@ use crate::components::expandable::ExpandableText;
 use crate::components::markdown::render_markdown_for_session;
 use crate::components::tool_renderers::render_tool_use;
 use crate::utils;
-use shared::{AssistantMessage, AssistantUsage as UsageInfo};
-use shared::{Citation, ContentBlock, ToolResultContent};
+use shared::AssistantUsage as UsageInfo;
 use uuid::Uuid;
 use yew::prelude::*;
 
@@ -169,7 +170,7 @@ pub fn render_assistant_message(
 
     let usage = msg.message.usage.as_ref();
     let model = msg.message.model.as_str();
-    let is_truncated = msg.message.stop_reason.as_ref().map(|r| r.as_str()) == Some("max_tokens");
+    let is_truncated = msg.message.stop_reason.as_deref() == Some("max_tokens");
 
     let model_tooltip = build_model_tooltip(model, usage);
     let usage_tooltip = build_usage_tooltip(usage);
@@ -260,7 +261,10 @@ pub fn render_live_assistant_parts(
                 </div>
             },
         },
-        LiveContent::Other(block) => render_block(block, session_id, None).unwrap_or_default(),
+        LiveContent::Other(block) => match serde_json::to_value(block).and_then(serde_json::from_value::<ContentBlock>) {
+            Ok(view) => render_block(&view, session_id, None).unwrap_or_default(),
+            Err(_) => html! { <span class="muted">{"Unrecognized live content block"}</span> },
+        },
         };
         html! { <div {key} class="grouped-message-part live-part">{ content }</div> }
     }).collect()
@@ -430,15 +434,7 @@ fn render_block(
                 Some(ToolResultContent::Structured(blocks)) => {
                     html! {
                         <div class={class}>
-                            { for blocks.iter().map(|v| {
-                                match serde_json::from_value::<shared::ContentBlock>(v.clone()) {
-                                    Ok(typed) => render_structured_block(&typed),
-                                    Err(_) => {
-                                        let json = serde_json::to_string_pretty(v).unwrap_or_default();
-                                        html! { <pre class="tool-result-content">{ json }</pre> }
-                                    }
-                                }
-                            }) }
+                            { for blocks.iter().map(render_structured_block) }
                         </div>
                     }
                 }
