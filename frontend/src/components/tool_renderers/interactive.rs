@@ -1,5 +1,8 @@
+use crate::components::tool_renderers::inputs::{
+    AllowedPrompt, AskUserQuestionInput, ExitPlanModeInput, TodoWriteInput,
+};
 use serde_json::Value;
-use shared::{AllowedPrompt, AskUserQuestionInput, ExitPlanModeInput, TodoStatus, TodoWriteInput};
+
 use yew::prelude::*;
 
 use crate::components::tool_renderers::extract_tool_input;
@@ -19,10 +22,10 @@ pub fn render_todowrite_tool(input: &Value) -> Html {
             <div class="todo-list">
                 {
                     todos.iter().map(|todo| {
-                        let (icon, class) = match &todo.status {
-                            TodoStatus::Completed => ("✓", "completed"),
-                            TodoStatus::InProgress => ("→", "in-progress"),
-                            TodoStatus::Pending | TodoStatus::Unknown(_) => ("○", "pending"),
+                        let (icon, class) = match todo.status.as_str() {
+                            "completed" => ("✓", "completed"),
+                            "in_progress" => ("→", "in-progress"),
+                            _ => ("○", "pending"),
                         };
                         html! {
                             <div class={format!("todo-item {}", class)}>

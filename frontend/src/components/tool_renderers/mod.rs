@@ -1,15 +1,17 @@
 pub(crate) mod bash;
 mod command_result;
 mod edit;
+pub(crate) mod inputs;
 mod interactive;
 mod search;
 mod task;
 
 pub(crate) use self::command_result::{CommandResultCard, OUTPUT_PREVIEW_CHARS};
 
+use crate::components::tool_renderers::inputs::ReadInput;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use shared::{ReadInput, ToolInput};
+
 use yew::prelude::*;
 
 use self::bash::render_bash_tool;
@@ -29,18 +31,13 @@ use super::expandable::ExpandableText;
 
 /// Decode a tool-use `input` JSON object directly into the typed struct `T`.
 ///
-/// Callers that have the surrounding tool name should prefer
-/// [`ToolInput::from_named_input`], which lets the SDK resolve ambiguous tool
-/// shapes such as `WebSearch` vs. `ToolSearch`. This helper remains for cards
-/// that already dispatch by a concrete tool name and only need a specific input
-/// struct.
+/// Callers select the type by tool name before decoding ambiguous shapes.
 pub fn extract_tool_input<T: DeserializeOwned>(input: &Value) -> Option<T> {
     serde_json::from_value::<T>(input.clone()).ok()
 }
 
 /// Render a tool use block with special handling for various tools
 pub fn render_tool_use(name: &str, input: &Value) -> Html {
-    let named_input = ToolInput::from_named_input(name, input.clone());
     match name {
         "Edit" => render_edit_tool(input),
         "MultiEdit" => render_multiedit_tool(input),
@@ -54,15 +51,12 @@ pub fn render_tool_use(name: &str, input: &Value) -> Html {
         "Grep" => render_grep_tool(input),
         "Task" => render_task_tool(input),
         "WebFetch" => render_webfetch_tool(input),
-        "WebSearch" => match &named_input {
-            ToolInput::WebSearch(web_search) => render_websearch_tool(Some(web_search)),
-            _ => render_websearch_tool(None),
-        },
-        "ToolSearch" => match &named_input {
-            ToolInput::ToolSearch(tool_search) => {
+        "WebSearch" => render_websearch_tool(extract_tool_input(input).as_ref()),
+        "ToolSearch" => match extract_tool_input::<inputs::ToolSearchInput>(input) {
+            Some(tool_search) => {
                 render_toolsearch_tool(&tool_search.query, tool_search.max_results)
             }
-            _ => render_generic_tool(name, input),
+            None => render_generic_tool(name, input),
         },
         _ => render_generic_tool(name, input),
     }
@@ -170,24 +164,17 @@ fn render_generic_args(input: &Value) -> Html {
 #[cfg(test)]
 mod tests {
     use super::{extract_tool_input, render_tool_use};
-    use shared::{GlobInput, GrepInput, ToolInput, WebSearchInput};
-
-    /// Regression: a bare `{"query": …}` WebSearch input used to misclassify as
-    /// `ToolSearch` in the untagged `ToolInput` enum (declared first, sharing the
-    /// `query` field) and lose the query. The SDK's name-aware parser must
-    /// recover it.
-    #[test]
-    fn websearch_bare_query_uses_sdk_name_aware_parser() {
-        let input = serde_json::json!({ "query": "rust async traits" });
-        let parsed = ToolInput::from_named_input("WebSearch", input);
-        assert!(matches!(parsed, ToolInput::WebSearch(ref ws) if ws.query == "rust async traits"));
-    }
+    use crate::components::tool_renderers::inputs::{GlobInput, GrepInput, WebSearchInput};
 
     #[test]
-    fn toolsearch_bare_query_uses_sdk_name_aware_parser() {
-        let input = serde_json::json!({ "query": "select:Read,Edit" });
-        let parsed = ToolInput::from_named_input("ToolSearch", input);
-        assert!(matches!(parsed, ToolInput::ToolSearch(ref ts) if ts.query == "select:Read,Edit"));
+    fn archived_web_search_input_matches_sdk_wire() {
+        let sdk = serde_json::from_value::<claude_codes::tool_inputs::WebSearchInput>(
+            serde_json::json!({"query":"rust async","allowed_domains":["docs.rs"]}),
+        )
+        .unwrap();
+        let wire = serde_json::to_value(sdk).unwrap();
+        let view: WebSearchInput = extract_tool_input(&wire).unwrap();
+        assert_eq!(serde_json::to_value(view).unwrap(), wire);
     }
 
     /// A WebSearch with domain filters parsed fine even before the fix (the

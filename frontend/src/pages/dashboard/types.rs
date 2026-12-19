@@ -2,8 +2,9 @@
 
 use crate::portal_client::{ConnId, PortalClient, SessionKey};
 use crate::utils::{non_empty, storage_get, storage_set};
+use claude_codes::tool_inputs::ToolInput;
 use serde::Deserialize;
-use shared::{SessionInfo, ToolInput};
+use shared::SessionInfo;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 

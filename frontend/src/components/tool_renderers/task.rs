@@ -1,5 +1,5 @@
+use crate::components::tool_renderers::inputs::TaskInput;
 use serde_json::Value;
-use shared::TaskInput;
 use yew::prelude::*;
 
 use crate::components::tool_renderers::extract_tool_input;

@@ -215,15 +215,6 @@ pub use claude_codes::CacheCreationDetails;
 pub use claude_codes::ClaudeOutput;
 pub use claude_codes::FastModeDisabledReason;
 
-// Re-export typed tool-input types so frontend renderers can match on enum
-// variants instead of poking at JSON field names.
-pub use claude_codes::tool_inputs::{
-    AskUserQuestionInput, BashInput, EditInput, GlobInput, GrepInput, MultiEditInput,
-    MultiEditOperation, Question, QuestionOption, ReadInput, TaskInput, TodoItem, TodoStatus,
-    TodoWriteInput, ToolInput, WebFetchInput, WebSearchInput, WriteInput,
-};
-pub use claude_codes::{AllowedPrompt, ExitPlanModeInput};
-
 /// Returns true when a system message marks the END of a context compaction.
 ///
 /// The CLI uses several spellings depending on version and code path, so this

@@ -126,14 +126,15 @@ fn render_muse_tool_result(result: &task_tree::ToolOutcome, task_kind: Option<&s
         if let Some(cmd) = parse_command_result(&result.text) {
             use crate::components::tool_renderers::bash::render_bash_tool;
             let is_background = command_is_running(&cmd);
-            let bash_input = serde_json::to_value(shared::BashInput {
-                command: cmd.command.clone(),
-                description: Some(cmd.description.clone()),
-                timeout: None,
-                run_in_background: is_background.then_some(true),
-                allowed_domains: None,
-            })
-            .unwrap_or(serde_json::Value::Null);
+            let bash_input =
+                serde_json::to_value(crate::components::tool_renderers::inputs::BashInput {
+                    command: cmd.command.clone(),
+                    description: Some(cmd.description.clone()),
+                    timeout: None,
+                    run_in_background: is_background.then_some(true),
+                    allowed_domains: None,
+                })
+                .unwrap_or(serde_json::Value::Null);
             let output = command_output(&cmd);
             let failed = command_failed(&cmd);
             return html! {
