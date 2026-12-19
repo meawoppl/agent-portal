@@ -263,66 +263,70 @@ pub async fn forward_host_gate(
     }
 }
 
-/// Everything served on a forward origin. Resolves the label to a session and
-/// its live port (both may 404) before auth + reverse proxy.
+#[derive(QueryableByName)]
+struct ForwardRoute {
+    #[diesel(sql_type = diesel::sql_types::Uuid)]
+    session_id: Uuid,
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    session_key: String,
+    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Integer>)]
+    port: Option<i32>,
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    public: bool,
+}
+
+fn lookup_route(conn: &mut PgConnection, label: &str) -> QueryResult<Option<ForwardRoute>> {
+    // Namespaces are disjoint. Preserve custom-label precedence and use the
+    // same database snapshot for label assignment and public access.
+    diesel::sql_query(
+        "SELECT s.id AS session_id, s.session_key, f.port, COALESCE(f.public, false) AS public
+         FROM sessions s
+         LEFT JOIN session_forwards f ON f.session_id = s.id
+         WHERE s.id = COALESCE(
+            (SELECT session_id FROM custom_subdomains WHERE label = $1),
+            (SELECT session_id FROM forward_subdomains WHERE label = $1)
+         )",
+    )
+    .bind::<diesel::sql_types::Text, _>(label)
+    .get_result(conn)
+    .optional()
+}
+
+/// Resolve the label and current public/private grant before proxying.
 async fn dispatch(app_state: Arc<AppState>, label: String, req: Request) -> Response {
+    let lookup_label = label.clone();
+    let ForwardRoute {
+        session_id,
+        session_key,
+        port,
+        public,
+    } = match app_state
+        .with_db(move |conn| Ok(lookup_route(conn, &lookup_label)?))
+        .await
+    {
+        Ok(Some(route)) => route,
+        Ok(None) => return forward_error(ForwardError::UnknownForward),
+        Err(_) => return forward_error(ForwardError::Unavailable),
+    };
+    tracing::Span::current().record("session_id", tracing::field::display(session_id));
+    if req.uri().path() == "/__portal/auth" {
+        return handle_auth(&app_state, session_id, &req);
+    }
+
+    // Gate before distinguishing private from absent. Public access always
+    // comes from the current DB row, even on another backend process.
+    let cookie_claims = cookie_value(req.headers(), FWD_COOKIE)
+        .and_then(|token| decode_token(&app_state, &token, AUD_COOKIE, session_id));
+    if !public && cookie_claims.is_none() {
+        return unauthenticated_response(&app_state, session_id, &req);
+    }
+    let Some(port) = port else {
+        return forward_error(ForwardError::Revoked);
+    };
+    let port = port as u16;
+
     let is_edit_stack_request = req.uri().path() == FORWARD_EDIT_STACK_PATH;
     let is_stt_request = req.uri().path() == FORWARD_STT_PATH;
-    // Resolve label → session up front. An unknown label is a 404 (no leak of
-    // whether the label ever existed).
-    let (session_id, port, session_key, cookie_claims) = {
-        let mut conn = match app_state.conn() {
-            Ok(conn) => conn,
-            Err(_) => return forward_error(ForwardError::Unavailable),
-        };
-        let session_id = match crate::handlers::forwards::session_for_label(&mut conn, &label) {
-            Ok(id) => id,
-            Err(_) => return forward_error(ForwardError::UnknownForward),
-        };
-        tracing::Span::current().record("session_id", tracing::field::display(session_id));
-
-        if req.uri().path() == "/__portal/auth" {
-            return handle_auth(&app_state, session_id, &req);
-        }
-
-        // Fail closed but distinctly: a DB error is a 503, not a silent "no
-        // forward" (which would masquerade as revocation/auth weirdness).
-        let forward = match crate::handlers::forwards::active_forward(&mut conn, session_id) {
-            Ok(forward) => forward,
-            Err(_) => return forward_error(ForwardError::Unavailable),
-        };
-
-        // A *public* forward serves with no auth. Otherwise (private or
-        // absent) require the cookie — and gate BEFORE distinguishing
-        // private-from-absent, so an unauthenticated caller can't probe
-        // whether a private forward is active (they always get the same auth
-        // bounce; only authenticated callers see the revocation 404).
-        let cookie_claims = cookie_value(req.headers(), FWD_COOKIE)
-            .and_then(|token| decode_token(&app_state, &token, AUD_COOKIE, session_id));
-        let port = if let Some((port, true)) = forward {
-            port
-        } else {
-            if cookie_claims.is_none() {
-                return unauthenticated_response(&app_state, session_id, &req);
-            }
-            match forward {
-                Some((port, _)) => port,
-                None => return forward_error(ForwardError::Revoked),
-            }
-        };
-
-        use crate::schema::sessions;
-        let session_key = match sessions::table
-            .find(session_id)
-            .select(sessions::session_key)
-            .first::<String>(&mut conn)
-        {
-            Ok(key) => key,
-            Err(_) => return forward_error(ForwardError::UnknownForward),
-        };
-        (session_id, port, session_key, cookie_claims)
-    };
-
     if is_edit_stack_request {
         return handle_forward_edit_stack(&app_state, &session_key, session_id, cookie_claims, req)
             .await;
@@ -1414,5 +1418,66 @@ mod stt_access_tests {
             .status(),
             StatusCode::PAYLOAD_TOO_LARGE
         );
+    }
+}
+
+#[cfg(test)]
+mod route_lookup_tests {
+    use super::*;
+    use crate::schema::{custom_subdomains, forward_subdomains, session_forwards};
+
+    #[test]
+    fn route_lookup_reads_label_and_current_public_grant_together() {
+        let Some(pool) = crate::test_support::shared_pool() else {
+            return;
+        };
+        let mut conn = pool.get().unwrap();
+        conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
+            let user = crate::test_support::insert_user(conn, "route-lookup");
+            let session = crate::test_support::insert_session(conn, user.id, "route-lookup");
+            let custom = format!("custom-{}", session.id);
+            let automatic = session.id.simple().to_string()[..8].to_owned();
+            diesel::insert_into(custom_subdomains::table)
+                .values((
+                    custom_subdomains::label.eq(&custom),
+                    custom_subdomains::session_id.eq(session.id),
+                ))
+                .execute(conn)?;
+            diesel::insert_into(forward_subdomains::table)
+                .values((
+                    forward_subdomains::label.eq(&automatic),
+                    forward_subdomains::session_id.eq(session.id),
+                ))
+                .execute(conn)?;
+            diesel::insert_into(session_forwards::table)
+                .values((
+                    session_forwards::session_id.eq(session.id),
+                    session_forwards::port.eq(4050),
+                    session_forwards::public.eq(true),
+                ))
+                .execute(conn)?;
+            for label in [&custom, &automatic] {
+                let route = lookup_route(conn, label)?.unwrap();
+                assert_eq!(route.session_id, session.id);
+                assert_eq!(route.session_key, session.session_key);
+                assert_eq!(route.port, Some(4050));
+                assert!(route.public);
+            }
+            diesel::update(
+                session_forwards::table.filter(session_forwards::session_id.eq(session.id)),
+            )
+            .set(session_forwards::public.eq(false))
+            .execute(conn)?;
+            assert!(!lookup_route(conn, &custom)?.unwrap().public);
+            diesel::delete(
+                session_forwards::table.filter(session_forwards::session_id.eq(session.id)),
+            )
+            .execute(conn)?;
+            let revoked = lookup_route(conn, &automatic)?.unwrap();
+            assert_eq!(revoked.port, None);
+            assert!(!revoked.public);
+            assert!(lookup_route(conn, "missing-forward-for-test")?.is_none());
+            Ok(())
+        });
     }
 }

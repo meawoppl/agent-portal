@@ -132,6 +132,24 @@ impl AppState {
     pub fn conn(&self) -> Result<db::DbConnection, crate::errors::AppError> {
         Ok(self.db_pool.get()?)
     }
+
+    /// Run synchronous Diesel work on Tokio's blocking pool and return owned data.
+    pub(crate) async fn with_db<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut db::DbConnection) -> Result<T, crate::errors::AppError>
+            + Send
+            + 'static,
+    ) -> Result<T, crate::errors::AppError> {
+        let pool = self.db_pool.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut conn = pool.get()?;
+            operation(&mut conn)
+        })
+        .await
+        .map_err(|error| {
+            crate::errors::AppError::Internal(format!("database task failed: {error}"))
+        })?
+    }
 }
 
 /// Run the backend server: parse args, build state, serve with graceful
