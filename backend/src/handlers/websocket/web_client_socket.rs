@@ -807,8 +807,8 @@ fn handle_web_register(
             if let Ok(mut conn) = db_pool.get() {
                 crate::log_context::record_session(&mut conn, session_id);
             }
-            let key = SessionId::new(session_id.to_string());
-            *session_key = Some(key.clone());
+            let key = SessionId::from(session_id);
+            *session_key = Some(key);
             *verified_session_id = Some(session_id);
 
             session_manager.add_web_client_with_progress(session_id, tx.clone());
@@ -966,7 +966,6 @@ fn handle_web_input(
     let client_msg_id = input.client_msg_id;
     let outcome = session_manager.enqueue_input(
         db_pool,
-        key,
         session_id,
         EnqueueInput {
             content: input.content,
@@ -1061,7 +1060,7 @@ mod viewer_rejection_tests {
         handle_web_client_message(
             message,
             ctx,
-            &mut Some(SessionId::from(session.to_string())),
+            &mut Some(session.into()),
             &mut Some(session),
             uploads,
             &mut None,
@@ -1093,7 +1092,7 @@ mod viewer_rejection_tests {
                     decision: shared::HumanDecision::Allow,
                 },
                 ctx,
-                &mut Some(SessionId::from(session.id.to_string())),
+                &mut Some(session.id.into()),
                 &mut Some(session.id),
                 &mut HashMap::new(),
                 &mut None,
@@ -1161,7 +1160,7 @@ mod viewer_rejection_tests {
             .unwrap();
         let (proxy_tx, mut proxy_rx) = super::super::conn_channel(64);
         state.session_manager.register_session(
-            SessionId::from(session.id.to_string()),
+            session.id.into(),
             proxy_tx,
             tokio_util::sync::CancellationToken::new(),
         );
@@ -1169,7 +1168,7 @@ mod viewer_rejection_tests {
         let (owner_tx, mut owner_rx) = super::super::conn_channel(64);
         state
             .session_manager
-            .add_web_client(SessionId::from(session.id.to_string()), owner_tx);
+            .add_web_client(session.id.into(), owner_tx);
         let mut uploads = HashMap::new();
         // Another member's connection, holding an upload with the same id.
         let mut owner_uploads = HashMap::new();
@@ -1319,7 +1318,7 @@ mod queued_input_tests {
                 client_msg_id: Some(client_msg_id),
             },
             ctx,
-            &mut Some(SessionId::from(session.to_string())),
+            &mut Some(session.into()),
             &mut Some(session),
             &mut HashMap::new(),
             &mut None,
@@ -1353,7 +1352,7 @@ mod queued_input_tests {
         let (other_tx, mut other_rx) = super::super::conn_channel(64);
         state
             .session_manager
-            .add_web_client(SessionId::from(session.id.to_string()), other_tx);
+            .add_web_client(session.id.into(), other_tx);
 
         send_input(&state, &tx, owner.id, session.id, Uuid::new_v4());
         assert_eq!(stages(&mut rx), [(ServerReceived, true)]);

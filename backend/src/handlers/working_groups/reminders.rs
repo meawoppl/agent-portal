@@ -139,13 +139,13 @@ fn edit_roster(
             change(conn, before.iter().find(|g| Some(g.id) == id))?;
             let mut after = load_groups(conn, owner, Some(&ids))?;
             let bodies = change_notices(&before, &after);
-            let targets: Vec<(Uuid, String)> = sessions::table
+            let targets: Vec<Uuid> = sessions::table
                 .filter(sessions::user_id.eq(owner))
                 .filter(sessions::id.eq_any(bodies.keys().copied().collect::<Vec<_>>()))
                 // Legacy groups may contain a scheduled session. A roster edit
                 // must never enqueue an extra turn into a cron run.
                 .filter(sessions::scheduled_task_id.is_null())
-                .select((sessions::id, sessions::session_key))
+                .select(sessions::id)
                 .order_by(sessions::id)
                 .load(conn)?;
             let group = after
@@ -153,7 +153,7 @@ fn edit_roster(
                 .position(|g| Some(g.id) == id)
                 .map(|i| after.swap_remove(i));
             let mut notices = Vec::with_capacity(targets.len());
-            for (target, key) in targets {
+            for target in targets {
                 let mut body = bodies[&target].clone();
                 if let Some(group) = group
                     .as_ref()
@@ -177,13 +177,13 @@ fn edit_roster(
                     },
                     None,
                 )?;
-                notices.push((key, stored));
+                notices.push(stored);
             }
             Ok((id, group, notices))
         })?;
         drop(conn);
-        for (key, input) in notices {
-            state.session_manager.deliver_stored_input(&key, input);
+        for input in notices {
+            state.session_manager.deliver_stored_input(input);
         }
         if id.is_some() {
             state
@@ -355,11 +355,9 @@ mod tests {
             .execute(&mut conn)
             .unwrap();
         let (sender, mut receiver) = crate::handlers::websocket::conn_channel(8);
-        state.session_manager.register_session(
-            first.to_string().into(),
-            sender,
-            Default::default(),
-        );
+        state
+            .session_manager
+            .register_session(first.into(), sender, Default::default());
 
         // The UUID order stages the first reminder before the second
         // recipient's sequence increment overflows. No roster or staged
@@ -512,7 +510,7 @@ mod tests {
         let (tx, mut rx) = crate::handlers::websocket::conn_channel(8);
         state
             .session_manager
-            .register_session(moved.to_string().into(), tx, Default::default());
+            .register_session(moved.into(), tx, Default::default());
         assert!(matches!(
             rx.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)

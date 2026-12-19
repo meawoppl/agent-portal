@@ -59,7 +59,7 @@ impl SessionManager {
         session_id: Uuid,
         client_msg_id: Uuid,
     ) -> DedupVerdict {
-        let mut tracked = self.input_dedup.entry(session_id).or_default();
+        let mut tracked = self.input_dedup.entry(session_id.into()).or_default();
         if let Some((_, state)) = tracked.iter().find(|(id, _)| *id == client_msg_id) {
             return DedupVerdict::Duplicate(*state);
         }
@@ -79,7 +79,7 @@ impl SessionManager {
         client_msg_id: Uuid,
         state: InputDeliveryState,
     ) {
-        let mut tracked = self.input_dedup.entry(session_id).or_default();
+        let mut tracked = self.input_dedup.entry(session_id.into()).or_default();
         match tracked.iter_mut().find(|(id, _)| *id == client_msg_id) {
             Some(entry) => entry.1 = state,
             None => {

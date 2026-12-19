@@ -71,8 +71,10 @@ impl CompactionPhase {
 impl SessionManager {
     /// Record that `/compact` was sent ahead of the next queued item.
     pub(crate) fn edit_stack_compaction_requested(&self, session_id: Uuid) {
-        self.edit_stack_compaction
-            .insert(session_id, (CompactionPhase::Requested, Instant::now()));
+        self.edit_stack_compaction.insert(
+            session_id.into(),
+            (CompactionPhase::Requested, Instant::now()),
+        );
     }
 
     /// Advance on a Claude compaction boundary.
@@ -195,7 +197,7 @@ mod tests {
         let id = Uuid::new_v4();
         let old = Instant::now() - COMPACTION_HOLD_TTL - Duration::from_secs(1);
         sm.edit_stack_compaction
-            .insert(id, (CompactionPhase::Requested, old));
+            .insert(id.into(), (CompactionPhase::Requested, old));
         assert_eq!(sm.edit_stack_compaction_gate(id), CompactionGate::Proceed);
         assert_eq!(sm.edit_stack_compaction_gate(id), CompactionGate::Check);
     }

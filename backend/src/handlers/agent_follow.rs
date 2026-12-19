@@ -71,7 +71,7 @@ async fn follow_authorized(
                 break;
             }
             match tokio::time::timeout_at(deadline, wake.recv()).await {
-                Ok(Ok(key)) if key != id.to_string() => continue,
+                Ok(Ok(key)) if key != id => continue,
                 // Lag and timeout both reconcile against durable rows and permission.
                 _ => break,
             }
@@ -192,7 +192,7 @@ fn read_page(
         cursor: follow_cursor(id, cursor),
         events,
         state,
-        connected: app.session_manager.is_proxy_connected(&id.to_string()),
+        connected: app.session_manager.is_proxy_connected(&id),
         more: cursor < head,
     })
 }
@@ -372,7 +372,7 @@ mod tests {
         tokio::task::yield_now().await;
         let message = insert(&mut conn, session.id, user.id, "ready");
         app.session_manager.broadcast_to_web_clients(
-            &session.id.to_string(),
+            &session.id,
             shared::ServerToClient::Error {
                 message: "wake".into(),
             },
@@ -396,7 +396,7 @@ mod tests {
             .execute(&mut conn)
             .unwrap();
         app.session_manager.broadcast_to_web_clients(
-            &session.id.to_string(),
+            &session.id,
             shared::ServerToClient::Error {
                 message: "wake".into(),
             },

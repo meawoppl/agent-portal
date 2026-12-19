@@ -300,7 +300,7 @@ pub async fn create_forward(
             .session_manager
             .forget_forward_health(session_id, old);
         app_state.session_manager.send_to_connected_session(
-            &session.session_key,
+            &session.id,
             ServerToProxy::ForwardClose(ForwardPortFields { port: old }),
         );
     }
@@ -311,7 +311,7 @@ pub async fn create_forward(
         .session_manager
         .register_forward_status(session_id, req.port);
     let sent = app_state.session_manager.send_to_connected_session(
-        &session.session_key,
+        &session.id,
         ServerToProxy::ForwardOpen(ForwardPortFields { port: req.port }),
     );
     let (listening, probe_error) = if sent {
@@ -336,7 +336,7 @@ pub async fn create_forward(
     // register a forward without unexpectedly replacing the user's surface.
     let open_preview = uri.path().starts_with("/api/agent/");
     app_state.session_manager.broadcast_to_web_clients(
-        &session.session_key,
+        &session.id,
         ServerToClient::ForwardsChanged {
             session_id,
             open_preview,
@@ -391,7 +391,7 @@ pub async fn list_forwards(
         recent_failures: recent_failures(&app_state, session_id),
         connections: app_state
             .session_manager
-            .forward_connections(&session.session_key, None),
+            .forward_connections(&session.id, None),
         connection_limit: shared::api::FORWARD_STREAM_LIMIT,
     }))
 }
@@ -449,11 +449,11 @@ pub async fn delete_forward(
         .session_manager
         .forget_forward_health(session_id, port);
     app_state.session_manager.send_to_connected_session(
-        &session.session_key,
+        &session.id,
         ServerToProxy::ForwardClose(ForwardPortFields { port }),
     );
     app_state.session_manager.broadcast_to_web_clients(
-        &session.session_key,
+        &session.id,
         ServerToClient::ForwardsChanged {
             session_id,
             open_preview: false,
@@ -481,7 +481,7 @@ pub async fn list_user_forwards(
     }
 
     use crate::schema::{forward_subdomains, session_forwards, sessions};
-    let rows: Vec<(SessionForward, String, String, String)> = session_forwards::table
+    let rows: Vec<(SessionForward, String, String)> = session_forwards::table
         .inner_join(sessions::table.on(sessions::id.eq(session_forwards::session_id)))
         .inner_join(
             forward_subdomains::table
@@ -491,7 +491,6 @@ pub async fn list_user_forwards(
         .select((
             SessionForward::as_select(),
             sessions::session_name,
-            sessions::session_key,
             forward_subdomains::label,
         ))
         .order(session_forwards::created_at.desc())
@@ -499,7 +498,7 @@ pub async fn list_user_forwards(
 
     let forwards = rows
         .into_iter()
-        .map(|(row, session_name, session_key, label)| {
+        .map(|(row, session_name, label)| {
             Ok(shared::api::UserForwardInfo {
                 session_id: row.session_id,
                 session_name,
@@ -508,7 +507,7 @@ pub async fn list_user_forwards(
                 public: row.public,
                 connections: app_state
                     .session_manager
-                    .forward_connections(&session_key, Some(row.port as u16)),
+                    .forward_connections(&row.session_id, Some(row.port as u16)),
             })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
@@ -549,7 +548,7 @@ pub async fn set_forward_public(
     })?;
 
     app_state.session_manager.broadcast_to_web_clients(
-        &session.session_key,
+        &session.id,
         ServerToClient::ForwardsChanged {
             session_id,
             open_preview: false,

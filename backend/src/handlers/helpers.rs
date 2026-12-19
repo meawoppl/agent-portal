@@ -147,7 +147,7 @@ pub fn delete_session_with_data(
     manager: &crate::handlers::websocket::SessionManager,
 ) -> Result<usize, DeleteSessionError> {
     let deleted_messages = delete_session_rows(conn, session, record_costs)?;
-    manager.forget_deleted_session(session.id, &session.session_key);
+    manager.forget_deleted_session(session.id);
     Ok(deleted_messages)
 }
 
@@ -274,9 +274,9 @@ pub fn delete_user_sessions(
     let (sessions_to_clear, deleted_sessions, deleted_messages, deleted_members) =
         conn.transaction::<_, DeleteSessionError, _>(|conn| {
             // Lock the exact roster being deleted.
-            let sessions_to_clear: Vec<(Uuid, String)> = sessions::table
+            let session_ids: Vec<Uuid> = sessions::table
                 .filter(sessions::user_id.eq(user_id))
-                .select((sessions::id, sessions::session_key))
+                .select(sessions::id)
                 .order(sessions::id.asc())
                 .for_update()
                 .load(conn)
@@ -285,9 +285,8 @@ pub fn delete_user_sessions(
                     DeleteSessionError(format!("Failed to get sessions: {}", e))
                 })?;
 
-            let session_ids: Vec<Uuid> = sessions_to_clear.iter().map(|(id, _)| *id).collect();
             if session_ids.is_empty() {
-                return Ok((sessions_to_clear, 0, 0, 0));
+                return Ok((session_ids, 0, 0, 0));
             }
 
             // Delete messages for all user's sessions
@@ -319,15 +318,15 @@ pub fn delete_user_sessions(
                     })?;
 
             Ok((
-                sessions_to_clear,
+                session_ids,
                 deleted_sessions,
                 deleted_messages,
                 deleted_members,
             ))
         })?;
 
-    for (id, key) in sessions_to_clear {
-        manager.forget_deleted_session(id, &key);
+    for id in sessions_to_clear {
+        manager.forget_deleted_session(id);
     }
     Ok((deleted_sessions, deleted_messages, deleted_members))
 }

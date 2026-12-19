@@ -267,8 +267,6 @@ pub async fn forward_host_gate(
 struct ForwardRoute {
     #[diesel(sql_type = diesel::sql_types::Uuid)]
     session_id: Uuid,
-    #[diesel(sql_type = diesel::sql_types::Text)]
-    session_key: String,
     #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Integer>)]
     port: Option<i32>,
     #[diesel(sql_type = diesel::sql_types::Bool)]
@@ -279,7 +277,7 @@ fn lookup_route(conn: &mut PgConnection, label: &str) -> QueryResult<Option<Forw
     // Namespaces are disjoint. Preserve custom-label precedence and use the
     // same database snapshot for label assignment and public access.
     diesel::sql_query(
-        "SELECT s.id AS session_id, s.session_key, f.port, COALESCE(f.public, false) AS public
+        "SELECT s.id AS session_id, f.port, COALESCE(f.public, false) AS public
          FROM sessions s
          LEFT JOIN session_forwards f ON f.session_id = s.id
          WHERE s.id = COALESCE(
@@ -297,7 +295,6 @@ async fn dispatch(app_state: Arc<AppState>, label: String, req: Request) -> Resp
     let lookup_label = label.clone();
     let ForwardRoute {
         session_id,
-        session_key,
         port,
         public,
     } = match app_state
@@ -328,14 +325,13 @@ async fn dispatch(app_state: Arc<AppState>, label: String, req: Request) -> Resp
     let is_edit_stack_request = req.uri().path() == FORWARD_EDIT_STACK_PATH;
     let is_stt_request = req.uri().path() == FORWARD_STT_PATH;
     if is_edit_stack_request {
-        return handle_forward_edit_stack(&app_state, &session_key, session_id, cookie_claims, req)
-            .await;
+        return handle_forward_edit_stack(&app_state, session_id, cookie_claims, req).await;
     }
     if is_stt_request {
         return handle_forward_stt(&app_state, session_id, cookie_claims, req).await;
     }
 
-    proxy_request(&app_state, &session_key, session_id, port, &label, req).await
+    proxy_request(&app_state, session_id, port, &label, req).await
 }
 
 /// `/__portal/auth?token=…&next=…` — exchange the handoff token for the
@@ -385,7 +381,6 @@ fn handle_auth(app_state: &AppState, session_id: Uuid, req: &Request) -> Respons
 
 async fn handle_forward_edit_stack(
     app_state: &AppState,
-    session_key: &str,
     session_id: Uuid,
     claims: Option<ForwardClaims>,
     req: Request,
@@ -416,7 +411,7 @@ async fn handle_forward_edit_stack(
             return AppError::BadRequest("edit stack request was not valid JSON").into_response()
         }
     };
-    match create_and_send_forward_edit_stack(app_state, session_key, session_id, user_id, request) {
+    match create_and_send_forward_edit_stack(app_state, session_id, user_id, request) {
         Ok(response) => Json(response).into_response(),
         Err(err) => err.into_response(),
     }
@@ -502,7 +497,6 @@ fn stt_language(uri: &Uri) -> Option<String> {
 
 fn create_and_send_forward_edit_stack(
     app_state: &AppState,
-    session_key: &str,
     session_id: Uuid,
     user_id: Uuid,
     request: CreateEditStackRequest,
@@ -514,7 +508,6 @@ fn create_and_send_forward_edit_stack(
     if let Err(err) = crate::handlers::edit_stack::try_send_next_pending_edit_stack_item(
         &app_state.db_pool,
         &app_state.session_manager,
-        session_key,
         session_id,
     ) {
         warn!(
@@ -526,7 +519,7 @@ fn create_and_send_forward_edit_stack(
     let response =
         crate::handlers::edit_stack::list_edit_stack_for_user(app_state, user_id, session_id)?;
     app_state.session_manager.broadcast_to_web_clients(
-        session_key,
+        &session_id,
         shared::ServerToClient::EditStackUpdated {
             session_id,
             items: response.items.clone(),
@@ -702,19 +695,13 @@ fn tunnel_error_to_forward(e: &crate::handlers::websocket::TunnelError) -> Forwa
 /// chip in step with what requests truly experience between the proxy's 10s
 /// background probes — the chip and the reverse proxy now share one source of
 /// truth instead of drifting.
-fn note_reachability(
-    app_state: &AppState,
-    session_key: &str,
-    session_id: Uuid,
-    port: u16,
-    listening: bool,
-) {
+fn note_reachability(app_state: &AppState, session_id: Uuid, port: u16, listening: bool) {
     if app_state
         .session_manager
         .note_forward_reachability(session_id, port, listening)
     {
         app_state.session_manager.broadcast_to_web_clients(
-            session_key,
+            &session_id,
             shared::ServerToClient::ForwardsChanged {
                 session_id,
                 open_preview: false,
@@ -726,13 +713,12 @@ fn note_reachability(
 /// Reverse-proxy one request through the pooled tunnel client.
 async fn proxy_request(
     app_state: &AppState,
-    session_key: &str,
     session_id: Uuid,
     port: u16,
     label: &str,
     req: Request,
 ) -> Response {
-    let generation = match app_state.session_manager.tunnel_generation(session_key) {
+    let generation = match app_state.session_manager.tunnel_generation(&session_id) {
         Some(generation) => generation,
         None => return forward_error(ForwardError::AgentOffline),
     };
@@ -761,18 +747,18 @@ async fn proxy_request(
 
     let mut upstream_resp = match app_state
         .forward_http_client
-        .request(session_id, session_key, generation, port, upstream_req)
+        .request(session_id, generation, port, upstream_req)
         .await
     {
         Ok(result) => {
-            note_reachability(app_state, session_key, session_id, port, true);
+            note_reachability(app_state, session_id, port, true);
             result.response
         }
         Err(e) => {
             if let Some(tunnel) = super::forward_client::tunnel_error(&e) {
                 let ferr = tunnel_error_to_forward(tunnel);
                 if ferr == ForwardError::NoListener {
-                    note_reachability(app_state, session_key, session_id, port, false);
+                    note_reachability(app_state, session_id, port, false);
                 }
                 app_state
                     .session_manager
@@ -1523,7 +1509,6 @@ mod route_lookup_tests {
             for label in [&custom, &automatic] {
                 let route = lookup_route(conn, label)?.unwrap();
                 assert_eq!(route.session_id, session.id);
-                assert_eq!(route.session_key, session.session_key);
                 assert_eq!(route.port, Some(4050));
                 assert!(route.public);
             }

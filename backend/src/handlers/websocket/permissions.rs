@@ -495,7 +495,7 @@ mod db_tests {
         let mut conn = pool.get().unwrap();
         let actor = insert_user(&mut conn, "managed-checkpoint");
         let session = insert_session(&mut conn, actor.id, "human-command");
-        let key = SessionId::new(session.id.to_string());
+        let key = SessionId::from(session.id);
         let manager = SessionManager::new();
         let notifications = crate::push::channel().0;
         let issue = |socket| {
@@ -534,11 +534,7 @@ mod db_tests {
         let register = || {
             let (tx, rx) = conn_channel(8);
             (
-                manager.register_session(
-                    key.clone(),
-                    tx,
-                    tokio_util::sync::CancellationToken::new(),
-                ),
+                manager.register_session(key, tx, tokio_util::sync::CancellationToken::new()),
                 rx,
             )
         };
@@ -641,13 +637,10 @@ mod db_tests {
         let manager = SessionManager::new();
         let mut fixtures = Vec::new();
         for session_id in [session.id, other.id] {
-            let key = SessionId::new(session_id.to_string());
+            let key = SessionId::from(session_id);
             let (proxy, _rx) = super::super::session_manager::conn_channel(16);
-            let socket = manager.register_session(
-                key.clone(),
-                proxy,
-                tokio_util::sync::CancellationToken::new(),
-            );
+            let socket =
+                manager.register_session(key, proxy, tokio_util::sync::CancellationToken::new());
             let generation = manager
                 .with_permission_proxy(&key, Some(socket), |p| p.permission_generation)
                 .unwrap();
@@ -669,7 +662,7 @@ mod db_tests {
         }
         let (key, socket, checkpoint) = &fixtures[0];
         let (tx, mut rx) = super::super::session_manager::conn_channel(16);
-        manager.add_web_client(key.clone(), tx.clone());
+        manager.add_web_client(key, tx.clone());
         handle_permission_cancelled(&manager, key, session.id, *socket, &pool, "older".into());
         assert!(rx.try_recv().is_err());
         replay_pending_permission(&manager, key, &pool, session.id, &tx);

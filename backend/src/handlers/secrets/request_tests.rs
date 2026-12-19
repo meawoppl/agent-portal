@@ -111,7 +111,7 @@ async fn request_requires_owning_browser_and_creates_one_pinned_binding() {
         .unwrap();
     let (sender, _proxy_rx) = conn_channel(8);
     state.session_manager.register_session(
-        session.session_key.clone().into(),
+        session.id.into(),
         sender,
         tokio_util::sync::CancellationToken::new(),
     );
@@ -431,7 +431,7 @@ async fn request_caps_include_denied_requests_and_gate_fails_before_checkout() {
         .unwrap();
     let (sender, _proxy_rx) = conn_channel(8);
     state.session_manager.register_session(
-        session.session_key.clone().into(),
+        session.id.into(),
         sender,
         tokio_util::sync::CancellationToken::new(),
     );
@@ -601,7 +601,7 @@ async fn grouped_requests_are_one_notice_and_atomic_owner_approval() {
         .unwrap();
     let (sender, _proxy_rx) = conn_channel(8);
     state.session_manager.register_session(
-        session.session_key.clone().into(),
+        session.id.into(),
         sender,
         tokio_util::sync::CancellationToken::new(),
     );

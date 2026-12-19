@@ -50,7 +50,7 @@ fn publish(
     handle_agent_output(
         AgentOutputContext {
             session_manager: &state.session_manager,
-            session_key: &Some(session.session_key.clone().into()),
+            session_key: &Some(session.id.into()),
             db_session_id: Some(session.id),
             owner_id: Some(session.user_id),
             db_pool: &state.db_pool,
@@ -93,7 +93,7 @@ async fn failed_output_insert_has_no_publication_ack_or_sender_consumption_then_
     let (web_tx, mut web) = super::super::conn_channel(16);
     state
         .session_manager
-        .add_web_client(session.session_key.clone().into(), web_tx);
+        .add_web_client(session.id.into(), web_tx);
     let (notifications, mut pushes) = crate::push::channel();
     let sender = (session.user_id, "Human sender".to_string());
     state
@@ -185,7 +185,7 @@ async fn derived_attention_failure_rolls_back_output_without_ack_or_push() {
     let (web_tx, mut web) = super::super::conn_channel(16);
     state
         .session_manager
-        .add_web_client(session.session_key.clone().into(), web_tx);
+        .add_web_client(session.id.into(), web_tx);
     let (notifications, mut pushes) = crate::push::channel();
     let content = serde_json::json!({"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1,"cached_input_tokens":0}});
     fault(&state, "session_attention");

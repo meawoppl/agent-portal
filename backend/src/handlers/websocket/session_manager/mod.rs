@@ -57,63 +57,46 @@ use pending_queue::PendingMessage;
 use tunnel_client::TunnelStreamMap;
 pub use tunnel_client::{TunnelError, TunnelIn};
 
-/// The key a connection registry entry is filed under (#921).
-///
-/// Formerly `type SessionId = String`, which is exactly the trap #921 targets:
-/// a bare alias documents intent but gives no safety — any `String` (a
-/// `user_id.to_string()`, a hostname, an unrelated id) could be handed to the
-/// registry as a session key and the compiler would say nothing, mis-routing a
-/// connection. As a newtype it is distinct from `String`, so constructing one
-/// is now an explicit, greppable act.
-///
-/// `Borrow<str>` keeps `DashMap` lookups (`get`/`remove`/`contains_key`)
-/// working with a `&str` and no allocation, so only the places that *create* a
-/// session key changed; call sites that merely look one up did not.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SessionId(String);
+/// Registry keys use the session row UUID, also carried by proxy registration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SessionId(Uuid);
 
 impl SessionId {
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
+    pub fn as_uuid(self) -> Uuid {
+        self.0
     }
+}
 
-    pub fn as_str(&self) -> &str {
+impl std::str::FromStr for SessionId {
+    type Err = uuid::Error;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Uuid::parse_str(value).map(Self)
+    }
+}
+
+impl From<Uuid> for SessionId {
+    fn from(value: Uuid) -> Self {
+        Self(value)
+    }
+}
+
+impl std::borrow::Borrow<Uuid> for SessionId {
+    fn borrow(&self) -> &Uuid {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for SessionId {
+    type Target = Uuid;
+
+    fn deref(&self) -> &Uuid {
         &self.0
     }
 }
 
 impl std::fmt::Display for SessionId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl From<String> for SessionId {
-    fn from(value: String) -> Self {
-        Self(value)
-    }
-}
-
-impl From<&str> for SessionId {
-    fn from(value: &str) -> Self {
-        Self(value.to_string())
-    }
-}
-
-impl std::borrow::Borrow<str> for SessionId {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
-// Deref to `str` so a `&SessionId` reads like the key it wraps — coercing to
-// `&str` at lookup call sites and giving `{}`/comparison for free — while
-// *construction* stays explicit (`SessionId::new`/`from`), which is where the
-// type safety lives.
-impl std::ops::Deref for SessionId {
-    type Target = str;
-    fn deref(&self) -> &str {
-        &self.0
+        self.0.fmt(f)
     }
 }
 
@@ -173,11 +156,11 @@ pub struct ForwardHealth {
 #[derive(Clone)]
 pub struct SessionManager {
     /// Bounded hints only; durable cursors are stored in PostgreSQL.
-    follow_wakes: tokio::sync::broadcast::Sender<String>,
+    follow_wakes: tokio::sync::broadcast::Sender<Uuid>,
     sessions: Arc<DashMap<SessionId, ProxyConnection>>,
     web_clients: Arc<DashMap<SessionId, Vec<WebClientSender>>>,
     user_clients: Arc<DashMap<Uuid, Vec<WebClientSender>>>,
-    last_ack_seq: Arc<DashMap<Uuid, u64>>,
+    last_ack_seq: Arc<DashMap<SessionId, u64>>,
     pending_messages: Arc<DashMap<SessionId, VecDeque<PendingMessage>>>,
     retention_age_cursor: Arc<std::sync::Mutex<Option<crate::handlers::retention::AgeCursor>>>,
     launchers: Arc<DashMap<Uuid, LauncherConnection>>,
@@ -190,7 +173,7 @@ pub struct SessionManager {
     pending_file_downloads: Arc<DashMap<Uuid, oneshot::Sender<FileDownloadResponseFields>>>,
     /// Pending `ForwardOpen` → `ForwardStatus` round-trips, keyed by
     /// `(session_id, port)` — the reply frame carries no request id.
-    pending_forward_status: Arc<DashMap<(Uuid, u16), oneshot::Sender<ForwardStatusFields>>>,
+    pending_forward_status: Arc<DashMap<(SessionId, u16), oneshot::Sender<ForwardStatusFields>>>,
     /// Last reported forward-port health, keyed by `(session, port)` — NOT
     /// per-session, so a stale in-flight status for a just-replaced port can
     /// never clobber the current port's verdict (codex review on #1257).
@@ -198,12 +181,12 @@ pub struct SessionManager {
     /// green/red tint and app-name tooltip (docs/PORT_FORWARDING.md).
     /// In-memory only — unknown after a backend restart until the next
     /// probe report.
-    forward_health: Arc<DashMap<(Uuid, u16), ForwardHealth>>,
+    forward_health: Arc<DashMap<(SessionId, u16), ForwardHealth>>,
     /// Recent forward-routing failures per session (newest first, capped),
     /// surfaced back to the owning agent via `GET …/forwards` so a failure the
     /// browser hit is visible to the agent that caused it instead of debugging
     /// blind (docs/PORT_FORWARDING.md, #1476). In-memory only.
-    forward_failures: Arc<DashMap<Uuid, ForwardFailureLog>>,
+    forward_failures: Arc<DashMap<SessionId, ForwardFailureLog>>,
     /// Live backend tunnel streams (docs/PORT_FORWARDING.md), keyed by
     /// stream id; the reverse proxy opens them, proxy sockets feed them.
     tunnel_streams: TunnelStreamMap,
@@ -214,7 +197,7 @@ pub struct SessionManager {
     data_planes: DataPlaneMap,
     pending_launch_sessions: Arc<DashMap<Uuid, Uuid>>,
     /// Tracks who sent the last input for each session (session_id → (user_id, display_name))
-    last_input_sender: Arc<DashMap<Uuid, (Uuid, String)>>,
+    last_input_sender: Arc<DashMap<SessionId, (Uuid, String)>>,
     /// Running lifetime total of sub-agent (Task tool) tokens per session.
     /// Claude's `result.usage` reports only the parent conversation; sub-agents
     /// run as separate API conversations whose tokens arrive on `task_notification`
@@ -222,25 +205,25 @@ pub struct SessionManager {
     /// completion). We sum each completed task's total here and fold it into the
     /// session's `output_tokens` at result time so session totals (and the admin
     /// spend dashboard) don't under-count sub-agent usage.
-    subagent_tokens: Arc<DashMap<Uuid, i64>>,
+    subagent_tokens: Arc<DashMap<SessionId, i64>>,
     /// Recent web-client input ids per session and their delivery state —
     /// the server half of input idempotency (#1236, see `input_dedup.rs`).
-    input_dedup: Arc<DashMap<Uuid, input_dedup::InputDedupQueue>>,
+    input_dedup: Arc<DashMap<SessionId, input_dedup::InputDedupQueue>>,
     /// Live agent-driven progress bars per session (`agent-portal progress`),
     /// in memory only (see `agent_progress.rs`).
-    agent_progress: Arc<DashMap<Uuid, agent_progress::SessionProgress>>,
+    agent_progress: Arc<DashMap<SessionId, agent_progress::SessionProgress>>,
     /// Sessions with a delivered input whose terminal output has not arrived
     /// yet. This closes the small input-ack-before-transcript window where the
     /// durable latest-message classifier can still look idle.
-    active_turns: Arc<DashSet<Uuid>>,
-    scheduled_runs: Arc<DashMap<Uuid, scheduled_runs::ActiveRun>>,
+    active_turns: Arc<DashSet<SessionId>>,
+    scheduled_runs: Arc<DashMap<SessionId, scheduled_runs::ActiveRun>>,
     /// Working-group card summaries scheduled or recently run, per session
     /// (see `lane_summaries.rs`).
-    lane_summaries: Arc<DashMap<Uuid, lane_summaries::LaneSummaryState>>,
+    lane_summaries: Arc<DashMap<SessionId, lane_summaries::LaneSummaryState>>,
     /// Edit-stack compactions in flight, with when the phase last changed
     /// (see `edit_stack_compaction.rs`).
     edit_stack_compaction:
-        Arc<DashMap<Uuid, (edit_stack_compaction::CompactionPhase, std::time::Instant)>>,
+        Arc<DashMap<SessionId, (edit_stack_compaction::CompactionPhase, std::time::Instant)>>,
     /// Monotonic counter for connection generations (prevents stale cleanup).
     /// Shared by proxy and launcher registrations — uniqueness is all that
     /// matters, not contiguity per registry.
@@ -281,7 +264,7 @@ impl Default for SessionManager {
 }
 
 impl SessionManager {
-    pub fn subscribe_follow(&self) -> tokio::sync::broadcast::Receiver<String> {
+    pub fn subscribe_follow(&self) -> tokio::sync::broadcast::Receiver<Uuid> {
         self.follow_wakes.subscribe()
     }
 
@@ -307,7 +290,7 @@ impl SessionManager {
     }
 
     pub(crate) fn mark_turn_input_delivered(&self, session_id: Uuid) {
-        self.active_turns.insert(session_id);
+        self.active_turns.insert(session_id.into());
     }
 
     pub(crate) fn mark_turn_finished(&self, session_id: Uuid) {
@@ -353,6 +336,16 @@ pub(super) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_id_matches_uuid_at_lookup_and_wire_boundaries() {
+        let uuid = Uuid::new_v4();
+        let session = SessionId::from(uuid);
+        assert_eq!(session.to_string().parse::<SessionId>(), Ok(session));
+        assert!("invalid-session".parse::<SessionId>().is_err());
+        let entries = std::collections::HashMap::from([(session, 7)]);
+        assert_eq!(entries.get(&uuid), Some(&7));
+    }
 
     #[test]
     fn last_ack_seq_tracking() {

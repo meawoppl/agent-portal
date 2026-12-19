@@ -105,7 +105,7 @@ mod run_blocking_tests {
 pub(crate) fn mint_tunnel_ticket(
     jwt_secret: &str,
     session_id: uuid::Uuid,
-    session_key: &str,
+    session_key: &uuid::Uuid,
     gen: u64,
     sizing: shared::TunnelSizing,
 ) -> Option<String> {

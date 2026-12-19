@@ -25,7 +25,7 @@ impl SessionManager {
         debounce: Duration,
         min_interval: Duration,
     ) -> Option<Duration> {
-        let mut entry = self.lane_summaries.entry(session_id).or_default();
+        let mut entry = self.lane_summaries.entry(session_id.into()).or_default();
         if entry.scheduled {
             return None;
         }

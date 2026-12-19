@@ -1297,7 +1297,6 @@ fn handle_launcher_message(
             };
             drop(db_conn);
 
-            let session_key = session_id.to_string();
             let content_value = shared::PortalMessage::automated_prompt(content).to_json();
 
             // Set sender attribution to "Scheduler"
@@ -1315,7 +1314,6 @@ fn handle_launcher_message(
             // provenance through persistence and reconnect replay.
             app_state.session_manager.enqueue_input_with_run(
                 &app_state.db_pool,
-                &session_key,
                 session_id,
                 EnqueueInput {
                     content: content_value,
@@ -2244,7 +2242,7 @@ mod tests {
         let app_state = crate::test_support::test_app_state(pool);
         let (tx, mut rx) = crate::handlers::websocket::conn_channel::<ServerToProxy>(64);
         app_state.session_manager.register_session(
-            session_key.as_str().into(),
+            session_id.into(),
             tx,
             tokio_util::sync::CancellationToken::new(),
         );
