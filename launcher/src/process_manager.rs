@@ -6,17 +6,16 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use antigravity_session_lib::AntigravityAgent;
-use claude_session_lib::proxy_session::{
-    ClaudeConversationIdSink, CodexThreadIdSink, MediaDisplaySink,
-};
 use claude_session_lib::{
-    claude_transcript_id, claude_transcript_status, run_connection_loop,
-    should_prime_portal_reminder_on_first_input, ClaudeAgent, LoopResult, PortalInput,
-    ProxySessionConfig, TranscriptStatus,
+    claude_transcript_id, claude_transcript_status, ClaudeAgent, TranscriptStatus,
 };
 use codex_session_lib::CodexAgent;
 use muse_session_lib::MuseAgent;
 use session_lib::git_metadata::get_git_branch;
+use session_lib::proxy_session::{
+    run_connection_loop, should_prime_portal_reminder_on_first_input, ClaudeConversationIdSink,
+    CodexThreadIdSink, LoopResult, MediaDisplaySink, PortalInput, ProxySessionConfig,
+};
 use session_lib::{Session, SessionConfig};
 use shared::SessionExitReason;
 
@@ -258,7 +257,7 @@ pub(crate) fn resolved_transcript_id(session_id: Uuid) -> Uuid {
 
 /// Upload images the agent reads so they render inline in the transcript.
 ///
-/// The detection half lives in `claude_session_lib::proxy_session::media_display`;
+/// The detection half lives in `session_lib::proxy_session::media_display`;
 /// the upload lands here because only the launcher holds the session credentials.
 /// Fire-and-forget by construction: the sink is called from the connection's
 /// output path, so it must not block, and a failed display is never worth
@@ -615,7 +614,7 @@ impl ProcessManager {
         let name = params
             .session_name
             .clone()
-            .unwrap_or_else(claude_session_lib::default_session_name);
+            .unwrap_or_else(session_lib::proxy_session::default_session_name);
 
         let git_branch = get_git_branch(&working_directory);
 

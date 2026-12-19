@@ -20,6 +20,7 @@ use claude_codes::{AsyncClient as ClaudeAsyncClient, ClaudeInput, ClaudeOutput};
 use rand::Rng;
 use session_lib::error::SessionError;
 use session_lib::io::{IoCommand, IoEvent};
+use session_lib::proxy_session::claude_frames::{claude_user_echo_value, claude_user_input};
 use session_lib::{
     AgentOutputClassifier, ClaudeAdapter, PermissionDecision, TurnOutcome, TurnTracker,
 };
@@ -214,29 +215,6 @@ fn automated_display_input(value: &serde_json::Value) -> bool {
     }
     matches!(serde_json::from_value::<ClaudeOutput>(value.clone()),
         Ok(ClaudeOutput::User(user)) if user.text_not_typed == Some(true))
-}
-
-fn claude_user_input(text: String, session_id: Uuid, automated: bool) -> ClaudeInput {
-    let mut input = ClaudeInput::user_message(text, session_id);
-    if let ClaudeInput::User(user) = &mut input {
-        user.text_not_typed = automated.then_some(true);
-    }
-    input
-}
-
-pub(crate) fn automated_user_echo_value(text: String, session_id: Uuid) -> serde_json::Value {
-    let ClaudeInput::User(user) = claude_user_input(text, session_id, true) else {
-        return serde_json::Value::Null;
-    };
-    serde_json::to_value(ClaudeOutput::User(user)).unwrap_or_default()
-}
-
-pub(crate) fn claude_user_echo_value(text: String, session_id: Uuid) -> serde_json::Value {
-    let input = claude_user_input(text, session_id, false);
-    let ClaudeInput::User(user) = input else {
-        return serde_json::Value::Null;
-    };
-    serde_json::to_value(ClaudeOutput::User(user)).unwrap_or_default()
 }
 
 fn synthetic_user_echo_value(

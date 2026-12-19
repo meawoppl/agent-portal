@@ -13,8 +13,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use claude_session_lib::{
-    default_session_name, should_prime_portal_reminder_on_first_input, ClaudeAgent,
+use claude_session_lib::ClaudeAgent;
+use session_lib::proxy_session::{
+    default_session_name, should_prime_portal_reminder_on_first_input,
 };
 use session_lib::{Session, SessionConfig};
 use shared::api::{ResolveProxySessionRequest, ResolveProxySessionResponse};
@@ -385,7 +386,7 @@ async fn main() -> Result<()> {
     // working directory so it can stamp the right DirectorySession row;
     // load+update+save is atomic via `ProxyConfig::load_locked`. No-op
     // path for claude sessions (the codex io-task is the only emitter).
-    let codex_thread_id_sink: claude_session_lib::proxy_session::CodexThreadIdSink = {
+    let codex_thread_id_sink: session_lib::proxy_session::CodexThreadIdSink = {
         let cwd_for_sink = cwd.clone();
         std::sync::Arc::new(move |thread_id: String| {
             let (mut cfg, lock) = match ProxyConfig::load_locked() {

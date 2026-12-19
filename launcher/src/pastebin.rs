@@ -50,7 +50,7 @@ fn build_info() -> String {
 }
 
 fn system_info() -> String {
-    let hostname = claude_session_lib::hostname_or_unknown();
+    let hostname = session_lib::proxy_session::hostname_or_unknown();
 
     let uname = std::process::Command::new("uname")
         .arg("-a")

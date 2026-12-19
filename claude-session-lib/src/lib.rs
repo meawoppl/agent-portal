@@ -2,16 +2,14 @@
 //!
 //! Claude-specific backend for [`session_lib`]: defines [`ClaudeAgent`] (the
 //! per-agent dispatch type) and the `claude_io_task` that owns the `claude`
-//! CLI process. Its `proxy_session` module retains the Claude-specific
-//! connection orchestration (Wiggum, image handling, and typed Claude output);
-//! protocol-neutral routing and delivery live in `session_lib::proxy_session`.
+//! CLI process. The proxy connection loop that drives every agent lives in
+//! `session_lib::proxy_session`.
 
 pub mod agent;
 pub mod auth;
 mod effort;
 pub mod io_task;
 pub mod login;
-pub mod proxy_session;
 mod spawn;
 pub mod strings;
 mod tool_reminders;
@@ -20,16 +18,7 @@ pub mod transcript;
 pub use agent::ClaudeAgent;
 pub use spawn::{claude_cli_args, claude_supports_prompt_suggestions};
 pub use tool_reminders::{add_portal_tool_reminders, PortalToolReminders};
-pub use transcript::{
-    claude_transcript_id, claude_transcript_status, diverged_conversation_id, TranscriptStatus,
-};
-
-// Re-export the proxy session helpers used by the proxy binary.
-pub use proxy_session::{
-    default_session_name, hostname_or_unknown, run_connection_loop,
-    should_prime_portal_reminder_on_first_input, ConnectionResult, LoopResult, PortalInput,
-    ProxySessionConfig, SessionState,
-};
+pub use transcript::{claude_transcript_id, claude_transcript_status, TranscriptStatus};
 
 // Convenience re-exports so existing consumers don't all have to add
 // `session-lib` to their Cargo.toml just to grab the basics.

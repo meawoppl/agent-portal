@@ -12,7 +12,8 @@ shared = { path = "../shared" }
 # Pulled in as types-only — no native async / tokio bits — so this stays
 # agent-agnostic at the runtime level.
 claude-codes = { workspace = true, features = ["async-client"] }
-# Muse auth probe (credentials_present / AuthFile) for the agent matrix.
+# Muse auth probe (credentials_present / AuthFile) for the agent matrix, and
+# the proxy session's git-signal detection over muse's typed `tool.result`.
 muse-codes = { workspace = true, features = ["async-client"] }
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -30,6 +31,7 @@ listeners = "0.6.0"
 # Optional so `git_fixtures` can be shared with other crates' tests via the
 # `test-fixtures` feature without pulling tempfile into production builds.
 tempfile = { version = "3.27.0", optional = true }
+hostname = { workspace = true }
 
 # Unix-only: signal the agent's process group on stop/drop so the agent
 # process can't be orphaned when `kill_on_drop` doesn't fire (#927).

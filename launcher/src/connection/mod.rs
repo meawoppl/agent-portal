@@ -107,7 +107,7 @@ fn registration(
         launcher_id,
         launcher_name: launcher_name.to_string(),
         auth_token,
-        hostname: claude_session_lib::hostname_or_unknown(),
+        hostname: session_lib::proxy_session::hostname_or_unknown(),
         version: Some(crate::BUILD_INFO.version.to_string()),
         working_directory: std::env::current_dir()
             .ok()

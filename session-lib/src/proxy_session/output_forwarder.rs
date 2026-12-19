@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
-use session_lib::output_buffer::PendingOutputBuffer;
+use crate::output_buffer::PendingOutputBuffer;
 
 use super::git_metadata::{
     claude_output_code_change_published, claude_output_has_git_signal, spawn_branch_update,
@@ -90,7 +90,7 @@ pub fn spawn_output_forwarder(
                 // conversation as it was before the clear. Report the change so
                 // the launcher can persist it and resume the live one.
                 if let Some(current) =
-                    crate::transcript::diverged_conversation_id(output.session_id(), session_id)
+                    super::claude_frames::diverged_conversation_id(output.session_id(), session_id)
                 {
                     if reported_conversation != Some(current) {
                         reported_conversation = Some(current);

@@ -9,11 +9,11 @@ use tokio::sync::{mpsc, Mutex};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
-use session_lib::agent::Agent;
-use session_lib::output_buffer::PendingOutputBuffer;
-use session_lib::session::Session;
+use crate::agent::Agent;
+use crate::output_buffer::PendingOutputBuffer;
+use crate::session::Session;
 
-use crate::io_task::automated_user_echo_value;
+use super::claude_frames::automated_user_echo_value;
 
 use super::git_metadata::{check_and_send_branch_update_if_branch_changed, GitMetadataState};
 use super::{
@@ -77,7 +77,7 @@ pub struct WiggumState {
 /// Wiggum-activation arm of the proxy connection loop (#1165 item 3).
 ///
 /// Extracted from the `run_main_loop` `select!` so the god-loop reads as thin
-/// dispatch (parallels [`session_lib::proxy_session::input_delivery::handle_input`]).
+/// dispatch (parallels [`crate::proxy_session::input_delivery::handle_input`]).
 /// Sets [`WiggumState`] atomically with sending the first iteration's prompt,
 /// emitting the [`InputDeliveryStage`](shared::InputDeliveryStage) progress
 /// events (#939) along the way. Returns `Some(ConnectionResult)` to end the
@@ -189,7 +189,7 @@ pub(super) async fn handle_wiggum_activation<A: Agent>(
         if carries_recovery {
             recovery_inbox.settle(false);
         }
-        if matches!(e, session_lib::error::SessionError::InputRejected(_)) {
+        if matches!(e, crate::error::SessionError::InputRejected(_)) {
             if inject_reminder {
                 reminder_pending.store(true, std::sync::atomic::Ordering::SeqCst);
             }
@@ -198,10 +198,10 @@ pub(super) async fn handle_wiggum_activation<A: Agent>(
                 ws_write,
                 session_id,
                 wiggum_input.client_msg_id,
-                session_lib::proxy_session::input_delivery::AGENT_REJECTED,
+                crate::proxy_session::input_delivery::AGENT_REJECTED,
             )
             .await;
-            session_lib::proxy_session::reject_portal_input(ws_write, wiggum_input.ack).await;
+            crate::proxy_session::reject_portal_input(ws_write, wiggum_input.ack).await;
             return None;
         }
         error!("Failed to send wiggum prompt to Claude: {}", e);
@@ -209,7 +209,7 @@ pub(super) async fn handle_wiggum_activation<A: Agent>(
             ws_write,
             session_id,
             wiggum_input.client_msg_id,
-            session_lib::proxy_session::input_delivery::AGENT_STOPPED,
+            crate::proxy_session::input_delivery::AGENT_STOPPED,
         )
         .await;
         return Some(ConnectionResult::AgentExited);
@@ -231,7 +231,7 @@ pub(super) async fn handle_wiggum_activation<A: Agent>(
 /// Handle a session event from session-lib, with wiggum loop support
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_session_event_with_wiggum<A: Agent>(
-    event: Option<session_lib::SessionEvent>,
+    event: Option<crate::SessionEvent>,
     session_id: Uuid,
     output_tx: &mpsc::UnboundedSender<serde_json::Value>,
     ws_write: &SharedWsWrite,
@@ -242,7 +242,7 @@ pub(super) async fn handle_session_event_with_wiggum<A: Agent>(
     agent_type: AgentType,
     reminder_pending: &std::sync::atomic::AtomicBool,
 ) -> Option<ConnectionResult> {
-    use session_lib::SessionEvent;
+    use crate::SessionEvent;
 
     match event {
         Some(SessionEvent::RawOutput(ref value)) => {

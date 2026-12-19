@@ -902,7 +902,7 @@ async fn main() -> anyhow::Result<()> {
     let launcher_name = args
         .name
         .or(config.name)
-        .unwrap_or_else(claude_session_lib::hostname_or_unknown);
+        .unwrap_or_else(session_lib::proxy_session::hostname_or_unknown);
 
     let launcher_id = config::persistent_launcher_id();
 

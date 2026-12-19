@@ -56,7 +56,7 @@ pub(crate) fn sender_session_id(
         .context("could not determine the current working directory")?
         .to_string_lossy()
         .into_owned();
-    let hostname = claude_session_lib::hostname_or_unknown();
+    let hostname = session_lib::proxy_session::hostname_or_unknown();
     resolve_claude_session_id(&claude_id, &cwd, &hostname, sessions).map(Some)
 }
 
