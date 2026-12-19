@@ -1,8 +1,8 @@
 //! Error details retained when projecting Codex app-server frames into the
 //! portal transcript. Old archives have only `message`; absent retry metadata
 //! must retain their terminal-error behavior.
-use codex_codes::CodexErrorInfo;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CodexErrorDetails {
@@ -13,7 +13,9 @@ pub struct CodexErrorDetails {
         alias = "codex_error_info",
         skip_serializing_if = "Option::is_none"
     )]
-    pub codex_error_info: Option<CodexErrorInfo>,
+    // The wire value can be a unit error name or a tagged error with fields.
+    // Keep structured and future errors intact when reserializing archives.
+    pub codex_error_info: Option<Value>,
     #[serde(default, rename = "willRetry", alias = "will_retry")]
     pub will_retry: bool,
 }
@@ -55,16 +57,8 @@ impl CodexLifecycleFrame {
 }
 
 impl CodexErrorDetails {
-    pub fn from_turn_error(error: &codex_codes::TurnError, will_retry: bool) -> Self {
-        Self {
-            message: Some(if error.message.is_empty() {
-                "Unknown error".into()
-            } else {
-                error.message.clone()
-            }),
-            codex_error_info: error.codex_error_info.clone(),
-            will_retry,
-        }
+    fn error_name(&self) -> Option<&str> {
+        self.codex_error_info.as_ref()?.as_str()
     }
 
     /// A capacity refusal remains throttled even when the provider ends its
@@ -73,12 +67,12 @@ impl CodexErrorDetails {
     pub fn activity(&self) -> crate::api::SessionActivityState {
         use crate::api::SessionActivityState::{Busy, Idle, Throttled};
         if matches!(
-            self.codex_error_info,
+            self.error_name(),
             Some(
-                CodexErrorInfo::UsageLimitExceeded
-                    | CodexErrorInfo::RateLimitExceeded
-                    | CodexErrorInfo::ServerOverloaded
-                    | CodexErrorInfo::PolicyCapacityUnavailable
+                "usageLimitExceeded"
+                    | "rateLimitExceeded"
+                    | "serverOverloaded"
+                    | "policyCapacityUnavailable"
             )
         ) {
             Throttled
@@ -90,14 +84,13 @@ impl CodexErrorDetails {
     }
 
     pub fn action_hint(&self) -> Option<&'static str> {
-        use CodexErrorInfo::*;
-        match self.codex_error_info.as_ref()? {
-            ModelNotFound => Some("This model is unavailable for your account. Choose another model in the session settings."),
-            UsageLimitExceeded | RateLimitExceeded | ServerOverloaded | PolicyCapacityUnavailable | FlexUnavailable => Some("Try again later or choose another model in the session settings."),
-            ContextWindowExceeded => Some("Compact the conversation or fork into a new session."),
-            GatewaySpendLimitExceeded => Some("Check the spend limit on your Codex gateway before retrying."),
-            SessionBudgetExceeded => Some("Increase the session budget or start a new session."),
-            Unauthorized => Some("Sign in to Codex again, then retry."),
+        match self.error_name()? {
+            "modelNotFound" => Some("This model is unavailable for your account. Choose another model in the session settings."),
+            "usageLimitExceeded" | "rateLimitExceeded" | "serverOverloaded" | "policyCapacityUnavailable" | "flexUnavailable" => Some("Try again later or choose another model in the session settings."),
+            "contextWindowExceeded" => Some("Compact the conversation or fork into a new session."),
+            "gatewaySpendLimitExceeded" => Some("Check the spend limit on your Codex gateway before retrying."),
+            "sessionBudgetExceeded" => Some("Increase the session budget or start a new session."),
+            "unauthorized" => Some("Sign in to Codex again, then retry."),
             _ => None,
         }
     }
@@ -117,6 +110,11 @@ mod tests {
             let error: CodexErrorDetails = serde_json::from_str(wire).unwrap();
             assert_eq!(error.activity(), Idle);
             assert!(!error.will_retry);
+            let original: Value = serde_json::from_str(wire).unwrap();
+            assert_eq!(
+                serde_json::to_value(error).unwrap().get("codexErrorInfo"),
+                original.get("codexErrorInfo")
+            );
         }
     }
 
@@ -129,7 +127,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             error.codex_error_info,
-            Some(CodexErrorInfo::InferenceHookDenied)
+            Some(serde_json::json!("inferenceHookDenied"))
         );
         assert_eq!(error.activity(), Idle);
         assert!(!error.will_retry);
@@ -143,7 +141,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             error.codex_error_info,
-            Some(CodexErrorInfo::GatewaySpendLimitExceeded)
+            Some(serde_json::json!("gatewaySpendLimitExceeded"))
         );
         assert_eq!(error.activity(), Idle);
         assert_eq!(

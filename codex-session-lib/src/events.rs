@@ -104,11 +104,29 @@ pub(crate) struct ErrorEvent {
     pub details: shared::codex_errors::CodexErrorDetails,
 }
 
+pub(crate) fn turn_error_details(
+    error: &codex_codes::TurnError,
+    will_retry: bool,
+) -> shared::codex_errors::CodexErrorDetails {
+    shared::codex_errors::CodexErrorDetails {
+        message: Some(if error.message.is_empty() {
+            "Unknown error".into()
+        } else {
+            error.message.clone()
+        }),
+        codex_error_info: error
+            .codex_error_info
+            .as_ref()
+            .map(|code| serde_json::json!(code)),
+        will_retry,
+    }
+}
+
 impl ErrorEvent {
     pub fn new(error: &codex_codes::TurnError, will_retry: bool) -> Self {
         Self {
             event_type: "error",
-            details: shared::codex_errors::CodexErrorDetails::from_turn_error(error, will_retry),
+            details: turn_error_details(error, will_retry),
         }
     }
 }
