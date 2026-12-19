@@ -662,7 +662,7 @@ mod db_tests {
         }
         let (key, socket, checkpoint) = &fixtures[0];
         let (tx, mut rx) = super::super::session_manager::conn_channel(16);
-        manager.add_web_client(key, tx.clone());
+        manager.add_web_client(*key, tx.clone());
         handle_permission_cancelled(&manager, key, session.id, *socket, &pool, "older".into());
         assert!(rx.try_recv().is_err());
         replay_pending_permission(&manager, key, &pool, session.id, &tx);
