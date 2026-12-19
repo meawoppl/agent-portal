@@ -142,21 +142,17 @@ fn summarize_input(input: &Value) -> String {
     }
 }
 
-pub(super) fn render_structured_block(
-    block: &crate::components::message_renderer::claude_view::ContentBlock,
-) -> Html {
-    match block {
-        crate::components::message_renderer::claude_view::ContentBlock::Image(_) => {
-            html! { <span class="tool-result-image-tag">{ "[image]" }</span> }
+/// Unknown structured results use the original JSON so newly added provider
+/// fields remain visible without teaching the display schema about them.
+pub(super) fn render_structured_block(block: &Value) -> Html {
+    match block.get("type").and_then(Value::as_str) {
+        Some("image") => html! { <span class="tool-result-image-tag">{ "[image]" }</span> },
+        Some("text") if block.get("text").is_some_and(Value::is_string) => {
+            let text = block["text"].as_str().unwrap_or_default();
+            html! { <ExpandableText full_text={text.to_owned()} max_len={crate::components::expandable::limits::TOOL_OUTPUT} class="tool-result-content" ansi=true /> }
         }
-        crate::components::message_renderer::claude_view::ContentBlock::Text(t) => {
-            // Tool/command output can carry ANSI SGR color (cargo, git, test
-            // runners, …); render it styled rather than as raw escape bytes
-            // (#1496). Non-ANSI text is unaffected — it parses to one plain run.
-            html! { <ExpandableText full_text={t.text.clone()} max_len={crate::components::expandable::limits::TOOL_OUTPUT} class="tool-result-content" ansi=true /> }
-        }
-        other => {
-            let json = serde_json::to_string_pretty(other).unwrap_or_default();
+        _ => {
+            let json = serde_json::to_string_pretty(block).unwrap_or_default();
             html! { <pre class="tool-result-content">{ json }</pre> }
         }
     }

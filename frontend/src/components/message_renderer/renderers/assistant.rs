@@ -434,15 +434,7 @@ fn render_block(
                 Some(ToolResultContent::Structured(blocks)) => {
                     html! {
                         <div class={class}>
-                            { for blocks.iter().map(|v| {
-                                match serde_json::from_value::<crate::components::message_renderer::claude_view::ContentBlock>(v.clone()) {
-                                    Ok(typed) => render_structured_block(&typed),
-                                    Err(_) => {
-                                        let json = serde_json::to_string_pretty(v).unwrap_or_default();
-                                        html! { <pre class="tool-result-content">{ json }</pre> }
-                                    }
-                                }
-                            }) }
+                            { for blocks.iter().map(render_structured_block) }
                         </div>
                     }
                 }
