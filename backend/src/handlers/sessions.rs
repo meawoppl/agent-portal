@@ -68,47 +68,49 @@ pub async fn list_sessions(
     State(app_state): State<Arc<AppState>>,
     CurrentUserId(current_user_id): CurrentUserId,
 ) -> Result<Json<SessionListResponse>, AppError> {
-    let mut conn = app_state.conn()?;
+    let manager = app_state.session_manager.clone();
+    app_state
+        .with_db(move |conn| {
+            use crate::schema::{session_members, sessions};
 
-    use crate::schema::{session_members, sessions};
+            let results: Vec<(Session, String)> = sessions::table
+                .inner_join(session_members::table.on(session_members::session_id.eq(sessions::id)))
+                .filter(session_members::user_id.eq(current_user_id))
+                .filter(sessions::status.ne(SessionStatus::Replaced.as_str()))
+                .select((Session::as_select(), session_members::role))
+                .order((
+                    sessions::last_messaged_at.desc(),
+                    sessions::created_at.desc(),
+                    sessions::id.asc(),
+                ))
+                .load(conn)?;
 
-    let results: Vec<(Session, String)> = sessions::table
-        .inner_join(session_members::table.on(session_members::session_id.eq(sessions::id)))
-        .filter(session_members::user_id.eq(current_user_id))
-        .filter(sessions::status.ne(SessionStatus::Replaced.as_str()))
-        .select((Session::as_select(), session_members::role))
-        .order((
-            sessions::last_messaged_at.desc(),
-            sessions::created_at.desc(),
-            sessions::id.asc(),
-        ))
-        .load(&mut conn)?;
+            let sessions_with_role = results
+                .into_iter()
+                .map(|(mut session, role)| {
+                    // `Session::launcher_version` (the DB column added in #1454) holds
+                    // the launcher version captured at session-create time. This wire
+                    // shape has always exposed the *live* launcher version, so replace
+                    // the flattened value with the currently-connected one. Carrying
+                    // both a flattened and a separate explicit `launcher_version` field
+                    // produced a duplicate JSON key that failed frontend deserialization
+                    // (emptying the whole session list) whenever a launcher was online.
+                    session.launcher_version = manager.launcher_version(session.launcher_id);
+                    let rules =
+                        crate::secrets::redaction::snapshot_for_user(conn, session.user_id)?;
+                    redact_session_metadata(&mut session, &rules);
+                    Ok::<_, AppError>(SessionWithRole {
+                        session,
+                        my_role: role.parse().unwrap_or(SessionRole::Unknown),
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
 
-    let sessions_with_role = results
-        .into_iter()
-        .map(|(mut session, role)| {
-            // `Session::launcher_version` (the DB column added in #1454) holds
-            // the launcher version captured at session-create time. This wire
-            // shape has always exposed the *live* launcher version, so replace
-            // the flattened value with the currently-connected one. Carrying
-            // both a flattened and a separate explicit `launcher_version` field
-            // produced a duplicate JSON key that failed frontend deserialization
-            // (emptying the whole session list) whenever a launcher was online.
-            session.launcher_version = app_state
-                .session_manager
-                .launcher_version(session.launcher_id);
-            let rules = crate::secrets::redaction::snapshot_for_user(&mut conn, session.user_id)?;
-            redact_session_metadata(&mut session, &rules);
-            Ok::<_, AppError>(SessionWithRole {
-                session,
-                my_role: role.parse().unwrap_or(SessionRole::Unknown),
-            })
+            Ok(Json(SessionListResponse {
+                sessions: sessions_with_role,
+            }))
         })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    Ok(Json(SessionListResponse {
-        sessions: sessions_with_role,
-    }))
+        .await
 }
 
 /// Change only the durable Portal display name; running agents keep their IDs
