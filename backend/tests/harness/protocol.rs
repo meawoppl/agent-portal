@@ -172,6 +172,7 @@ async fn turn_permission_delivery_and_reconnect_replay() {
     else {
         panic!("live output requires replay watermark")
     };
+    let live_id = meta.message_id.expect("persisted row id");
     let watermark = meta.created_at.expect("persisted timestamp");
     receive::<SessionEndpoint>(&mut proxy, |f| {
         matches!(f, ServerToProxy::OutputAck { ack_seq: 1, .. })
@@ -193,7 +194,7 @@ async fn turn_permission_delivery_and_reconnect_replay() {
         matches!(f, ServerToProxy::OutputAck { ack_seq: 2, .. })
     })
     .await;
-    let mut resumed = fields;
+    let mut resumed = fields.clone();
     resumed.resuming = true;
     resumed.replay_after = Some(watermark);
     let mut browser = connect::<ClientEndpoint>(&url).await.unwrap();
@@ -219,6 +220,17 @@ async fn turn_permission_delivery_and_reconnect_replay() {
         "watermark excludes already seen output"
     );
     assert!(last_created_at.is_some());
+    // A full replay of the original answer must carry the exact database
+    // identity that was published while the first browser was connected.
+    let mut fresh = connect::<ClientEndpoint>(&url).await.unwrap();
+    fresh.send(ClientToServer::Register(fields)).await.unwrap();
+    let frame = receive::<ClientEndpoint>(&mut fresh, |f| {
+        matches!(f, ServerToClient::HistoryBatch { entries, .. } if entries.iter().any(|e| e.content == answer))
+    }).await;
+    if let ServerToClient::HistoryBatch { entries, .. } = frame {
+        let row = entries.iter().find(|e| e.content == answer).unwrap();
+        assert_eq!(row.meta.as_ref().and_then(|m| m.message_id), Some(live_id));
+    }
 }
 
 struct LegacySession;
