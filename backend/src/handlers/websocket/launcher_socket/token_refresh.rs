@@ -112,21 +112,6 @@ fn launcher_recently_minted_same_name_token(
         .map(|row| row.is_some())
 }
 
-/// Outcome of the synchronous half of launcher registration; the async half
-/// sends the matching `LauncherRegisterAck`.
-enum LauncherAuth {
-    Verified(Uuid, Option<PendingTokenRefresh>),
-    /// A session or launch token tried to register a launcher.
-    SessionCredential,
-    /// The DB failed while checking the token; retryable.
-    Unavailable,
-    /// Dev mode accepts any token as the dev user, if one exists.
-    DevFallback(Option<Uuid>),
-    Rejected,
-    /// No pooled connection; retryable.
-    DatabaseError,
-}
-
 pub(super) fn grace_old_launcher_token(app_state: &AppState, token_id: Uuid) {
     let Ok(mut conn) = app_state.db_pool.get() else {
         warn!(

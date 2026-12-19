@@ -60,6 +60,21 @@ fn durable_receipts_do_not_depend_on_human_checkpoint_opt_in() {
     }
 }
 
+/// Outcome of the synchronous half of launcher registration; the async half
+/// sends the matching `LauncherRegisterAck`.
+enum LauncherAuth {
+    Verified(Uuid, Option<PendingTokenRefresh>),
+    /// A session or launch token tried to register a launcher.
+    SessionCredential,
+    /// The DB failed while checking the token; retryable.
+    Unavailable,
+    /// Dev mode accepts any token as the dev user, if one exists.
+    DevFallback(Option<Uuid>),
+    Rejected,
+    /// No pooled connection; retryable.
+    DatabaseError,
+}
+
 mod token_refresh;
 use token_refresh::*;
 
