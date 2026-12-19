@@ -296,9 +296,14 @@ fn classify_request(request_id: String, request: ServerRequest) -> Vec<AgentOutp
         ServerRequest::CmdExecApproval(p) => permission(
             request_id,
             CodexPermissionInput::Bash {
-                kind: p.kind,
+                kind: p.kind.as_ref().map(wire_str),
                 reason: p.reason,
-                network_approval_context: p.network_approval_context,
+                network_approval_context: p.network_approval_context.as_ref().map(|context| {
+                    shared::NetworkApprovalContext {
+                        host: context.host.clone(),
+                        protocol: wire_str(&context.protocol),
+                    }
+                }),
                 command: p.command.unwrap_or_else(|| "(unknown)".to_string()),
                 cwd: p.cwd.map(|c| c.0).unwrap_or_default(),
                 parsed_cmd: None,
@@ -321,7 +326,8 @@ fn classify_request(request_id: String, request: ServerRequest) -> Vec<AgentOutp
             } else {
                 p.command.join(" ")
             };
-            let parsed_cmd = (!p.parsed_cmd.is_empty()).then_some(p.parsed_cmd);
+            let parsed_cmd =
+                (!p.parsed_cmd.is_empty()).then(|| p.parsed_cmd.iter().map(wire).collect());
             permission(
                 request_id,
                 CodexPermissionInput::ExecCommand {
@@ -335,7 +341,11 @@ fn classify_request(request_id: String, request: ServerRequest) -> Vec<AgentOutp
         ServerRequest::ApplyPatchApproval(p) => permission(
             request_id,
             CodexPermissionInput::ApplyPatch {
-                file_changes: p.file_changes,
+                file_changes: p
+                    .file_changes
+                    .iter()
+                    .map(|(path, change)| (path.clone(), wire(change)))
+                    .collect(),
                 grant_root: p.grant_root,
                 reason: p.reason,
             },
@@ -345,7 +355,7 @@ fn classify_request(request_id: String, request: ServerRequest) -> Vec<AgentOutp
             request_id,
             CodexPermissionInput::Permissions {
                 cwd: Some(p.cwd.0),
-                permissions: Some(p.permissions),
+                permissions: Some(wire(&p.permissions)),
                 reason: p.reason,
             },
         ),
@@ -353,7 +363,7 @@ fn classify_request(request_id: String, request: ServerRequest) -> Vec<AgentOutp
         ServerRequest::ToolRequestUserInput(p) => permission(
             request_id,
             CodexPermissionInput::AskUserQuestion {
-                questions: p.questions,
+                questions: p.questions.iter().map(wire).collect(),
             },
         ),
 
@@ -403,6 +413,21 @@ fn classify_request(request_id: String, request: ServerRequest) -> Vec<AgentOutp
             tracing::warn!("Unknown Codex request: {}", method);
             vec![AgentOutput::Noop]
         }
+    }
+}
+
+/// The wire JSON of a codex-codes value, for the Portal permission payload
+/// (which carries Codex's display-only sub-objects as JSON rather than SDK
+/// types). These derived types always serialize.
+fn wire<T: serde::Serialize>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
+}
+
+/// The wire spelling of a codex-codes string enum (e.g. `humanCommand`).
+fn wire_str<T: serde::Serialize>(value: &T) -> String {
+    match wire(value) {
+        serde_json::Value::String(text) => text,
+        other => other.to_string(),
     }
 }
 

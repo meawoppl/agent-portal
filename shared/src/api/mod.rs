@@ -104,37 +104,121 @@ mod tests {
         );
     }
 
-    #[test]
-    fn codex_permission_input_apply_patch_roundtrip() {
-        let input = CodexPermissionInput::ApplyPatch {
-            file_changes: [
-                (
-                    "/tmp/a.rs".to_string(),
-                    codex_codes::FileChange::Update {
-                        move_path: None,
-                        unified_diff: "@@ -1 +1 @@\n-old\n+new".to_string(),
-                    },
-                ),
-                (
-                    "/tmp/b.rs".to_string(),
-                    codex_codes::FileChange::Add {
-                        content: "fn b() {}".to_string(),
-                    },
-                ),
-            ]
-            .into_iter()
-            .collect(),
-            grant_root: Some("/tmp".to_string()),
-            reason: None,
-        };
-        let json = serde_json::to_value(&input).unwrap();
-        assert_eq!(json["tool"], "applyPatch");
-        assert!(json["fileChanges"].get("/tmp/a.rs").is_some());
-        assert_eq!(json["grantRoot"], "/tmp");
+    /// The JSON a codex-codes value serializes to: what the SDK-typed
+    /// `CodexPermissionInput` used to put on the wire and in
+    /// `pending_permission_requests.input`.
+    fn sdk_json<T: serde::Serialize>(value: &T) -> serde_json::Value {
+        serde_json::to_value(value).unwrap()
+    }
 
-        let parsed: CodexPermissionInput = serde_json::from_value(json).unwrap();
-        assert_eq!(parsed, input);
+    /// Portal-owned payloads must decode what the SDK-typed version wrote
+    /// (live frames and persisted rows) and re-encode it unchanged.
+    fn assert_round_trips_sdk_shape(expected: serde_json::Value) -> CodexPermissionInput {
+        let parsed: CodexPermissionInput = serde_json::from_value(expected.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), expected);
+        parsed
+    }
+
+    #[test]
+    fn codex_permission_input_apply_patch_matches_sdk_shape() {
+        let expected = serde_json::json!({
+            "tool": "applyPatch",
+            "fileChanges": {
+                "/tmp/a.rs": sdk_json(&codex_codes::FileChange::Update {
+                    move_path: None,
+                    unified_diff: "@@ -1 +1 @@\n-old\n+new".to_string(),
+                }),
+                "/tmp/b.rs": sdk_json(&codex_codes::FileChange::Add {
+                    content: "fn b() {}".to_string(),
+                }),
+            },
+            "grantRoot": "/tmp",
+        });
+        let parsed = assert_round_trips_sdk_shape(expected);
         assert_eq!(parsed.tool_name(), "ApplyPatch");
+        let CodexPermissionInput::ApplyPatch { file_changes, .. } = parsed else {
+            panic!("wrong variant");
+        };
+        assert_eq!(
+            file_changes.keys().collect::<Vec<_>>(),
+            ["/tmp/a.rs", "/tmp/b.rs"]
+        );
+    }
+
+    #[test]
+    fn codex_permission_input_bash_with_kind_and_network_matches_sdk_shape() {
+        let expected = serde_json::json!({
+            "tool": "bash",
+            "kind": sdk_json(&codex_codes::CommandExecutionApprovalKind::HumanCommand),
+            "reason": "deploy",
+            "networkApprovalContext": sdk_json(&codex_codes::NetworkApprovalContext {
+                host: "example.com".to_string(),
+                protocol: codex_codes::NetworkApprovalProtocol::Https,
+            }),
+            "command": "deploy",
+            "cwd": "/workspace",
+        });
+        let parsed = assert_round_trips_sdk_shape(expected.clone());
+        assert!(parsed.requires_fresh_human_decision());
+        assert!(requires_fresh_human_decision(&expected));
+        let CodexPermissionInput::Bash {
+            network_approval_context: Some(network),
+            ..
+        } = parsed
+        else {
+            panic!("wrong variant");
+        };
+        assert_eq!(network.protocol, "https");
+    }
+
+    /// The managed-checkpoint bug: a value a newer Codex adds anywhere in the
+    /// payload used to fail the browser's decode, so it answered a managed
+    /// checkpoint as an ordinary prompt the backend could not accept.
+    #[test]
+    fn unknown_nested_values_still_decode_and_stay_managed() {
+        let expected = serde_json::json!({
+            "tool": "bash",
+            "kind": "humanCommand",
+            "networkApprovalContext": {"host": "example.com", "protocol": "quic"},
+            "command": "deploy",
+            "cwd": "/workspace",
+            "parsedCmd": [{"type": "some_future_kind", "cmd": "deploy"}],
+        });
+        let parsed = assert_round_trips_sdk_shape(expected.clone());
+        assert!(parsed.requires_fresh_human_decision());
+        assert!(requires_fresh_human_decision(&expected));
+
+        let patch = serde_json::json!({
+            "tool": "applyPatch",
+            "fileChanges": {"/tmp/a.rs": {"type": "rename", "to": "/tmp/b.rs"}},
+        });
+        assert_round_trips_sdk_shape(patch);
+    }
+
+    /// The shared rule reads only `kind`, so an envelope missing other
+    /// fields is still managed, and other kinds are not.
+    #[test]
+    fn fresh_human_rule_reads_only_kind() {
+        assert!(requires_fresh_human_decision(
+            &serde_json::json!({"kind": "humanCommand"})
+        ));
+        assert!(!requires_fresh_human_decision(
+            &serde_json::json!({"tool": "bash", "kind": "command", "command": "ls"})
+        ));
+        assert!(!requires_fresh_human_decision(
+            &serde_json::json!({"command": "ls"})
+        ));
+    }
+
+    /// A `tool` this build doesn't know (a newer proxy) decodes instead of
+    /// failing the request.
+    #[test]
+    fn unknown_tool_decodes_as_unknown() {
+        let parsed: CodexPermissionInput =
+            serde_json::from_value(serde_json::json!({"tool": "browserNavigate", "url": "x"}))
+                .unwrap();
+        assert_eq!(parsed, CodexPermissionInput::Unknown);
+        assert_eq!(parsed.tool_name(), "Unknown");
     }
 
     #[test]
@@ -159,38 +243,31 @@ mod tests {
     }
 
     #[test]
-    fn codex_permission_input_exec_command_roundtrip() {
-        let input = CodexPermissionInput::ExecCommand {
-            command: "ls -la".to_string(),
-            cwd: "/tmp".to_string(),
-            parsed_cmd: Some(vec![codex_codes::ParsedCommand::Unknown {
+    fn codex_permission_input_exec_command_matches_sdk_shape() {
+        let expected = serde_json::json!({
+            "tool": "execCommand",
+            "command": "ls -la",
+            "cwd": "/tmp",
+            "parsedCmd": [sdk_json(&codex_codes::ParsedCommand::Unknown {
                 cmd: "ls".to_string(),
-            }]),
-        };
-        let json = serde_json::to_value(&input).unwrap();
-        assert_eq!(json["tool"], "execCommand");
-        assert_eq!(json["parsedCmd"].as_array().map(Vec::len), Some(1));
-
-        let parsed: CodexPermissionInput = serde_json::from_value(json).unwrap();
-        assert_eq!(parsed, input);
+            })],
+        });
+        let parsed = assert_round_trips_sdk_shape(expected);
         assert_eq!(parsed.tool_name(), "ExecCommand");
     }
 
     #[test]
-    fn codex_permission_input_permissions_roundtrip() {
-        let input = CodexPermissionInput::Permissions {
-            cwd: Some("/home/user/project".to_string()),
-            permissions: Some(codex_codes::RequestPermissionProfile {
+    fn codex_permission_input_permissions_matches_sdk_shape() {
+        let expected = serde_json::json!({
+            "tool": "permissions",
+            "cwd": "/home/user/project",
+            "permissions": sdk_json(&codex_codes::RequestPermissionProfile {
                 file_system: None,
                 network: None,
             }),
-            reason: Some("requested by agent".to_string()),
-        };
-        let json = serde_json::to_value(&input).unwrap();
-        assert_eq!(json["tool"], "permissions");
-
-        let parsed: CodexPermissionInput = serde_json::from_value(json).unwrap();
-        assert_eq!(parsed, input);
+            "reason": "requested by agent",
+        });
+        let parsed = assert_round_trips_sdk_shape(expected);
         assert_eq!(parsed.tool_name(), "Permissions");
     }
 
@@ -209,22 +286,19 @@ mod tests {
     }
 
     #[test]
-    fn codex_permission_input_ask_user_question_roundtrip() {
-        let input = CodexPermissionInput::AskUserQuestion {
-            questions: vec![codex_codes::ToolRequestUserInputQuestion {
+    fn codex_permission_input_ask_user_question_matches_sdk_shape() {
+        let expected = serde_json::json!({
+            "tool": "askUserQuestion",
+            "questions": [sdk_json(&codex_codes::ToolRequestUserInputQuestion {
                 header: String::new(),
                 id: String::new(),
                 is_other: None,
                 is_secret: None,
                 options: None,
                 question: "ok?".to_string(),
-            }],
-        };
-        let json = serde_json::to_value(&input).unwrap();
-        assert_eq!(json["tool"], "askUserQuestion");
-
-        let parsed: CodexPermissionInput = serde_json::from_value(json).unwrap();
-        assert_eq!(parsed, input);
+            })],
+        });
+        let parsed = assert_round_trips_sdk_shape(expected);
         assert_eq!(parsed.tool_name(), "AskUserQuestion");
     }
 

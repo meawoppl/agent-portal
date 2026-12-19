@@ -180,10 +180,10 @@ pub mod local_frame;
 /// Consumer-specific views of the plugin manifest format.
 pub mod plugin_manifest;
 pub use api::{
-    format_bytes_short, AgentSessionInfo, AgentSessionsResponse, CodexPermissionInput,
-    ErrorMessage, LaunchSpec, ModelUsage, ModelUsageEntry, SendAgentMessageRequest,
-    SendAgentMessageResponse, ServiceKind, ServiceStats, SystemSample, TurnMetrics,
-    TurnMetricsResponse, WorktreeMode,
+    format_bytes_short, requires_fresh_human_decision, AgentSessionInfo, AgentSessionsResponse,
+    CodexPermissionInput, ErrorMessage, LaunchSpec, ModelUsage, ModelUsageEntry,
+    NetworkApprovalContext, SendAgentMessageRequest, SendAgentMessageResponse, ServiceKind,
+    ServiceStats, SystemSample, TurnMetrics, TurnMetricsResponse, WorktreeMode,
 };
 pub use local_frame::{LocalFrame, UserFrame, ERROR_MESSAGE_TYPE};
 
