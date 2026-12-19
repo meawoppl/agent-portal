@@ -1115,6 +1115,28 @@ async fn browser_subscriptions_isolate_replay_commands_revocation_and_unsubscrib
         }
     }
 
+    output(&mut proxy_a, 2, "live A").await;
+    let live = receive::<ClientEndpoint>(&mut browser, |frame| {
+        matches!(frame,
+            ServerToClient::Session { subscription_id, message } if *subscription_id == a_id &&
+            matches!(message.as_ref(), ServerToClient::AgentOutput { .. })
+        )
+    })
+    .await;
+    let ServerToClient::Session { message, .. } = live else {
+        unreachable!()
+    };
+    let ServerToClient::AgentOutput {
+        content,
+        meta: Some(meta),
+        ..
+    } = *message
+    else {
+        unreachable!()
+    };
+    assert_eq!(content["message"]["content"][0]["text"], "live A");
+    assert_ne!(histories.remove(&a_id), meta.created_at);
+
     // Unsubscribe A, then use a second denied registration as an ordered
     // processing barrier before publishing. The fresh retry must only
     // replay history after A's own reported cursor.
@@ -1134,13 +1156,13 @@ async fn browser_subscriptions_isolate_replay_commands_revocation_and_unsubscrib
         .await
         .unwrap();
     receive::<ClientEndpoint>(&mut browser, |frame| matches!(frame, ServerToClient::Subscribed { subscription_id, error: Some(_) } if *subscription_id == denied_id)).await;
-    output(&mut proxy_a, 2, "replay A").await;
+    output(&mut proxy_a, 3, "replay A").await;
     let resumed = Uuid::new_v4();
     browser
         .send(ClientToServer::Subscribe {
             subscription_id: resumed,
             session_id: a.session_id,
-            replay_after: histories.remove(&a_id),
+            replay_after: meta.created_at,
             resuming: true,
         })
         .await
