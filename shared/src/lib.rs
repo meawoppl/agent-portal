@@ -199,17 +199,15 @@ pub fn default_backend_url() -> &'static str {
 
 // Re-export claude-codes types for frontend message parsing
 pub use claude_codes::io::{
-    Citation, ContentBlock, ImageBlock, ImageSource, ImageSourceType, MediaType,
-    PermissionSuggestion, TextBlock, ThinkingBlock, ToolResultBlock, ToolResultContent,
-    ToolUseBlock,
+    ContentBlock, ImageSource, ImageSourceType, MediaType, PermissionSuggestion,
 };
 
 // Re-export claude-codes output types for typed parsing.
 pub use claude_codes::io::{
     AnthropicError, AssistantMessage, AssistantUsage, CommandLifecycleMessage,
-    CommandLifecycleState, ConversationResetMessage, MessageContent, RateLimitEvent, ResultMessage,
-    ServerToolUse, SystemMessage, SystemSubtype, TaskNotificationMessage, TaskProgressMessage,
-    TaskStartedMessage, TaskStatus, TaskType, TaskUsage, UserMessage,
+    CommandLifecycleState, ConversationResetMessage, RateLimitEvent, ResultMessage, ServerToolUse,
+    SystemMessage, SystemSubtype, TaskNotificationMessage, TaskProgressMessage, TaskStartedMessage,
+    TaskStatus, TaskType, TaskUsage,
 };
 pub use claude_codes::CacheCreationDetails;
 pub use claude_codes::ClaudeOutput;

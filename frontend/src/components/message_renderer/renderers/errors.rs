@@ -277,7 +277,9 @@ fn assistant_error_guidance(kind: &str) -> (&str, &str) {
     }
 }
 
-pub(super) fn render_assistant_api_error(msg: &shared::AssistantMessage) -> Option<Html> {
+pub(super) fn render_assistant_api_error(
+    msg: &crate::components::message_renderer::claude_view::AssistantMessage,
+) -> Option<Html> {
     let kind = msg.api_error.as_deref()?;
     let (title, guidance) = assistant_error_guidance(kind);
     let params = msg.api_error_params.as_ref();
@@ -497,7 +499,7 @@ mod typed_api_error_tests {
 
     #[test]
     fn typed_card_renders_even_without_assistant_text_and_legacy_frames_stay_unchanged() {
-        let mut message: shared::AssistantMessage = serde_json::from_str(r#"{"session_id":"session","api_error":"usage_limit_reached","api_error_params":{"rate_limit_info":{"status":"rejected","resetsAt":1893456000,"limitScope":"group_pool"}},"message":{"id":"msg","type":"message","role":"assistant","model":"<synthetic>","content":[]}}"#).unwrap();
+        let mut message: crate::components::message_renderer::claude_view::AssistantMessage = serde_json::from_str(r#"{"session_id":"session","api_error":"usage_limit_reached","api_error_params":{"rate_limit_info":{"status":"rejected","resetsAt":1893456000,"limitScope":"group_pool"}},"message":{"id":"msg","type":"message","role":"assistant","model":"<synthetic>","content":[]}}"#).unwrap();
         assert!(render_assistant_api_error(&message).is_some());
         message.api_error = None;
         assert!(render_assistant_api_error(&message).is_none());

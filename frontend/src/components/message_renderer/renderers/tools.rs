@@ -142,12 +142,14 @@ fn summarize_input(input: &Value) -> String {
     }
 }
 
-pub(super) fn render_structured_block(block: &shared::ContentBlock) -> Html {
+pub(super) fn render_structured_block(
+    block: &crate::components::message_renderer::claude_view::ContentBlock,
+) -> Html {
     match block {
-        shared::ContentBlock::Image(_) => {
+        crate::components::message_renderer::claude_view::ContentBlock::Image(_) => {
             html! { <span class="tool-result-image-tag">{ "[image]" }</span> }
         }
-        shared::ContentBlock::Text(t) => {
+        crate::components::message_renderer::claude_view::ContentBlock::Text(t) => {
             // Tool/command output can carry ANSI SGR color (cargo, git, test
             // runners, …); render it styled rather than as raw escape bytes
             // (#1496). Non-ANSI text is unaffected — it parses to one plain run.

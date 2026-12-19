@@ -1,3 +1,5 @@
+use super::super::claude_view::AssistantMessage;
+use super::super::claude_view::{Citation, ContentBlock, ToolResultContent};
 use super::super::shorten_model_name;
 use super::media::render_image_source;
 use super::tools::{
@@ -10,8 +12,7 @@ use crate::components::expandable::ExpandableText;
 use crate::components::markdown::render_markdown_for_session;
 use crate::components::tool_renderers::render_tool_use;
 use crate::utils;
-use shared::{AssistantMessage, AssistantUsage as UsageInfo};
-use shared::{Citation, ContentBlock, ToolResultContent};
+use shared::AssistantUsage as UsageInfo;
 use uuid::Uuid;
 use yew::prelude::*;
 
@@ -260,7 +261,10 @@ pub fn render_live_assistant_parts(
                 </div>
             },
         },
-        LiveContent::Other(block) => render_block(block, session_id, None).unwrap_or_default(),
+        LiveContent::Other(block) => match serde_json::to_value(block).and_then(serde_json::from_value::<ContentBlock>) {
+            Ok(view) => render_block(&view, session_id, None).unwrap_or_default(),
+            Err(_) => html! { <span class="muted">{"Unrecognized live content block"}</span> },
+        },
         };
         html! { <div {key} class="grouped-message-part live-part">{ content }</div> }
     }).collect()
@@ -431,7 +435,7 @@ fn render_block(
                     html! {
                         <div class={class}>
                             { for blocks.iter().map(|v| {
-                                match serde_json::from_value::<shared::ContentBlock>(v.clone()) {
+                                match serde_json::from_value::<crate::components::message_renderer::claude_view::ContentBlock>(v.clone()) {
                                     Ok(typed) => render_structured_block(&typed),
                                     Err(_) => {
                                         let json = serde_json::to_string_pretty(v).unwrap_or_default();
