@@ -19,9 +19,6 @@ chrono = { workspace = true, features = ["wasmbind"] }
 # Claude Code types (WASM-compatible, no tokio — inherits types-only from workspace)
 claude-codes = { workspace = true }
 
-# Codex app-server types (WASM-compatible, no tokio — inherits types-only from workspace)
-codex-codes = { workspace = true }
-
 # Typed WebSocket endpoints (core traits only — WASM-safe, no features needed)
 ws-bridge = { workspace = true }
 base64 = { workspace = true }
@@ -31,6 +28,8 @@ url = "2.5"
 workspace = true
 
 [dev-dependencies]
+# Compare Portal wire fixtures against the native provider schema.
+codex-codes = { workspace = true }
 # Exercise both parser versions used by the backend and launcher.
 toml_backend = { package = "toml", version = "0.8" }
 toml_launcher = { package = "toml", version = "0.9" }
