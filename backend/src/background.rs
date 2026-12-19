@@ -110,21 +110,14 @@ pub fn spawn_stale_session_cleanup(
 
         let stale_ids: Vec<uuid::Uuid> = stale.iter().map(|(id, _)| *id).collect();
 
-        match diesel::update(
-            sessions::table
-                .filter(sessions::id.eq_any(&stale_ids))
-                .filter(sessions::status.eq(shared::SessionStatus::Active.as_str())),
-        )
-        .set(sessions::status.eq(shared::SessionStatus::Disconnected.as_str()))
-        .execute(&mut conn)
-        {
-            Ok(updated) => {
+        match crate::db::session_lifecycle::disconnect_stale_active(&mut conn, &stale_ids) {
+            Ok(disconnected) => {
                 tracing::info!(
                     "Marked {} stale sessions as disconnected ({}s grace period elapsed)",
-                    updated,
+                    disconnected.len(),
                     RECONNECT_GRACE_SECS
                 );
-                for (session_id, session_name) in stale {
+                for (session_id, session_name) in disconnected {
                     notifications.emit(crate::push::NotificationEvent::SessionDisconnected {
                         session_id,
                         session_name,
@@ -151,8 +144,8 @@ pub fn spawn_stale_session_cleanup(
 /// already handled correctly by the generation-guarded socket teardown and the
 /// startup sweep, and running it on a tick would both race those paths and
 /// re-fire `SessionDisconnected` pushes. This side only ever moves a
-/// demonstrably-live session toward `Active`, so it cannot disturb `Replaced`
-/// or a genuinely-gone session.
+/// demonstrably-live, unpaused session toward `Active`, so it cannot disturb
+/// `Replaced`, `paused`, or a genuinely-gone session.
 pub async fn reconcile_session_status(app_state: Arc<AppState>) {
     let live: Vec<uuid::Uuid> = app_state.session_manager.registered_session_keys();
     if live.is_empty() {
@@ -161,20 +154,8 @@ pub async fn reconcile_session_status(app_state: Arc<AppState>) {
 
     let pool = app_state.db_pool.clone();
     let result = tokio::task::spawn_blocking(move || {
-        use diesel::prelude::*;
-        use schema::sessions;
-
         let mut conn = pool.get()?;
-        let updated = diesel::update(
-            sessions::table
-                .filter(sessions::status.eq(shared::SessionStatus::Disconnected.as_str()))
-                .filter(sessions::id.eq_any(&live)),
-        )
-        .set((
-            sessions::status.eq(shared::SessionStatus::Active.as_str()),
-            sessions::updated_at.eq(diesel::dsl::now),
-        ))
-        .execute(&mut conn)?;
+        let updated = crate::db::session_lifecycle::reconcile_live_disconnected(&mut conn, &live)?;
         anyhow::Ok(updated)
     })
     .await;

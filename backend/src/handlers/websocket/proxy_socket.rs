@@ -10,7 +10,7 @@ use super::{ProxySender, SessionId, SessionManager};
 use crate::AppState;
 use axum::extract::ws::WebSocket;
 use diesel::prelude::*;
-use shared::{ProxyToServer, ServerToClient, ServerToProxy, SessionEndpoint, SessionStatus};
+use shared::{ProxyToServer, ServerToClient, ServerToProxy, SessionEndpoint};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use tracing::{error, info, warn};
@@ -33,16 +33,7 @@ fn mark_proxy_disconnected(
     conn: &mut diesel::PgConnection,
     session_id: Uuid,
 ) -> QueryResult<Option<String>> {
-    use crate::schema::sessions;
-    diesel::update(
-        sessions::table
-            .find(session_id)
-            .filter(sessions::status.eq(SessionStatus::Active.as_str())),
-    )
-    .set(sessions::status.eq(SessionStatus::Disconnected.as_str()))
-    .returning(sessions::session_name)
-    .get_result(conn)
-    .optional()
+    crate::db::session_lifecycle::disconnect_if_active(conn, session_id)
 }
 
 #[tracing::instrument(
@@ -1016,6 +1007,7 @@ mod failure_reason_tests {
 mod disconnect_status_tests {
     use super::*;
     use crate::schema::sessions;
+    use shared::SessionStatus;
 
     #[test]
     fn replaced_session_cannot_be_resurrected_by_disconnect() {
