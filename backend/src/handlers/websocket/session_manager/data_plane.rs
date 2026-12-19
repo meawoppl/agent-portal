@@ -80,7 +80,7 @@ impl SessionManager {
         // cancel and exits. Two data sockets for one connection is not a
         // supported shape, and keeping the newer one matches how the control
         // socket handles a re-register.
-        if let Some(prev) = self.data_planes.insert(
+        if let Some(prev) = self.forwards.data_planes.insert(
             session_key,
             DataPlaneConnection {
                 sender,
@@ -103,6 +103,7 @@ impl SessionManager {
     /// for `gen` — so a stale socket's teardown cannot evict its successor.
     pub fn unregister_data_plane(&self, session_key: &uuid::Uuid, gen: u64) {
         if self
+            .forwards
             .data_planes
             .remove_if(session_key, |_, conn| conn.gen == gen)
             .is_some()
@@ -121,6 +122,7 @@ impl SessionManager {
     /// a socket whose session is gone.
     pub fn close_data_plane_for_connection(&self, session_key: &uuid::Uuid, gen: u64) {
         if let Some((_, conn)) = self
+            .forwards
             .data_planes
             .remove_if(session_key, |_, conn| conn.gen == gen)
         {
@@ -142,7 +144,7 @@ impl SessionManager {
         session_key: &uuid::Uuid,
         gen: u64,
     ) -> Option<(DataPlaneSender, shared::TunnelSizing)> {
-        let conn = self.data_planes.get(session_key)?;
+        let conn = self.forwards.data_planes.get(session_key)?;
         (conn.gen == gen).then(|| (conn.sender.clone(), conn.sizing))
     }
 
@@ -150,7 +152,7 @@ impl SessionManager {
     /// socket's heartbeat remains the authority on session liveness, which is
     /// the entire point of separating the planes).
     pub fn touch_data_plane(&self, session_key: &uuid::Uuid) {
-        if let Some(conn) = self.data_planes.get(session_key) {
+        if let Some(conn) = self.forwards.data_planes.get(session_key) {
             conn.last_seen.store(
                 super::liveness::epoch_secs(),
                 std::sync::atomic::Ordering::Relaxed,
@@ -160,7 +162,8 @@ impl SessionManager {
 
     /// Whether a live data plane is registered for `(session_key, gen)`.
     pub fn has_data_plane(&self, session_key: &uuid::Uuid, gen: u64) -> bool {
-        self.data_planes
+        self.forwards
+            .data_planes
             .get(session_key)
             .is_some_and(|c| c.gen == gen)
     }

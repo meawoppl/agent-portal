@@ -246,7 +246,11 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
                 // port-health verdict is meaningless — drop it and nudge chips
                 // back to neutral. The reconnect's replayed `ForwardOpen` probe
                 // re-seeds a fresh verdict (None → Some broadcasts again).
-                if session_manager.forget_forward_health_for_session(session_id) > 0 {
+                if session_manager
+                    .forwards
+                    .forget_forward_health_for_session(session_id)
+                    > 0
+                {
                     if let Some(key) = session_key.as_ref() {
                         session_manager.broadcast_to_web_clients(
                             key,
@@ -721,7 +725,7 @@ fn handle_proxy_message(
             if let Some(session_id) = *db_session_id {
                 // Record port health first (drives the chip's green/red tint
                 // + app-name tooltip) and nudge web clients on change.
-                let changed = session_manager.update_forward_health(
+                let changed = session_manager.forwards.update_forward_health(
                     session_id,
                     status.port,
                     status.listening,
@@ -740,7 +744,9 @@ fn handle_proxy_message(
                 }
                 // `false` = nothing waiting: the unsolicited reply to a
                 // reconnect-replayed `ForwardOpen`. Expected, not an error.
-                session_manager.complete_forward_status(session_id, status);
+                session_manager
+                    .forwards
+                    .complete_forward_status(session_id, status);
             }
         }
         ProxyToServer::TunnelOpened(f) => {

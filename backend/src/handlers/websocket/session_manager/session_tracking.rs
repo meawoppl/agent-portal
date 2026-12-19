@@ -18,9 +18,7 @@ impl SessionManager {
             connection.cancel.cancel();
             self.close_tunnels_for_connection(&session_id, connection.gen);
         }
-        if let Some((_, plane)) = self.data_planes.remove(&session_id) {
-            plane.cancel.cancel();
-        }
+        self.forwards.forget_session(session_id);
         self.pending_messages.remove(&session_id);
         self.last_ack_seq.remove(&session_id);
         self.last_input_sender.remove(&session_id);
@@ -31,10 +29,6 @@ impl SessionManager {
         self.edit_stack_compaction.remove(&session_id);
         self.pending_launch_sessions
             .retain(|_, id| *id != session_id);
-        self.pending_forward_status
-            .retain(|(id, _), _| id.as_uuid() != session_id);
-        self.forget_forward_health_for_session(session_id);
-        self.forward_failures.remove(&session_id);
         self.forget_session_progress(session_id);
         self.web_clients.remove(&session_id);
     }
@@ -107,7 +101,7 @@ mod tests {
             mgr.record_ack_seq(id, 7);
             mgr.add_subagent_tokens(id, 99);
             mgr.check_and_record_input(id, input);
-            mgr.update_forward_health(id, 8080, true, None);
+            mgr.forwards.update_forward_health(id, 8080, true, None);
         }
         let (tx, _rx) = conn_channel(4);
         let gen = mgr.register_session(a.into(), tx, CancellationToken::new());
@@ -120,7 +114,7 @@ mod tests {
         assert_eq!(mgr.last_ack_seq(a), 0);
         assert_eq!(mgr.subagent_tokens(a), 0);
         assert!(!mgr.input_dedup.contains_key(&a));
-        assert_eq!(mgr.forward_health(a, 8080), None);
+        assert_eq!(mgr.forwards.forward_health(a, 8080), None);
         assert_eq!(mgr.last_ack_seq(b), 7);
         assert_eq!(mgr.subagent_tokens(b), 99);
         assert!(mgr.input_dedup.contains_key(&b));
