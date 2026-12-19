@@ -11,6 +11,7 @@
 //!   session id.
 
 pub mod agent;
+pub mod auth;
 pub mod classifier;
 pub mod io_task;
 
