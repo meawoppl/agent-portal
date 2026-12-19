@@ -51,8 +51,8 @@ pub(crate) fn reconcile_pending_sends(
         }
         ActivityTag::Error
             if matches!(
-                serde_json::from_str::<shared::ClaudeOutput>(output),
-                Ok(shared::ClaudeOutput::Result(_))
+                crate::claude_adapter::parse_output(output),
+                Ok(crate::claude_adapter::ClaudeOutput::Result(_))
             ) || matches!(
                 serde_json::from_str::<CodexEvent>(output),
                 Ok(CodexEvent::TurnCompleted { .. } | CodexEvent::TurnFailed { .. })

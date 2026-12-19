@@ -160,7 +160,7 @@ impl MuseLiveTurn {
 /// clears the rest.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ClaudeLiveTurn {
-    assembler: claude_codes::io::StreamAssembler,
+    assembler: crate::claude_adapter::StreamAssembler,
     /// Secret redaction replaced delta text (it can't match secrets split
     /// across chunks), so live blocks hold no text; show a placeholder.
     pub(crate) masked: bool,
@@ -169,12 +169,12 @@ pub(crate) struct ClaudeLiveTurn {
 impl ClaudeLiveTurn {
     /// Apply an ephemeral payload. Returns true when the live view changed.
     pub(crate) fn push(&mut self, payload: serde_json::Value) -> bool {
-        let Ok(mut output) = serde_json::from_value::<shared::ClaudeOutput>(payload) else {
+        let Ok(mut output) = crate::claude_adapter::decode_output(payload) else {
             return false;
         };
-        if let shared::ClaudeOutput::StreamEvent(frame) = &mut output {
-            if let claude_codes::io::StreamEvent::ContentBlockDelta(delta) = &mut frame.event {
-                use claude_codes::io::ContentDelta;
+        if let crate::claude_adapter::ClaudeOutput::StreamEvent(frame) = &mut output {
+            if let crate::claude_adapter::StreamEvent::ContentBlockDelta(delta) = &mut frame.event {
+                use crate::claude_adapter::ContentDelta;
                 let text = match &mut delta.delta {
                     ContentDelta::Text(d) => Some(&mut d.text),
                     ContentDelta::Thinking(d) => Some(&mut d.thinking),
@@ -193,7 +193,7 @@ impl ClaudeLiveTurn {
     /// Apply a durable frame (`assistant` finalizes, `result` clears).
     /// Returns true when the live view changed.
     pub(crate) fn observe_durable(&mut self, content: &str) -> bool {
-        let Ok(output) = serde_json::from_str::<shared::ClaudeOutput>(content) else {
+        let Ok(output) = crate::claude_adapter::parse_output(content) else {
             return false;
         };
         let changed = self.assembler.ingest(&output);
@@ -203,7 +203,9 @@ impl ClaudeLiveTurn {
         changed
     }
 
-    pub(crate) fn live_messages(&self) -> impl Iterator<Item = &claude_codes::io::LiveMessage> {
+    pub(crate) fn live_messages(
+        &self,
+    ) -> impl Iterator<Item = &crate::claude_adapter::LiveMessage> {
         self.assembler.live_messages()
     }
 }
@@ -474,7 +476,7 @@ mod tests {
     fn live_claude_text(live: &ClaudeLiveTurn) -> Option<String> {
         let message = live.live_messages().next()?;
         match &message.live_blocks().next()?.1.content {
-            claude_codes::io::LiveContent::Text { text, .. } => Some(text.clone()),
+            crate::claude_adapter::LiveContent::Text { text, .. } => Some(text.clone()),
             _ => None,
         }
     }

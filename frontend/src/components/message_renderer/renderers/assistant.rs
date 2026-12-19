@@ -7,12 +7,12 @@ use super::tools::{
     render_mcp_tool_use, render_server_tool_use, render_structured_block, render_unknown_block,
     render_web_search_result,
 };
+use crate::claude_adapter::AssistantUsage as UsageInfo;
 use crate::components::copy_button::CopyButton;
 use crate::components::expandable::ExpandableText;
 use crate::components::markdown::render_markdown_for_session;
 use crate::components::tool_renderers::render_tool_use;
 use crate::utils;
-use shared::AssistantUsage as UsageInfo;
 use uuid::Uuid;
 use yew::prelude::*;
 
@@ -215,11 +215,11 @@ pub fn render_assistant_message(
 /// to sit at the end of the reply's group body. Empty when nothing visible
 /// is streaming yet.
 pub fn render_live_assistant_parts(
-    live: &claude_codes::io::LiveMessage,
+    live: &crate::claude_adapter::LiveMessage,
     masked: bool,
     session_id: Uuid,
 ) -> Vec<Html> {
-    use claude_codes::io::LiveContent;
+    use crate::claude_adapter::LiveContent;
     // Bodyless thinking is already represented by the purple token chip.
     live.live_blocks().filter(|(_, block)| {
         !matches!(&block.content, LiveContent::Thinking { thinking, .. } if !utils::is_non_blank(thinking))
@@ -272,14 +272,14 @@ pub fn render_live_assistant_parts(
 
 /// The header label a live message's durable frames will carry, once its
 /// `message_start` has named the model.
-pub fn live_assistant_label(live: &claude_codes::io::LiveMessage) -> Option<String> {
+pub fn live_assistant_label(live: &crate::claude_adapter::LiveMessage) -> Option<String> {
     live.model.as_deref().map(assistant_label)
 }
 
 /// A live Claude message with no reply group to join (the first message of
 /// a turn): the same card markup the group will have once it is durable.
 pub fn render_live_assistant(
-    live: &claude_codes::io::LiveMessage,
+    live: &crate::claude_adapter::LiveMessage,
     masked: bool,
     session_id: Uuid,
 ) -> Html {

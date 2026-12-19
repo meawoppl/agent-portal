@@ -1,4 +1,5 @@
 mod browser_protocol;
+mod claude_adapter;
 mod components;
 mod dashboard_rpc;
 mod federation;

@@ -140,7 +140,7 @@ pub struct FallbackModel {
     pub model: String,
 }
 
-use claude_codes::io::ImageSource;
+use crate::claude_adapter::ImageSource;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ToolResultContent {
@@ -209,7 +209,7 @@ pub struct MessageContent {
     pub content: Vec<ContentBlock>,
 }
 
-use claude_codes::io::{ApiErrorParams, AssistantUsage, ToolResultMeta};
+use crate::claude_adapter::{ApiErrorParams, AssistantUsage, ToolResultMeta};
 impl UserMessage {
     pub fn tool_use_result_as<T: serde::de::DeserializeOwned>(
         &self,

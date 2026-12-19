@@ -8,10 +8,13 @@ pub(crate) struct TaskReport<'a> {
 }
 
 impl<'a> TaskReport<'a> {
-    pub fn from_notification(message: &'a shared::TaskNotificationMessage) -> Self {
+    pub fn from_notification(message: &'a crate::claude_adapter::TaskNotificationMessage) -> Self {
         let handback = message.handback.as_ref();
         let report = message.handback_report.as_ref();
-        let withheld = matches!(handback, Some(claude_codes::TaskHandback::Withheld));
+        let withheld = matches!(
+            handback,
+            Some(crate::claude_adapter::TaskHandback::Withheld)
+        );
         Self {
             text: if withheld {
                 None
@@ -24,10 +27,10 @@ impl<'a> TaskReport<'a> {
             },
             warning: report.and_then(|report| report.warning.as_deref()),
             label: handback.map(|kind| match kind {
-                claude_codes::TaskHandback::Send => "Report delivered",
-                claude_codes::TaskHandback::Flagged => "Report flagged",
-                claude_codes::TaskHandback::Withheld => "Report withheld",
-                claude_codes::TaskHandback::Unknown(_) => "Report status unknown",
+                crate::claude_adapter::TaskHandback::Send => "Report delivered",
+                crate::claude_adapter::TaskHandback::Flagged => "Report flagged",
+                crate::claude_adapter::TaskHandback::Withheld => "Report withheld",
+                crate::claude_adapter::TaskHandback::Unknown(_) => "Report status unknown",
             }),
         }
     }
@@ -37,15 +40,15 @@ impl<'a> TaskReport<'a> {
 mod tests {
     use super::*;
 
-    fn notification() -> shared::TaskNotificationMessage {
+    fn notification() -> crate::claude_adapter::TaskNotificationMessage {
         serde_json::from_str(r#"{"session_id":"session","task_id":"task","status":"completed","summary":"private model notes"}"#).unwrap()
     }
 
     #[test]
     fn handback_uses_user_text_and_warning_instead_of_model_notes() {
         let mut message = notification();
-        message.handback = Some(claude_codes::TaskHandback::Flagged);
-        message.handback_report = Some(claude_codes::HandbackReport {
+        message.handback = Some(crate::claude_adapter::TaskHandback::Flagged);
+        message.handback_report = Some(crate::claude_adapter::HandbackReport {
             text: "user report".into(),
             warning: Some("Security review warning".into()),
             tool_use_id: Some("toolu_handback".into()),
@@ -60,15 +63,15 @@ mod tests {
     fn withheld_and_missing_reports_never_expose_model_only_summary() {
         let mut message = notification();
         for kind in [
-            claude_codes::TaskHandback::Withheld,
-            claude_codes::TaskHandback::Send,
-            claude_codes::TaskHandback::Unknown("future".into()),
+            crate::claude_adapter::TaskHandback::Withheld,
+            crate::claude_adapter::TaskHandback::Send,
+            crate::claude_adapter::TaskHandback::Unknown("future".into()),
         ] {
             message.handback = Some(kind);
             assert_eq!(TaskReport::from_notification(&message).text, None);
         }
-        message.handback = Some(claude_codes::TaskHandback::Withheld);
-        message.handback_report = Some(claude_codes::HandbackReport {
+        message.handback = Some(crate::claude_adapter::TaskHandback::Withheld);
+        message.handback_report = Some(crate::claude_adapter::HandbackReport {
             text: "must not expose a withheld report".into(),
             warning: Some("Report withheld by review".into()),
             tool_use_id: None,

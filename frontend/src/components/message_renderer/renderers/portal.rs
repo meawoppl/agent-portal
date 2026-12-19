@@ -74,11 +74,11 @@ fn render_portal_content(
             file_size,
             source_type,
         } => {
-            let source = shared::ImageSource {
-                source_type: shared::ImageSourceType::from(
+            let source = crate::claude_adapter::ImageSource {
+                source_type: crate::claude_adapter::ImageSourceType::from(
                     source_type.as_deref().unwrap_or("base64"),
                 ),
-                media_type: shared::MediaType::from(media_type.as_str()),
+                media_type: crate::claude_adapter::MediaType::from(media_type.as_str()),
                 data: data.clone(),
             };
             let filename = file_path

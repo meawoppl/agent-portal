@@ -301,7 +301,7 @@ fn claude_command_lifecycle_is_typed_not_raw_json() {
     assert!(matches!(
         ClaudeMessage::parse(json),
         Ok(ClaudeMessage::CommandLifecycle(message))
-            if message.state == shared::CommandLifecycleState::Completed
+            if message.state == crate::claude_adapter::CommandLifecycleState::Completed
     ));
     assert_eq!(
         AgentFrameRegistry::parse(json, shared::AgentType::Claude).kind(),
