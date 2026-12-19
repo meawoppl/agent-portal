@@ -78,6 +78,9 @@ impl SessionManager {
         if !matches!(msg, ServerToClient::Ephemeral { .. }) {
             let _ = self.follow_wakes.send(*session_key);
         }
+        if super::attention_push::affects_attention(&msg) {
+            self.invalidate_attention(*session_key);
+        }
         fanout_to_clients(&self.web_clients, session_key, msg);
     }
 

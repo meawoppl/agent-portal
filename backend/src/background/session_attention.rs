@@ -3,41 +3,72 @@ use shared::api::SessionAttention;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-/// How often connected users' attention is read again. A snapshot is sent
-/// only when it differs from the last one that user was sent.
-const ATTENTION_SWEEP: std::time::Duration = std::time::Duration::from_secs(2);
+use std::time::Duration;
+
+/// How long to gather further invalidations after the first one wakes the
+/// watcher, so a burst of frames costs one read.
+const ATTENTION_COALESCE: Duration = Duration::from_millis(250);
+
+/// The least time between two invalidation-driven reads. A session in a busy
+/// turn persists frames continuously, and its members are re-read at most
+/// this often.
+const ATTENTION_MIN_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How often every connected user is re-read regardless of invalidations.
+/// This catches changes no write announces (an approval request expiring, a
+/// session paused) and any invalidation a future write path forgets.
+const ATTENTION_RECOVERY: Duration = Duration::from_secs(30);
 
 /// Push each connected user's attention rows over their user channel, so
 /// browsers need not poll `GET /api/session-attention`.
 ///
+/// Reads are driven by writes. `SessionManager::invalidate_attention` marks a
+/// session dirty (every persisted session frame, proxy connect and disconnect,
+/// and read receipts do), and only that session's connected members are read
+/// again. A user with no activity costs one read per `ATTENTION_RECOVERY`.
+///
 /// This task is the only sender of `ServerToClient::SessionAttention`. A
 /// socket therefore receives snapshots in the order they were read, and the
 /// newest one it holds is always current. A socket that sends `Hello` asks for
-/// a snapshot through `SessionManager::request_attention_snapshot`, which
-/// wakes this task early.
+/// a snapshot through `SessionManager::request_attention_snapshot`.
 pub async fn watch_session_attention(state: Arc<AppState>) {
     let mut previous: HashMap<Uuid, Vec<SessionAttention>> = HashMap::new();
     let mut owed: HashSet<Uuid> = HashSet::new();
-    let mut interval = tokio::time::interval(ATTENTION_SWEEP);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut dirty: HashSet<Uuid> = HashSet::new();
+    let mut recovery = tokio::time::interval(ATTENTION_RECOVERY);
+    recovery.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        tokio::select! {
-            _ = interval.tick() => {}
-            _ = state.session_manager.attention_requested() => {}
+        let full = tokio::select! {
+            _ = recovery.tick() => true,
+            _ = state.session_manager.attention_requested() => false,
+        };
+        if !full {
+            tokio::time::sleep(ATTENTION_COALESCE).await;
         }
-        // Take requests before reading, so a request made during the read is
-        // answered by the next sweep rather than lost.
+        // Take queued work before reading, so work queued during the read is
+        // answered by the next pass rather than lost.
         owed.extend(state.session_manager.take_attention_resyncs());
+        dirty.extend(state.session_manager.take_attention_invalidations());
         let users = state.session_manager.get_all_user_ids();
         previous.retain(|user, _| users.contains(user));
         owed.retain(|user| users.contains(user));
         if users.is_empty() {
+            dirty.clear();
+            continue;
+        }
+        if !full && owed.is_empty() && dirty.is_empty() {
             continue;
         }
         let reader = state.clone();
+        let (wanted, sessions) = (owed.clone(), dirty.iter().copied().collect::<Vec<_>>());
         let result = state
             .with_db(move |conn| {
-                users
+                let targets = if full {
+                    users
+                } else {
+                    affected_users(conn, users, wanted, sessions)?
+                };
+                targets
                     .into_iter()
                     .map(|user| {
                         crate::handlers::attention::attention_for_user(&reader, conn, user)
@@ -55,13 +86,42 @@ pub async fn watch_session_attention(state: Arc<AppState>) {
                     );
                 }
                 owed.clear();
+                dirty.clear();
             }
             Err(error) => tracing::warn!(
                 "{}: attention query failed: {error:?}",
                 crate::markers::SESSION_ATTENTION_WATCH_FAILED
             ),
         }
+        if !full {
+            tokio::time::sleep(ATTENTION_MIN_INTERVAL - ATTENTION_COALESCE).await;
+        }
     }
+}
+
+/// The connected users to read again: those owed a snapshot, and connected
+/// members of the dirty sessions.
+fn affected_users(
+    conn: &mut crate::db::DbConnection,
+    connected: Vec<Uuid>,
+    owed: HashSet<Uuid>,
+    dirty: Vec<Uuid>,
+) -> Result<Vec<Uuid>, crate::errors::AppError> {
+    use crate::schema::session_members;
+    use diesel::prelude::*;
+
+    let mut users = owed;
+    if !dirty.is_empty() {
+        users.extend(
+            session_members::table
+                .filter(session_members::session_id.eq_any(dirty))
+                .filter(session_members::user_id.eq_any(connected))
+                .select(session_members::user_id)
+                .distinct()
+                .load::<Uuid>(conn)?,
+        );
+    }
+    Ok(users.into_iter().collect())
 }
 
 /// The snapshots to send after a sweep: users whose rows changed, and users
