@@ -77,7 +77,7 @@ pub fn spawn_periodic<S, F, Fut>(
     f: F,
 ) where
     S: Send + Sync + 'static,
-    F: Fn(Arc<S>) -> Fut + Send + 'static,
+    F: Fn(Arc<S>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
     let name = name.to_string();
