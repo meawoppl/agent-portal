@@ -879,7 +879,7 @@ async fn attention_is_pushed_on_hello_and_on_change_only_to_capable_browsers() {
 
 #[tokio::test]
 async fn browser_subscriptions_isolate_replay_commands_revocation_and_unsubscribe() {
-    use backend::schema::session_members;
+    use backend::schema::{session_members, sessions};
     use diesel::prelude::*;
     use uuid::Uuid;
     if std::env::var("DATABASE_URL").is_err() {
@@ -902,6 +902,45 @@ async fn browser_subscriptions_isolate_replay_commands_revocation_and_unsubscrib
     let (a_id, b_id, denied_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let mut proxy_a = register(a.clone()).await;
     let mut proxy_b = register(b.clone()).await;
+
+    // The dev browser owns A, and edits B on behalf of another owner.
+    let editor_id = {
+        let mut conn = test_pool().get().unwrap();
+        let editor = sessions::table
+            .find(b.session_id)
+            .select(sessions::user_id)
+            .first::<Uuid>(&mut conn)
+            .unwrap();
+        let owner: Uuid = diesel::insert_into(backend::schema::users::table)
+            .values(
+                backend::schema::users::email
+                    .eq(format!("mux-owner-{}@example.invalid", Uuid::new_v4())),
+            )
+            .returning(backend::schema::users::id)
+            .get_result(&mut conn)
+            .unwrap();
+        diesel::update(sessions::table.find(b.session_id))
+            .set(sessions::user_id.eq(owner))
+            .execute(&mut conn)
+            .unwrap();
+        diesel::update(
+            session_members::table
+                .filter(session_members::session_id.eq(b.session_id))
+                .filter(session_members::user_id.eq(editor)),
+        )
+        .set(session_members::role.eq("editor"))
+        .execute(&mut conn)
+        .unwrap();
+        diesel::insert_into(session_members::table)
+            .values(backend::models::NewSessionMember {
+                session_id: b.session_id,
+                user_id: owner,
+                role: "owner".into(),
+            })
+            .execute(&mut conn)
+            .unwrap();
+        editor
+    };
 
     async fn output(
         proxy: &mut ws_bridge::native_client::Connection<SessionEndpoint>,
@@ -1014,12 +1053,50 @@ async fn browser_subscriptions_isolate_replay_commands_revocation_and_unsubscrib
     })
     .await;
 
-    // Remove B's membership, then publish new private output. Its stream
-    // must end without forwarding the output, while A stays usable.
-    diesel::delete(session_members::table.filter(session_members::session_id.eq(b.session_id)))
+    // The same subscribed browser loses mutator authority, but keeps read
+    // access. The addressed input rejection must reach B's caller.
+    let member = session_members::table
+        .filter(session_members::session_id.eq(b.session_id))
+        .filter(session_members::user_id.eq(editor_id));
+    diesel::update(member)
+        .set(session_members::role.eq("viewer"))
         .execute(&mut test_pool().get().unwrap())
         .unwrap();
-    output(&mut proxy_b, 2, "revoked B").await;
+    let denied_input = Uuid::new_v4();
+    browser
+        .send(ClientToServer::Session {
+            subscription_id: b_id,
+            message: Box::new(ClientToServer::AgentInput {
+                content: serde_json::Value::String("viewer input must stay unsent".into()),
+                send_mode: None,
+                reasoning_effort: None,
+                client_msg_id: Some(denied_input),
+            }),
+        })
+        .await
+        .unwrap();
+    let result = receive::<ClientEndpoint>(&mut browser, |frame| matches!(frame,
+        ServerToClient::Session { subscription_id, message } if *subscription_id == b_id &&
+        matches!(message.as_ref(), ServerToClient::InputProgress { client_msg_id, .. } if *client_msg_id == denied_input)
+    )).await;
+    assert!(
+        matches!(result, ServerToClient::Session { message, .. } if matches!(*message,
+        ServerToClient::InputProgress { stage: InputDeliveryStage::Failed, .. }))
+    );
+    output(&mut proxy_b, 2, "viewer B").await;
+    receive::<ClientEndpoint>(&mut browser, |frame| {
+        matches!(frame,
+            ServerToClient::Session { subscription_id, message } if *subscription_id == b_id &&
+            matches!(message.as_ref(), ServerToClient::AgentOutput { .. })
+        )
+    })
+    .await;
+
+    // Removing B's membership ends only that stream and withholds new output.
+    diesel::delete(member)
+        .execute(&mut test_pool().get().unwrap())
+        .unwrap();
+    output(&mut proxy_b, 3, "revoked B").await;
     loop {
         match receive::<ClientEndpoint>(&mut browser, |_| true).await {
             ServerToClient::SubscriptionEnded {
