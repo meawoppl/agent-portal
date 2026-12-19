@@ -698,6 +698,10 @@ mod tests {
             expiry.and_utc() <= chrono::DateTime::parse_from_rfc3339(&grant.expires_at).unwrap()
         );
         set_policy(&mut conn, FederationPolicy::Off);
+        assert!(new_auth
+            .authorize_off_thread(&state, TokenScope::Read)
+            .await
+            .is_err());
         assert!(credentials::refresh(
             State(state.clone()),
             Some(axum::Extension(new_auth.clone()))
@@ -721,11 +725,15 @@ mod tests {
         credentials::revoke(
             State(state.clone()),
             crate::auth::CurrentUserId(user.id),
-            Some(axum::Extension(new_auth)),
+            Some(axum::Extension(new_auth.clone())),
             axum::extract::Path(grant.id),
         )
         .await
         .unwrap();
+        assert!(new_auth
+            .authorize_off_thread(&state, TokenScope::Read)
+            .await
+            .is_err());
         assert!(super::super::authenticate(
             &state,
             &mut conn,
