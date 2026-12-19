@@ -182,8 +182,9 @@ pub mod plugin_manifest;
 pub use api::{
     format_bytes_short, requires_fresh_human_decision, AgentSessionInfo, AgentSessionsResponse,
     CodexPermissionInput, ErrorMessage, LaunchSpec, ModelUsage, ModelUsageEntry,
-    NetworkApprovalContext, SendAgentMessageRequest, SendAgentMessageResponse, ServiceKind,
-    ServiceStats, SystemSample, TurnMetrics, TurnMetricsResponse, WorktreeMode,
+    NetworkApprovalContext, PermissionSuggestion, SendAgentMessageRequest,
+    SendAgentMessageResponse, ServiceKind, ServiceStats, SystemSample, TurnMetrics,
+    TurnMetricsResponse, WorktreeMode,
 };
 pub use local_frame::{LocalFrame, UserFrame, ERROR_MESSAGE_TYPE};
 
@@ -198,9 +199,7 @@ pub fn default_backend_url() -> &'static str {
 }
 
 // Native consumers still read Claude output and use the shared compaction classifier.
-pub use claude_codes::io::{
-    AssistantMessage, PermissionSuggestion, ResultMessage, SystemMessage, SystemSubtype,
-};
+pub use claude_codes::io::{AssistantMessage, ResultMessage, SystemMessage, SystemSubtype};
 pub use claude_codes::ClaudeOutput;
 
 /// Returns true when a system message marks the END of a context compaction.

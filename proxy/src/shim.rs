@@ -20,14 +20,16 @@ use crate::session::{
 use anyhow::Result;
 use claude_codes::io::{
     ContentBlock, ControlRequestPayload, ControlResponse, ControlResponseMessage,
-    ControlResponsePayload, PermissionResult, UserMessage,
+    ControlResponsePayload, UserMessage,
 };
 use claude_codes::{ClaudeInput, ClaudeOutput};
 use claude_session_lib::{
-    add_portal_tool_reminders, claude_cli_args, claude_supports_prompt_suggestions,
+    add_portal_tool_reminders, claude_cli_args, claude_control_response,
+    claude_supports_prompt_suggestions,
 };
 use session_lib::git_metadata::get_git_branch;
 use session_lib::output_buffer::PendingOutputBuffer;
+use session_lib::PermissionDecision;
 use shared::ProxyToServer;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -364,25 +366,37 @@ async fn run_shim_loop(
                     debug!("Tracking permission request: {}", req.request_id);
 
                     if let ControlRequestPayload::CanUseTool(tool_req) = req.request {
+                        // Suggestions come from the raw line so every key and
+                        // update type Claude sent survives.
+                        let permission_suggestions = serde_json::from_str(&line)
+                            .map(|raw| {
+                                shared::PermissionSuggestion::from_claude_control_request(&raw)
+                            })
+                            .unwrap_or_default();
                         let _ = perm_request_tx.send(ProxyToServer::PermissionRequest {
                             request_id: req.request_id,
                             tool_name: tool_req.tool_name,
                             input: tool_req.input,
-                            permission_suggestions: tool_req.permission_suggestions,
+                            permission_suggestions,
                         });
                     }
                     continue;
                 }
+                // Claude withdrew a prompt: stop treating it as pending and tell
+                // the portal to dismiss the card, as the managed session does.
+                // The frame is control state, not transcript output.
+                Some(ClaudeOutput::ControlCancelRequest(cancel)) => {
+                    permissions_for_reader
+                        .lock()
+                        .await
+                        .cancel(&cancel.request_id);
+                    let _ = perm_request_tx.send(ProxyToServer::PermissionCancelled {
+                        request_id: cancel.request_id,
+                    });
+                    continue;
+                }
                 // Other typed variants: buffer and forward to portal as raw Value.
                 Some(output) => {
-                    // Claude withdrew a prompt: stop treating it as pending. The
-                    // frame still goes to the portal, which dismisses the card.
-                    if let ClaudeOutput::ControlCancelRequest(cancel) = &output {
-                        permissions_for_reader
-                            .lock()
-                            .await
-                            .cancel(&cancel.request_id);
-                    }
                     let value = match serde_json::to_value(&output) {
                         Ok(v) => v,
                         Err(e) => {
@@ -811,7 +825,7 @@ async fn run_shim_connection(
                 }
             }
 
-            // Permission request from claude → send as typed PermissionRequest
+            // Permission request or cancellation from claude → send as typed frame
             Some(perm_msg) = perm_request_rx.recv() => {
                 let mut ws = ws_write.lock().await;
                 if let Err(e) = ws.send(perm_msg).await {
@@ -946,38 +960,24 @@ fn interrupt_control_request_line() -> Result<String, serde_json::Error> {
     serde_json::to_string(&input)
 }
 
-/// Build a ControlResponse from a portal PermissionResponse.
-/// Mirrors the logic in session.rs run_main_loop's permission handling.
+/// Build a ControlResponse from a portal PermissionResponse with the same
+/// mapping the managed Claude session uses.
 fn build_control_response(perm: &PermissionResponseData) -> ControlResponse {
-    use claude_codes::io::Permission;
-
-    let input_value = perm
-        .input
-        .clone()
-        .unwrap_or(serde_json::Value::Object(Default::default()));
-
-    if perm.allow {
-        let permissions: Vec<Permission> = perm
-            .permissions
-            .iter()
-            .map(Permission::from_suggestion)
-            .collect();
-
-        if permissions.is_empty() {
-            ControlResponse::from_result(&perm.request_id, PermissionResult::allow(input_value))
-        } else {
-            ControlResponse::from_result(
-                &perm.request_id,
-                PermissionResult::allow_with_typed_permissions(input_value, permissions),
-            )
-        }
-    } else {
-        let reason = perm
-            .reason
-            .clone()
-            .unwrap_or_else(|| "User denied".to_string());
-        ControlResponse::from_result(&perm.request_id, PermissionResult::deny(reason))
-    }
+    claude_control_response(
+        &perm.request_id,
+        PermissionDecision {
+            human_decision: perm.human_decision,
+            allow: perm.allow,
+            modified_input: perm.input.clone(),
+            remember: perm
+                .permissions
+                .iter()
+                .cloned()
+                .map(serde_json::Value::from)
+                .collect(),
+            reason: perm.reason.clone(),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1031,6 +1031,31 @@ mod tests {
         tracker.cancel("r1");
         assert!(tracker.pending.is_empty());
         assert_eq!(tracker.answer("r1"), Answer::Duplicate);
+    }
+
+    /// "Always allow" returns Claude's suggestions verbatim, including the
+    /// whole-tool rule (no `ruleContent`) and `addDirectories` update the
+    /// old `Permission::from_suggestion` conversion dropped.
+    #[test]
+    fn remembered_suggestions_are_returned_verbatim() {
+        let suggestions = serde_json::json!([
+            {"type": "addRules", "rules": [{"toolName": "Bash"}],
+             "behavior": "allow", "destination": "localSettings"},
+            {"type": "addDirectories", "directories": ["/tmp"], "destination": "session"}
+        ]);
+        let perm = PermissionResponseData {
+            human_decision: None,
+            request_id: "r1".to_string(),
+            allow: true,
+            input: Some(serde_json::json!({"command": "ls"})),
+            permissions: serde_json::from_value(suggestions.clone()).unwrap(),
+            reason: None,
+        };
+        let response = serde_json::to_value(build_control_response(&perm)).unwrap();
+        let result = &response["response"]["response"];
+        assert_eq!(result["behavior"], "allow");
+        assert_eq!(result["updatedInput"], serde_json::json!({"command": "ls"}));
+        assert_eq!(result["updatedPermissions"], suggestions);
     }
 
     /// Long sessions must not grow the tracker without bound (#2719).

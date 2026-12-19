@@ -10,7 +10,6 @@ use tracing::{debug, warn};
 use crate::agent::Agent;
 use crate::io::PermissionResponse as LibPermissionResponse;
 use crate::session::Session;
-use claude_codes::Permission;
 
 use super::PermissionResponseData;
 
@@ -32,17 +31,7 @@ pub async fn handle_permission_response<A: Agent>(
         let input = perm_response
             .input
             .unwrap_or(serde_json::Value::Object(Default::default()));
-        let permissions: Vec<Permission> = perm_response
-            .permissions
-            .iter()
-            .map(Permission::from_suggestion)
-            .collect();
-
-        if permissions.is_empty() {
-            LibPermissionResponse::allow_with_input(input)
-        } else {
-            LibPermissionResponse::allow_with_input_and_remember(input, permissions)
-        }
+        LibPermissionResponse::allow_with_input_and_remember(input, perm_response.permissions)
     } else {
         let reason = perm_response
             .reason

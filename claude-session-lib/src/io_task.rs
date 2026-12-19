@@ -33,11 +33,10 @@ use crate::strings::is_non_blank;
 
 /// Build a Claude `ControlResponse` from a neutral [`PermissionDecision`].
 ///
-/// Mirrors the allow/deny/remember mapping the generic `Session` used to do
-/// inline; it now lives at the Claude edge since the I/O task owns the typed
-/// client (#1165 item 2, phase A slice 2). `decision.remember` is opaque JSON
-/// (serialized `claude_codes::Permission`s) — the Value-based allow handles it.
-fn claude_control_response(request_id: &str, decision: PermissionDecision) -> ControlResponse {
+/// The one allow/deny/remember mapping for Claude, used by the managed I/O
+/// task and the VS Code shim. `decision.remember` holds Claude's own
+/// suggestion objects and goes back verbatim as `updatedPermissions`.
+pub fn claude_control_response(request_id: &str, decision: PermissionDecision) -> ControlResponse {
     if decision.allow {
         let input_value = decision
             .modified_input
