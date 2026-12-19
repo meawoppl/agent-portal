@@ -43,7 +43,10 @@ pub(super) fn replay_history(
             session_id,
             replay_after,
             initial_replay_limit,
-            async |json| tx.send(Ok(json)).await.map_err(std::io::Error::other),
+            |json| {
+                let tx = tx.clone();
+                async move { tx.send(Ok(json)).await.map_err(std::io::Error::other) }
+            },
         )
         .await;
         if let Err(error) = result {
@@ -59,12 +62,12 @@ type ReplayRow = (
     Option<(Option<String>, Option<String>, String)>,
 );
 
-async fn stream_history_json(
+async fn stream_history_json<Fut: std::future::Future<Output = std::io::Result<()>>>(
     pool: &crate::db::DbPool,
     session_id: Uuid,
     replay_after: Option<String>,
     initial_replay_limit: i64,
-    mut send: impl AsyncFnMut(String) -> std::io::Result<()>,
+    mut send: impl FnMut(String) -> Fut,
 ) -> std::io::Result<()> {
     use crate::schema::{messages, users};
     let after = replay_after.as_deref().and_then(parse_iso_cursor);
@@ -197,11 +200,11 @@ async fn stream_history(
         .select(sessions::user_id)
         .first::<Uuid>(&mut pool.get().map_err(std::io::Error::other)?)
         .map_err(std::io::Error::other)?;
-    stream_history_json(pool, session_id, replay_after, limit, async |json| {
-        let sanitized =
-            super::web_client_socket::sanitize_history(pool, owner, Some(session_id), json)
-                .map_err(|_| std::io::Error::other("History redaction unavailable"))?;
-        send(serde_json::from_str(&sanitized).map_err(std::io::Error::other)?)
+    stream_history_json(pool, session_id, replay_after, limit, |json| {
+        let frame = super::web_client_socket::sanitize_history(pool, owner, Some(session_id), json)
+            .map_err(|_| std::io::Error::other("History redaction unavailable"))
+            .and_then(|sanitized| serde_json::from_str(&sanitized).map_err(std::io::Error::other));
+        std::future::ready(frame.and_then(&mut send))
     })
     .await
 }
@@ -332,9 +335,9 @@ mod replay_tests {
         };
         let after = stamps[0].format("%Y-%m-%dT%H:%M:%S%.6f").to_string();
         let mut batches = Vec::new();
-        super::stream_history_json(&pool, session.id, Some(after), 130, async |json| {
+        super::stream_history_json(&pool, session.id, Some(after), 130, |json| {
             batches.push(serde_json::from_str::<serde_json::Value>(&json).unwrap());
-            Ok(())
+            std::future::ready(Ok(()))
         })
         .await
         .unwrap();

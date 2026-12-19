@@ -168,6 +168,25 @@ impl LinkedAuth {
             .await
     }
 
+    /// Authorize a queued browser command after it has been admitted to
+    /// the blocking pool. An older decision cannot cross the admission wait.
+    pub(crate) async fn run_authorized_command<T: Send + 'static>(
+        &self,
+        state: &Arc<AppState>,
+        required: TokenScope,
+        command: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, AppError> {
+        let auth = self.clone();
+        let worker_state = state.clone();
+        state
+            .db_pool
+            .run_db_work(move || {
+                auth.authorize(&worker_state, required)?;
+                Ok(command())
+            })
+            .await?
+    }
+
     fn authorize_with_conn(
         &self,
         conn: &mut PgConnection,
