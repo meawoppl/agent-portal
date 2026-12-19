@@ -117,7 +117,7 @@ pub(crate) fn turn_error_details(
         codex_error_info: error
             .codex_error_info
             .as_ref()
-            .map(|code| serde_json::json!(code)),
+            .and_then(|code| serde_json::to_value(code).ok()),
         will_retry,
     }
 }
