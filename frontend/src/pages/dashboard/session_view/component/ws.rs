@@ -70,7 +70,11 @@ impl SessionView {
                     }
                 }
                 let buffer = self.messages.edit();
-                buffer.extend(messages);
+                for message in messages {
+                    if !super::super::helpers::already_rendered(buffer.iter(), &message) {
+                        buffer.push(message);
+                    }
+                }
                 deduplicate_secret_notices(buffer);
                 self.enforce_render_budget(ctx.props().session.agent_type);
                 // Set the reconnect-replay watermark to the server-assigned
@@ -326,6 +330,9 @@ impl SessionView {
         ctx: &Context<Self>,
         output: RenderedMessage,
     ) -> bool {
+        if super::super::helpers::already_rendered(self.messages.iter(), &output) {
+            return false;
+        }
         if output.secret_request_id().is_some_and(|id| {
             self.messages
                 .iter()

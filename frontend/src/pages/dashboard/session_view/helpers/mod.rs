@@ -12,10 +12,12 @@ mod activity;
 mod edit_stack;
 mod live_turns;
 mod pending_sends;
+mod replay_overlap;
 mod tool_progress;
 
 pub(crate) use activity::*;
 pub(crate) use edit_stack::*;
 pub(crate) use live_turns::*;
 pub(crate) use pending_sends::*;
+pub(crate) use replay_overlap::*;
 pub(crate) use tool_progress::*;
