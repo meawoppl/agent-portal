@@ -95,6 +95,9 @@ pub async fn update(
     let mut conn = state.conn()?;
     super::session_access::verify_session_reader(&mut conn, session, user)?;
     update_receipt(&mut conn, user, session, &req)?;
+    if req.seen_reply_id.is_some() || req.muted.is_some() {
+        state.session_manager.invalidate_attention(session);
+    }
     Ok(super::responses::EmptyResponse::NO_CONTENT)
 }
 

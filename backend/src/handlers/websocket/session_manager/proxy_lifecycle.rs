@@ -71,6 +71,7 @@ impl SessionManager {
             previous.sender.set_close_reason("superseded");
             previous.cancel.cancel();
         }
+        self.invalidate_attention(session_key.as_uuid());
         gen
     }
 
@@ -91,6 +92,7 @@ impl SessionManager {
         if let Some(connection) = removed {
             let _context = connection.log_span.enter();
             info!("Unregistering session: {}", session_key);
+            self.invalidate_attention(*session_key);
         } else if gen.is_some() {
             info!(
                 "Skipping stale unregister for session {} (superseded or already gone)",
