@@ -36,11 +36,10 @@ uuid = { workspace = true }
 
 # Time
 chrono = { workspace = true, features = ["std", "clock"] }
-chrono-tz = "0.10"
+chrono-tz = { workspace = true }
 
 # Cron expression parsing
 croner = "3"
-dirs = "6.0.0"
 portal-auth = { path = "../portal-auth" }
 session-lib = { path = "../session-lib" }
 claude-session-lib = { path = "../claude-session-lib" }
@@ -51,7 +50,7 @@ ws-bridge = { workspace = true, features = ["native-client"] }
 portal-update = { path = "../portal-update" }
 # rustls (not native-tls) so the released agent-portal binary doesn't link
 # against system libssl — see proxy/Cargo.toml.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
 tokio-util.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 directories = { workspace = true }

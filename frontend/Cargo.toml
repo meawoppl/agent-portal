@@ -120,7 +120,7 @@ chrono = { workspace = true, features = ["wasmbind"] }
 js-sys = "0.3.83"
 pulldown-cmark = { version = "0.13.0", default-features = false }
 ws-bridge = { workspace = true, features = ["yew-client"] }
-base64 = "0.22"
+base64 = { workspace = true }
 
 [lints]
 workspace = true

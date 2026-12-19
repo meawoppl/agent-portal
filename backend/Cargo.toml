@@ -34,8 +34,17 @@ toml = "0.8"
 
 # OAuth for Google authentication
 oauth2 = { workspace = true }
-# APNs requires TLS ALPN h2; native-tls alone does not advertise it.
-reqwest = { version = "0.12", features = ["json", "multipart", "native-tls-alpn"] }
+# The workspace entry disables reqwest's defaults; the backend keeps them
+# (native-tls, charset, http2, system-proxy). APNs requires TLS ALPN h2;
+# native-tls alone does not advertise it.
+reqwest = { workspace = true, features = [
+    "default-tls",
+    "charset",
+    "http2",
+    "system-proxy",
+    "multipart",
+    "native-tls-alpn",
+] }
 
 # Web Push transport (VAPID + RFC8291); sent over the reqwest client above.
 web-push = { workspace = true }
@@ -67,7 +76,7 @@ muse-codes = { workspace = true }
 
 # Time
 chrono = { workspace = true, features = ["std", "clock"] }
-chrono-tz = "0.10"
+chrono-tz = { workspace = true }
 croner = "3"
 
 # UUID
@@ -75,7 +84,7 @@ uuid = { workspace = true }
 
 
 # Secure random for session keys
-rand = "0.8"
+rand = { workspace = true }
 
 # JWT for proxy token authentication
 jsonwebtoken = "9.3"
@@ -100,7 +109,7 @@ memory-serve = "2.1"
 ws-bridge = { workspace = true, features = ["server"] }
 tower_governor = "0.8.0"
 governor = "0.10"
-base64 = "0.22.1"
+base64 = { workspace = true }
 hyper = { version = "1.10.1", features = ["client", "http1"] }
 hyper-util = { version = "0.1.20", features = ["tokio", "client-legacy", "http1"] }
 tower-service = "0.3"
