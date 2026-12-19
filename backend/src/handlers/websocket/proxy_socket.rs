@@ -16,6 +16,35 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+// A stripe covers the DB transition and the registry generation change.
+// Both paths already run on the blocking executor.
+fn lock_proxy_lifecycle(session_key: &str) -> std::sync::MutexGuard<'static, ()> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    const STRIPES: usize = 64;
+    static LOCKS: [std::sync::Mutex<()>; STRIPES] = [const { std::sync::Mutex::new(()) }; STRIPES];
+    let mut hash = DefaultHasher::new();
+    session_key.hash(&mut hash);
+    LOCKS[hash.finish() as usize % STRIPES]
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn mark_proxy_disconnected(
+    conn: &mut diesel::PgConnection,
+    session_id: Uuid,
+) -> QueryResult<Option<String>> {
+    use crate::schema::sessions;
+    diesel::update(
+        sessions::table
+            .find(session_id)
+            .filter(sessions::status.eq(SessionStatus::Active.as_str())),
+    )
+    .set(sessions::status.eq(SessionStatus::Disconnected.as_str()))
+    .returning(sessions::session_name)
+    .get_result(conn)
+    .optional()
+}
+
 #[tracing::instrument(
     skip_all,
     fields(user_id, session_name, session_id, computer, owner_id)
@@ -158,15 +187,6 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
         }
     }
 
-    // Cleanup — only if no newer connection has taken over this session.
-    // A reconnecting proxy may have already registered a new connection,
-    // in which case our generation will be stale and we must skip cleanup
-    // to avoid overwriting the new connection's state.
-    let is_stale = session_key
-        .as_ref()
-        .zip(connection_gen)
-        .is_some_and(|(key, gen)| !session_manager.is_current_connection(key, gen));
-
     // Close any port-forward tunnel streams opened on THIS connection before
     // awaiting send_task below: their relay tasks each hold a clone of `tx`,
     // so a stalled relay would otherwise keep the channel open and hang the
@@ -186,44 +206,34 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
 
     // Disconnect bookkeeping is synchronous DB work; see `run_blocking`.
     super::run_blocking(|| {
+        let _lifecycle = session_key.as_deref().map(lock_proxy_lifecycle);
+        let is_stale = session_key
+            .as_ref()
+            .zip(connection_gen)
+            .is_some_and(|(key, gen)| !session_manager.is_current_connection(key, gen));
         if !is_stale {
             if let Some(session_id) = db_session_id {
                 match db_pool.get() {
-                    Ok(mut conn) => {
-                        use crate::schema::sessions;
-                        // Read the prior status + name first so we only push on a
-                        // genuine active → disconnected drop (never a user-requested
-                        // stop, which is already Inactive) — mobile-apps plan §8.1.
-                        let prior: Option<(String, String)> = sessions::table
-                            .find(session_id)
-                            .select((sessions::status, sessions::session_name))
-                            .first::<(String, String)>(&mut conn)
-                            .ok();
-                        let updated = diesel::update(sessions::table.find(session_id))
-                            .set(sessions::status.eq(SessionStatus::Disconnected.as_str()))
-                            .execute(&mut conn);
-                        // The disconnected status is committed now, so every
-                        // member's refetch (the owner's included) reads it. The
-                        // launcher's own exit report can arrive before this.
-                        if matches!(updated, Ok(1)) {
+                    Ok(mut conn) => match mark_proxy_disconnected(&mut conn, session_id) {
+                        Ok(Some(session_name)) => {
                             super::member_status::notify_members_not_running(
                                 &session_manager,
                                 &mut conn,
                                 session_id,
                                 None,
                             );
+                            app_state.notifications.emit(
+                                crate::push::NotificationEvent::SessionDisconnected {
+                                    session_id,
+                                    session_name,
+                                },
+                            );
                         }
-                        if let Some((status, session_name)) = prior {
-                            if status == SessionStatus::Active.as_str() {
-                                app_state.notifications.emit(
-                                    crate::push::NotificationEvent::SessionDisconnected {
-                                        session_id,
-                                        session_name,
-                                    },
-                                );
-                            }
-                        }
-                    }
+                        Ok(None) => {}
+                        Err(e) => error!(
+                            "Failed to persist proxy disconnect for session {session_id}: {e}"
+                        ),
+                    },
                     Err(e) => {
                         error!(
                             "Failed to get database connection for session disconnect cleanup: {}",
@@ -363,6 +373,7 @@ fn handle_proxy_message(
                 scheduled_task_id,
                 claude_args: &claude_args,
             };
+            let lifecycle = lock_proxy_lifecycle(&key);
             let result = register_or_update_session(app_state, &params);
 
             // Data-plane ticket, minted only for proxies that advertise the
@@ -387,6 +398,7 @@ fn handle_proxy_message(
                 // registration, so the proxy still gets a response on
                 // failure even though we never registered the socket.
                 let gen = session_manager.register_session(key.clone(), tx.clone(), cancel.clone());
+                drop(lifecycle);
                 if let Some(id) = result.session_id {
                     super::permissions::retire_superseded_permissions(
                         session_manager,
@@ -998,5 +1010,51 @@ mod failure_reason_tests {
         let bounded = failure_reason(&long).unwrap();
         assert_eq!(bounded.chars().count(), MAX_FAILURE_REASON_CHARS);
         assert!(bounded.chars().all(|c| c == 'é'));
+    }
+}
+
+#[cfg(test)]
+mod disconnect_status_tests {
+    use super::*;
+    use crate::schema::sessions;
+
+    #[test]
+    fn replaced_session_cannot_be_resurrected_by_disconnect() {
+        let Some(pool) = crate::test_support::shared_pool() else {
+            return;
+        };
+        let mut conn = pool.get().unwrap();
+        conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
+            let user = crate::test_support::insert_user(conn, "proxy-disconnect");
+            let session = crate::test_support::insert_session(conn, user.id, "proxy-disconnect");
+            diesel::update(sessions::table.find(session.id))
+                .set(sessions::status.eq(SessionStatus::Replaced.as_str()))
+                .execute(conn)?;
+            assert_eq!(mark_proxy_disconnected(conn, session.id)?, None);
+            assert_eq!(
+                sessions::table
+                    .find(session.id)
+                    .select(sessions::status)
+                    .first::<String>(conn)?,
+                SessionStatus::Replaced.as_str()
+            );
+
+            diesel::update(sessions::table.find(session.id))
+                .set(sessions::status.eq(SessionStatus::Active.as_str()))
+                .execute(conn)?;
+            assert_eq!(
+                mark_proxy_disconnected(conn, session.id)?.as_deref(),
+                Some(session.session_name.as_str())
+            );
+            assert_eq!(mark_proxy_disconnected(conn, session.id)?, None);
+            assert_eq!(
+                sessions::table
+                    .find(session.id)
+                    .select(sessions::status)
+                    .first::<String>(conn)?,
+                SessionStatus::Disconnected.as_str()
+            );
+            Ok(())
+        });
     }
 }
