@@ -646,7 +646,7 @@ fn scheduled_terminal(agent_type: AgentType, content: &serde_json::Value) -> Opt
     let kind = content.get("type").and_then(serde_json::Value::as_str);
     match agent_type {
         AgentType::Claude if kind == Some("result") => {
-            let result = claude_codes::io::ResultMessage::deserialize(content).ok()?;
+            let result = crate::provider::claude::ResultDetails::decode(content).ok()?;
             if result.is_error {
                 let text = format!(
                     "{}\n{}",
@@ -723,7 +723,7 @@ fn maybe_schedule_overloaded_retry(
     let Some(result_created_at) = result_created_at else {
         return;
     };
-    let Ok(result) = claude_codes::io::ResultMessage::deserialize(content) else {
+    let Ok(result) = crate::provider::claude::ResultDetails::decode(content) else {
         return;
     };
     if !result.is_error {

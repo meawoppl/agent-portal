@@ -3,7 +3,7 @@ use shared::api::SessionActivityState;
 use shared::codex_errors::CodexLifecycleFrame;
 
 #[derive(Default, Debug)]
-pub(super) struct Lifecycle {
+pub(crate) struct Lifecycle {
     pub activity: Option<SessionActivityState>,
     pub kind: Option<&'static str>,
 }
@@ -22,7 +22,7 @@ impl Lifecycle {
     }
 }
 
-pub(super) fn classify(agent: &str, content: &str) -> Lifecycle {
+pub(crate) fn classify(agent: &str, content: &str) -> Lifecycle {
     use SessionActivityState::{Busy, Throttled};
     match agent {
         "claude" => {
