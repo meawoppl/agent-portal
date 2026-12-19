@@ -20,7 +20,7 @@ impl SessionManager {
     /// #1476). Newest first, capped at [`MAX_FORWARD_FAILURES`].
     pub fn record_forward_failure(&self, session_id: Uuid, port: u16, err: ForwardError) {
         let now = super::liveness::epoch_secs() as i64;
-        let mut entry = self.forward_failures.entry(session_id).or_default();
+        let mut entry = self.forward_failures.entry(session_id.into()).or_default();
         entry.push_front((now, err, port));
         entry.truncate(MAX_FORWARD_FAILURES);
     }
@@ -84,14 +84,16 @@ impl SessionManager {
         port: u16,
     ) -> oneshot::Receiver<ForwardStatusFields> {
         let (tx, rx) = oneshot::channel();
-        self.pending_forward_status.insert((session_id, port), tx);
+        self.pending_forward_status
+            .insert((session_id.into(), port), tx);
         rx
     }
 
     /// Drop a pending forward-status wait without resolving (send failure or
     /// timeout).
     pub fn cancel_forward_status(&self, session_id: Uuid, port: u16) {
-        self.pending_forward_status.remove(&(session_id, port));
+        self.pending_forward_status
+            .remove(&(session_id.into(), port));
     }
 
     /// Record a probe verdict for `(session, port)`. Returns `true` when the
@@ -106,9 +108,10 @@ impl SessionManager {
         listening: bool,
         process: Option<String>,
     ) -> bool {
-        let prev = self
-            .forward_health
-            .insert((session_id, port), ForwardHealth { listening, process });
+        let prev = self.forward_health.insert(
+            (session_id.into(), port),
+            ForwardHealth { listening, process },
+        );
         prev.map(|p| p.listening) != Some(listening)
     }
 
@@ -119,7 +122,7 @@ impl SessionManager {
     /// by the probe. Returns `true` when `listening` changed.
     pub fn note_forward_reachability(&self, session_id: Uuid, port: u16, listening: bool) -> bool {
         use dashmap::mapref::entry::Entry;
-        match self.forward_health.entry((session_id, port)) {
+        match self.forward_health.entry((session_id.into(), port)) {
             Entry::Occupied(mut e) => {
                 let changed = e.get().listening != listening;
                 e.get_mut().listening = listening;
@@ -139,14 +142,14 @@ impl SessionManager {
     /// probed it since it (re)connected.
     pub fn forward_health(&self, session_id: Uuid, port: u16) -> Option<ForwardHealth> {
         self.forward_health
-            .get(&(session_id, port))
+            .get(&(session_id.into(), port))
             .map(|entry| entry.clone())
     }
 
     /// Drop a cached verdict — called when a forward is revoked or re-pointed
     /// so the abandoned port's entry doesn't linger.
     pub fn forget_forward_health(&self, session_id: Uuid, port: u16) {
-        self.forward_health.remove(&(session_id, port));
+        self.forward_health.remove(&(session_id.into(), port));
     }
 
     /// Drop every cached verdict for `session_id` — called on proxy
@@ -156,7 +159,8 @@ impl SessionManager {
     /// actually changed.
     pub fn forget_forward_health_for_session(&self, session_id: Uuid) -> usize {
         let before = self.forward_health.len();
-        self.forward_health.retain(|(sid, _), _| *sid != session_id);
+        self.forward_health
+            .retain(|(sid, _), _| sid.as_uuid() != session_id);
         before - self.forward_health.len()
     }
 
@@ -166,7 +170,7 @@ impl SessionManager {
     pub fn complete_forward_status(&self, session_id: Uuid, status: ForwardStatusFields) -> bool {
         if let Some((_, tx)) = self
             .pending_forward_status
-            .remove(&(session_id, status.port))
+            .remove(&(session_id.into(), status.port))
         {
             let _ = tx.send(status);
             true

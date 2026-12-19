@@ -32,7 +32,7 @@ struct TunnelConnector {
 
 #[derive(Clone)]
 struct TunnelTarget {
-    session_key: String,
+    session_key: Uuid,
     generation: u64,
     port: u16,
 }
@@ -42,22 +42,9 @@ impl TunnelTarget {
         let authority = authority.strip_suffix(".tunnel.invalid")?;
         let (prefix, port) = authority.rsplit_once("-p")?;
         let (prefix, generation) = prefix.rsplit_once("-g")?;
-        let (session, key) = prefix.split_once("-k")?;
-        Uuid::parse_str(session.strip_prefix('s')?).ok()?;
-        if key.len() % 2 != 0 {
-            return None;
-        }
-        let bytes: Option<Vec<u8>> = key
-            .as_bytes()
-            .chunks_exact(2)
-            .map(|pair| {
-                std::str::from_utf8(pair)
-                    .ok()
-                    .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-            })
-            .collect();
+        let session_key = Uuid::parse_str(prefix.strip_prefix('s')?).ok()?;
         Some(Self {
-            session_key: String::from_utf8(bytes?).ok()?,
+            session_key,
             generation: generation.parse().ok()?,
             port: port.parse().ok()?,
         })
@@ -101,18 +88,13 @@ impl ForwardHttpClient {
     pub(crate) async fn request(
         &self,
         session_id: Uuid,
-        session_key: &str,
         generation: u64,
         port: u16,
         mut request: hyper::Request<Body>,
     ) -> Result<ForwardResponse, ForwardClientError> {
         // Encode the complete target into the authority instead of keeping a
         // process-lifetime map of every connection generation ever forwarded.
-        let key: String = session_key
-            .bytes()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let authority = format!("s{session_id}-k{key}-g{generation}-p{port}.tunnel.invalid");
+        let authority = format!("s{session_id}-g{generation}-p{port}.tunnel.invalid");
 
         let path = request
             .uri()
@@ -224,19 +206,14 @@ pub(crate) fn tunnel_error<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'
 mod tests {
     #[test]
     fn target_authorities_are_stateless_and_validate_generation() {
-        let authority = format!(
-            "s{}-k73657373696f6e2d6b6579-g42-p8080.tunnel.invalid",
-            uuid::Uuid::nil()
-        );
+        let authority = format!("s{}-g42-p8080.tunnel.invalid", uuid::Uuid::nil());
         let target = super::TunnelTarget::from_authority(&authority).unwrap();
-        assert_eq!(target.session_key, "session-key");
+        assert_eq!(target.session_key, uuid::Uuid::nil());
         assert_eq!(target.generation, 42);
         assert_eq!(target.port, 8080);
         assert!(super::TunnelTarget::from_authority("invalid").is_none());
         assert!(super::TunnelTarget::from_authority(&authority.replace("-g42", "-gno")).is_none());
-        assert!(
-            super::TunnelTarget::from_authority(&authority.replace("-k736", "-kZ36")).is_none()
-        );
+        assert!(super::TunnelTarget::from_authority(&authority.replace("s000", "sZZZ")).is_none());
     }
 
     use super::*;
@@ -257,7 +234,7 @@ mod tests {
         let manager = SessionManager::new();
         let (tx, mut rx) = super::super::websocket::conn_channel::<ServerToProxy>(64);
         let generation = manager.register_session(
-            super::super::websocket::SessionId::new("session-key"),
+            Uuid::nil().into(),
             tx,
             tokio_util::sync::CancellationToken::new(),
         );
@@ -301,7 +278,7 @@ mod tests {
 
         for _ in 0..2 {
             let response = client
-                .request(Uuid::nil(), "session-key", generation, 8080, request())
+                .request(Uuid::nil(), generation, 8080, request())
                 .await
                 .expect("forward request")
                 .response;
@@ -322,7 +299,7 @@ mod tests {
         let manager = SessionManager::new();
         let (tx, mut rx) = super::super::websocket::conn_channel::<ServerToProxy>(64);
         let generation = manager.register_session(
-            super::super::websocket::SessionId::new("session-key"),
+            Uuid::nil().into(),
             tx,
             tokio_util::sync::CancellationToken::new(),
         );
@@ -339,7 +316,7 @@ mod tests {
         });
 
         let error = client
-            .request(Uuid::nil(), "session-key", generation, 8080, request())
+            .request(Uuid::nil(), generation, 8080, request())
             .await
             .expect_err("request should be refused");
         assert!(matches!(
@@ -353,7 +330,7 @@ mod tests {
         let manager = SessionManager::new();
         let (tx, mut rx) = super::super::websocket::conn_channel::<ServerToProxy>(64);
         let generation = manager.register_session(
-            super::super::websocket::SessionId::new("session-key"),
+            Uuid::nil().into(),
             tx,
             tokio_util::sync::CancellationToken::new(),
         );
@@ -400,13 +377,7 @@ mod tests {
             .body(Body::empty())
             .expect("upgrade request");
         let mut response = client
-            .request(
-                Uuid::nil(),
-                "session-key",
-                generation,
-                8080,
-                upgrade_request,
-            )
+            .request(Uuid::nil(), generation, 8080, upgrade_request)
             .await
             .expect("forward request")
             .response;

@@ -42,7 +42,6 @@ pub struct RegistrationParams<'a> {
     pub resuming: bool,
     pub git_branch: &'a Option<String>,
     pub client_version: &'a Option<String>,
-    pub session_key: &'a str,
     pub replaces_session_id: Option<Uuid>,
     pub hostname: &'a str,
     pub launcher_id: Option<Uuid>,
@@ -288,7 +287,7 @@ pub fn register_or_update_session(
                 ) {
                     Ok(Some(request_id)) => {
                         app_state.session_manager.broadcast_to_web_clients(
-                            &super::SessionId::new(params.session_key.to_string()),
+                            &params.claude_session_id,
                             shared::ServerToClient::PermissionCancelled { request_id },
                         );
                     }
@@ -358,7 +357,7 @@ fn create_new_session(
         id: params.claude_session_id,
         user_id,
         session_name: params.session_name.to_string(),
-        session_key: params.session_key.to_string(),
+        session_key: params.claude_session_id.to_string(),
         working_directory: params.working_directory.to_string(),
         status: SessionStatus::Active.as_str().to_string(),
         git_branch: params.git_branch.clone(),
@@ -544,7 +543,6 @@ mod tests {
                 resuming: true,
                 git_branch: &child.git_branch,
                 client_version: &child.client_version,
-                session_key: &child.session_key,
                 replaces_session_id: None,
                 hostname: &child.hostname,
                 launcher_id: child.launcher_id,
@@ -603,7 +601,6 @@ mod tests {
                 resuming: true,
                 git_branch: &session.git_branch,
                 client_version: &session.client_version,
-                session_key: &session.session_key,
                 replaces_session_id: None,
                 hostname: &session.hostname,
                 launcher_id: session.launcher_id,

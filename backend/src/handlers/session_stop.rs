@@ -72,7 +72,7 @@ mod tests {
         let register = || {
             let (sender, receiver) = crate::handlers::websocket::conn_channel(8);
             state.session_manager.register_session(
-                session.id.to_string().into(),
+                session.id.into(),
                 sender,
                 CancellationToken::new(),
             );
@@ -131,11 +131,7 @@ mod tests {
         let session = insert_session(&mut conn, user.id, "stop-order");
         let manager = SessionManager::new();
         let (sender, mut receiver) = crate::handlers::websocket::conn_channel(8);
-        manager.register_session(
-            session.id.to_string().into(),
-            sender,
-            CancellationToken::new(),
-        );
+        manager.register_session(session.id.into(), sender, CancellationToken::new());
 
         // PostgreSQL rejects the UPDATE in an aborted transaction. No live
         // stop may escape when persistence fails.

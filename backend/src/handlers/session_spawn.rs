@@ -801,7 +801,7 @@ pub(crate) fn broadcast_notice(
     inserted: crate::models::Message,
 ) -> Result<(), SpawnFailure> {
     state.session_manager.broadcast_to_web_clients(
-        &parent.session_key,
+        &parent.id,
         shared::ServerToClient::AgentOutput {
             content: serde_json::from_str(&inserted.content)
                 .map_err(|e| AppError::Internal(e.to_string()))?,

@@ -15,7 +15,7 @@ impl SessionManager {
     /// Superseding a socket takes the same shard's write lock.
     pub(crate) fn with_permission_proxy<T>(
         &self,
-        key: &str,
+        key: &uuid::Uuid,
         expected_socket: Option<u64>,
         work: impl FnOnce(&ProxyConnection) -> T,
     ) -> Option<T> {
@@ -27,7 +27,7 @@ impl SessionManager {
     }
 
     /// Whether a proxy is currently registered for `session_key`.
-    pub fn is_proxy_connected(&self, session_key: &str) -> bool {
+    pub fn is_proxy_connected(&self, session_key: &uuid::Uuid) -> bool {
         self.sessions.contains_key(session_key)
     }
 
@@ -78,7 +78,7 @@ impl SessionManager {
     /// entry when it matches the current generation — preventing a stale
     /// connection's cleanup from removing a newer connection's registration.
     /// Pass `None` to force removal (e.g. admin delete).
-    pub fn unregister_session(&self, session_key: &str, gen: Option<u64>) {
+    pub fn unregister_session(&self, session_key: &uuid::Uuid, gen: Option<u64>) {
         let removed = match gen {
             // Atomic compare-and-remove under one shard lock (the previous
             // separate check-then-remove had a small TOCTOU window).
@@ -110,7 +110,7 @@ impl SessionManager {
     /// cancelled either way).
     pub(super) fn evict_dead_connection(
         &self,
-        session_key: &str,
+        session_key: &uuid::Uuid,
         gen: u64,
         cancel: &CancellationToken,
     ) -> bool {
@@ -138,7 +138,7 @@ impl SessionManager {
     /// Check whether the given generation is still the current connection for
     /// this session. Used by cleanup code to avoid overwriting a newer
     /// connection's DB status.
-    pub fn is_current_connection(&self, session_key: &str, gen: u64) -> bool {
+    pub fn is_current_connection(&self, session_key: &uuid::Uuid, gen: u64) -> bool {
         self.sessions
             .get(session_key)
             .is_none_or(|conn| conn.gen == gen)
@@ -147,7 +147,7 @@ impl SessionManager {
     /// The current connection generation for a session, if a proxy is
     /// registered. Used to bind a tunnel stream to the exact connection it
     /// was opened on.
-    pub fn current_connection_gen(&self, session_key: &str) -> Option<u64> {
+    pub fn current_connection_gen(&self, session_key: &uuid::Uuid) -> Option<u64> {
         self.sessions.get(session_key).map(|conn| conn.gen)
     }
 
@@ -155,11 +155,10 @@ impl SessionManager {
     /// The proxy will disconnect without attempting to reconnect.
     /// Returns true if the session was found and the message was sent.
     pub fn disconnect_session(&self, session_id: Uuid) -> bool {
-        let key = session_id.to_string();
         // Evicting send: a dead channel tears the stale entry down (and
         // closes the socket) instead of lingering half-registered.
         self.send_to_connected_session(
-            &key,
+            &session_id,
             ServerToProxy::SessionTerminated {
                 reason: "Session stopped by user".to_string(),
             },
@@ -167,18 +166,21 @@ impl SessionManager {
     }
 
     /// Return the set of session keys that currently have a registered proxy connection.
-    pub fn registered_session_keys(&self) -> Vec<SessionId> {
-        self.sessions.iter().map(|r| r.key().clone()).collect()
+    pub fn registered_session_keys(&self) -> Vec<uuid::Uuid> {
+        self.sessions.iter().map(|r| r.key().as_uuid()).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
+
+    const SESSION: uuid::Uuid = uuid::Uuid::from_u128(1);
+
     use super::super::test_support::make_heartbeat;
     use super::*;
 
-    fn register(mgr: &SessionManager, key: &str, sender: ProxySender) -> u64 {
-        mgr.register_session(key.into(), sender, CancellationToken::new())
+    fn register(mgr: &SessionManager, key: &uuid::Uuid, sender: ProxySender) -> u64 {
+        mgr.register_session((*key).into(), sender, CancellationToken::new())
     }
 
     #[test]
@@ -188,13 +190,13 @@ mod tests {
         let new = CancellationToken::new();
         let (old_tx, _old_rx) = crate::handlers::websocket::conn_channel(4);
         let (new_tx, _new_rx) = crate::handlers::websocket::conn_channel(4);
-        let old_gen = manager.register_session("same".into(), old_tx, old.clone());
-        manager.register_session("same".into(), new_tx, new.clone());
+        let old_gen = manager.register_session(SESSION.into(), old_tx, old.clone());
+        manager.register_session(SESSION.into(), new_tx, new.clone());
         assert!(old.is_cancelled());
         assert!(!new.is_cancelled());
-        manager.unregister_session("same", Some(old_gen));
+        manager.unregister_session(&SESSION, Some(old_gen));
         assert!(!new.is_cancelled());
-        assert!(manager.is_proxy_connected("same"));
+        assert!(manager.is_proxy_connected(&SESSION));
     }
 
     #[test]
@@ -202,9 +204,9 @@ mod tests {
         let mgr = SessionManager::new();
         let (tx, mut rx) = crate::handlers::websocket::conn_channel(64);
 
-        register(&mgr, "s1", tx);
+        register(&mgr, &SESSION, tx);
 
-        assert!(mgr.send_to_session("s1", make_heartbeat()));
+        assert!(mgr.send_to_session(&SESSION, make_heartbeat()));
 
         let msg = rx.try_recv().unwrap();
         assert!(matches!(msg, ServerToProxy::Heartbeat));
@@ -215,11 +217,11 @@ mod tests {
         let mgr = SessionManager::new();
         let (tx, _rx) = crate::handlers::websocket::conn_channel(64);
 
-        let gen = register(&mgr, "s1", tx);
-        assert!(mgr.sessions.contains_key("s1"));
+        let gen = register(&mgr, &SESSION, tx);
+        assert!(mgr.sessions.contains_key(&SESSION));
 
-        mgr.unregister_session("s1", Some(gen));
-        assert!(!mgr.sessions.contains_key("s1"));
+        mgr.unregister_session(&SESSION, Some(gen));
+        assert!(!mgr.sessions.contains_key(&SESSION));
     }
 
     #[test]
@@ -227,11 +229,11 @@ mod tests {
         let mgr = SessionManager::new();
         let (tx, _rx) = crate::handlers::websocket::conn_channel(64);
 
-        register(&mgr, "s1", tx);
-        assert!(mgr.sessions.contains_key("s1"));
+        register(&mgr, &SESSION, tx);
+        assert!(mgr.sessions.contains_key(&SESSION));
 
-        mgr.unregister_session("s1", None);
-        assert!(!mgr.sessions.contains_key("s1"));
+        mgr.unregister_session(&SESSION, None);
+        assert!(!mgr.sessions.contains_key(&SESSION));
     }
 
     #[test]
@@ -241,17 +243,17 @@ mod tests {
         let (tx2, mut rx2) = crate::handlers::websocket::conn_channel(64);
 
         // Old connection registers
-        let old_gen = register(&mgr, "s1", tx1);
+        let old_gen = register(&mgr, &SESSION, tx1);
 
         // New connection registers (simulates reconnect)
-        let _new_gen = register(&mgr, "s1", tx2);
+        let _new_gen = register(&mgr, &SESSION, tx2);
 
         // Old connection's cleanup tries to unregister with stale gen
-        mgr.unregister_session("s1", Some(old_gen));
+        mgr.unregister_session(&SESSION, Some(old_gen));
 
         // Session should still be registered with the new sender
-        assert!(mgr.sessions.contains_key("s1"));
-        assert!(mgr.send_to_session("s1", make_heartbeat()));
+        assert!(mgr.sessions.contains_key(&SESSION));
+        assert!(mgr.send_to_session(&SESSION, make_heartbeat()));
         assert!(matches!(rx2.try_recv().unwrap(), ServerToProxy::Heartbeat));
     }
 
@@ -260,13 +262,13 @@ mod tests {
         let mgr = SessionManager::new();
         let (tx1, _rx1) = crate::handlers::websocket::conn_channel(64);
 
-        let gen1 = register(&mgr, "s1", tx1);
-        assert!(mgr.is_current_connection("s1", gen1));
+        let gen1 = register(&mgr, &SESSION, tx1);
+        assert!(mgr.is_current_connection(&SESSION, gen1));
 
         let (tx2, _rx2) = crate::handlers::websocket::conn_channel(64);
-        let gen2 = register(&mgr, "s1", tx2);
-        assert!(!mgr.is_current_connection("s1", gen1));
-        assert!(mgr.is_current_connection("s1", gen2));
+        let gen2 = register(&mgr, &SESSION, tx2);
+        assert!(!mgr.is_current_connection(&SESSION, gen1));
+        assert!(mgr.is_current_connection(&SESSION, gen2));
     }
 
     /// #1256: a send to a registered connection whose channel has died must
@@ -277,7 +279,7 @@ mod tests {
         let mgr = SessionManager::new();
         let (tx, rx) = crate::handlers::websocket::conn_channel(64);
         let cancel = CancellationToken::new();
-        mgr.register_session("s1".into(), tx, cancel.clone());
+        mgr.register_session(SESSION.into(), tx, cancel.clone());
 
         // Kill the receiving side: the socket task is "dead".
         drop(rx);
@@ -285,13 +287,13 @@ mod tests {
         // The direct send fails internally; the message is queued for the
         // successor (hence `true`), the dead entry is evicted, and its
         // socket is told to close.
-        assert!(mgr.send_to_session("s1", make_heartbeat()));
-        assert!(!mgr.sessions.contains_key("s1"));
+        assert!(mgr.send_to_session(&SESSION, make_heartbeat()));
+        assert!(!mgr.sessions.contains_key(&SESSION));
         assert!(cancel.is_cancelled());
 
         // A reconnect replays the queued message.
         let (tx2, mut rx2) = crate::handlers::websocket::conn_channel(64);
-        register(&mgr, "s1", tx2);
+        register(&mgr, &SESSION, tx2);
         assert!(matches!(rx2.try_recv().unwrap(), ServerToProxy::Heartbeat));
     }
 
@@ -303,17 +305,17 @@ mod tests {
         let mgr = SessionManager::new();
         let (tx1, rx1) = crate::handlers::websocket::conn_channel(64);
         let cancel1 = CancellationToken::new();
-        let gen1 = mgr.register_session("s1".into(), tx1, cancel1.clone());
+        let gen1 = mgr.register_session(SESSION.into(), tx1, cancel1.clone());
 
         let (tx2, mut rx2) = crate::handlers::websocket::conn_channel(64);
-        register(&mgr, "s1", tx2);
+        register(&mgr, &SESSION, tx2);
 
         drop(rx1);
-        mgr.evict_dead_connection("s1", gen1, &cancel1);
+        mgr.evict_dead_connection(&SESSION, gen1, &cancel1);
 
         // Successor survives and still receives.
-        assert!(mgr.sessions.contains_key("s1"));
-        assert!(mgr.send_to_session("s1", make_heartbeat()));
+        assert!(mgr.sessions.contains_key(&SESSION));
+        assert!(mgr.send_to_session(&SESSION, make_heartbeat()));
         assert!(matches!(rx2.try_recv().unwrap(), ServerToProxy::Heartbeat));
         // The dead connection's socket still gets closed.
         assert!(cancel1.is_cancelled());

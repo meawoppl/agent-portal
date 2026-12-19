@@ -67,7 +67,7 @@ pub async fn list(
                 working: activity.get(&r.session_id).is_some_and(|s| s.is_active()),
                 connected: activity_state
                     .session_manager
-                    .is_proxy_connected(&r.session_id.to_string()),
+                    .is_proxy_connected(&r.session_id),
             })
             .collect(),
     }))

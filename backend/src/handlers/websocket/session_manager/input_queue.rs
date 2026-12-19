@@ -73,24 +73,21 @@ impl SessionManager {
     pub(crate) fn enqueue_input(
         &self,
         db_pool: &DbPool,
-        session_key: &str,
         session_id: Uuid,
         input: EnqueueInput,
     ) -> EnqueueOutcome {
-        self.enqueue_input_with_run(db_pool, session_key, session_id, input, None)
+        self.enqueue_input_with_run(db_pool, session_id, input, None)
     }
 
     pub(crate) fn enqueue_input_with_run(
         &self,
         db_pool: &DbPool,
-        session_key: &str,
         session_id: Uuid,
         input: EnqueueInput,
         scheduled_run: Option<super::ScheduledInputRun>,
     ) -> EnqueueOutcome {
         self.enqueue_operation(
             db_pool,
-            session_key,
             session_id,
             input,
             scheduled_run.map(|run| InputOperation::Scheduled(run, None)),
@@ -112,7 +109,6 @@ impl SessionManager {
     ) -> Result<EnqueueOutcome, crate::errors::AppError> {
         self.enqueue_operation(
             db_pool,
-            &session_id.to_string(),
             session_id,
             EnqueueInput {
                 content: serde_json::Value::Null,
@@ -134,7 +130,6 @@ impl SessionManager {
         input.client_msg_id = Some(operation.id);
         self.enqueue_operation(
             db_pool,
-            &operation.session.to_string(),
             operation.session,
             input,
             Some(InputOperation::Scheduled(run, Some(operation))),
@@ -144,7 +139,6 @@ impl SessionManager {
     fn enqueue_operation(
         &self,
         db_pool: &DbPool,
-        session_key: &str,
         session_id: Uuid,
         input: EnqueueInput,
         operation: Option<InputOperation>,
@@ -257,7 +251,7 @@ impl SessionManager {
         if let Some(InputOperation::Continuation(request)) = operation {
             continuations::broadcast_applied(self, session_id, request.id);
         }
-        Ok(self.deliver_stored_input(session_key, staged))
+        Ok(self.deliver_stored_input(staged))
     }
 
     /// Stage sanitized input inside the caller's transaction. Group edits
@@ -333,11 +327,7 @@ impl SessionManager {
     }
 
     /// Forward only after the transaction that staged the input has committed.
-    pub(crate) fn deliver_stored_input(
-        &self,
-        session_key: &str,
-        stored: StoredInput,
-    ) -> EnqueueOutcome {
+    pub(crate) fn deliver_stored_input(&self, stored: StoredInput) -> EnqueueOutcome {
         let StoredInput {
             session_id,
             seq,
@@ -358,7 +348,7 @@ impl SessionManager {
         // Registration already replays the durable queue. Adding a second
         // copy to the in-memory offline queue would deliver each input twice.
         let live = self.send_to_connected_session(
-            session_key,
+            &session_id,
             ServerToProxy::SequencedInput {
                 session_id,
                 seq,

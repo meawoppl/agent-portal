@@ -27,7 +27,7 @@ fn send_input(
             client_msg_id: Some(client_msg_id),
         },
         ctx,
-        &mut Some(SessionId::from(session.to_string())),
+        &mut Some(session.into()),
         &mut Some(session),
         &mut HashMap::new(),
         &mut None,
@@ -61,7 +61,7 @@ fn offline_input_is_queued_only_when_durably_stored() {
     let (other_tx, mut other_rx) = super::super::conn_channel(64);
     state
         .session_manager
-        .add_web_client(SessionId::from(session.id.to_string()), other_tx);
+        .add_web_client(session.id.into(), other_tx);
 
     send_input(&state, &tx, owner.id, session.id, Uuid::new_v4());
     assert_eq!(stages(&mut rx), [(ServerReceived, true)]);

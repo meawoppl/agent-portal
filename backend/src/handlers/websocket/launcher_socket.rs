@@ -1159,7 +1159,6 @@ fn handle_launcher_message(
             };
             drop(db_conn);
 
-            let session_key = session_id.to_string();
             let content_value = shared::PortalMessage::automated_prompt(content).to_json();
 
             // Set sender attribution to "Scheduler"
@@ -1177,7 +1176,6 @@ fn handle_launcher_message(
             // provenance through persistence and reconnect replay.
             app_state.session_manager.enqueue_input_with_run(
                 &app_state.db_pool,
-                &session_key,
                 session_id,
                 EnqueueInput {
                     content: content_value,

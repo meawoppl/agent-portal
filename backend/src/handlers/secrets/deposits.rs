@@ -93,9 +93,7 @@ fn current(state: &AppState, conn: &mut PgConnection, row: &Proposal) -> Result<
     if bindings::current_process(conn, row.owner_user_id, row.session_id)? != row.proxy_token_id
         || session.launcher_id != Some(row.launcher_id)
         || state.session_manager.launcher_owner(row.launcher_id) != Some(row.owner_user_id)
-        || !state
-            .session_manager
-            .is_proxy_connected(&session.session_key)
+        || !state.session_manager.is_proxy_connected(&session.id)
     {
         return Err(AppError::Conflict(
             "Requesting agent is no longer connected; submit a new proposal",

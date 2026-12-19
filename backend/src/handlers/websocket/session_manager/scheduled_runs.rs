@@ -70,7 +70,7 @@ impl SessionManager {
         identity: ScheduledInputRun,
         seq: i64,
     ) {
-        let run = self.scheduled_runs.entry(session_id);
+        let run = self.scheduled_runs.entry(session_id.into());
         let new_run = || ActiveRun {
             identity,
             first_input: seq,
@@ -217,7 +217,6 @@ impl SessionManager {
                 );
                 let queued = self.enqueue_input_with_run(
                     pool,
-                    &session_id.to_string(),
                     session_id,
                     super::EnqueueInput {
                         content: shared::PortalMessage::automated_prompt(prompt).to_json(),
@@ -269,9 +268,9 @@ impl SessionManager {
                     && entry.identity.generation <= generation
                     && entry.identity.continues
                     && entry.closing
-                    && !running.contains(entry.key())
+                    && !running.contains(&entry.key().as_uuid())
             })
-            .map(|entry| (*entry.key(), entry.identity.id))
+            .map(|entry| (entry.key().as_uuid(), entry.identity.id))
             .collect();
         for (session_id, run_id) in missing {
             self.drop_continue_fence(session_id, |run| {

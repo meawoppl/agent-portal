@@ -784,8 +784,8 @@ fn handle_web_register(
             if let Ok(mut conn) = db_pool.get() {
                 crate::log_context::record_session(&mut conn, session_id);
             }
-            let key = SessionId::new(session_id.to_string());
-            *session_key = Some(key.clone());
+            let key = SessionId::from(session_id);
+            *session_key = Some(key);
             *verified_session_id = Some(session_id);
 
             session_manager.add_web_client_with_progress(session_id, tx.clone());
@@ -943,7 +943,6 @@ fn handle_web_input(
     let client_msg_id = input.client_msg_id;
     let outcome = session_manager.enqueue_input(
         db_pool,
-        key,
         session_id,
         EnqueueInput {
             content: input.content,

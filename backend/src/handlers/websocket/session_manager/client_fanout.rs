@@ -71,12 +71,12 @@ impl SessionManager {
             .push(sender);
     }
 
-    pub fn broadcast_to_web_clients(&self, session_key: &str, msg: ServerToClient) {
+    pub fn broadcast_to_web_clients(&self, session_key: &uuid::Uuid, msg: ServerToClient) {
         // Followers re-read persisted history on a wake; ephemeral frames (live
         // token deltas) add nothing to it, and at token rate would turn every
         // streamed chunk into follower DB reads.
         if !matches!(msg, ServerToClient::Ephemeral { .. }) {
-            let _ = self.follow_wakes.send(session_key.to_owned());
+            let _ = self.follow_wakes.send(*session_key);
         }
         fanout_to_clients(&self.web_clients, session_key, msg);
     }
@@ -89,7 +89,7 @@ impl SessionManager {
     /// fanout read these registries; without eager removal, disconnected
     /// clients linger until the next failed send prunes them. The lazy prune in
     /// `fanout_to_clients` stays as a backstop.
-    pub fn remove_web_client(&self, session_key: &str, sender: &WebClientSender) {
+    pub fn remove_web_client(&self, session_key: &uuid::Uuid, sender: &WebClientSender) {
         self.web_clients.remove_if_mut(session_key, |_, clients| {
             clients.retain(|c| !c.same_channel(sender));
             clients.is_empty()
@@ -141,7 +141,7 @@ impl SessionManager {
         // Collect keys first, then send through the evicting path: a direct
         // send off the iter guard would bypass dead-connection eviction, and
         // eviction must not run under the shard lock the iterator holds.
-        let session_keys: Vec<_> = self.sessions.iter().map(|e| e.key().clone()).collect();
+        let session_keys: Vec<_> = self.sessions.iter().map(|e| *e.key()).collect();
         for key in session_keys {
             self.send_to_connected_session(&key, proxy_msg.clone());
         }
@@ -150,11 +150,7 @@ impl SessionManager {
             reason: reason.clone(),
             reconnect_delay_ms,
         };
-        let sessions: Vec<_> = self
-            .web_clients
-            .iter()
-            .map(|entry| entry.key().clone())
-            .collect();
+        let sessions: Vec<_> = self.web_clients.iter().map(|entry| *entry.key()).collect();
         for key in sessions {
             fanout_to_clients(&self.web_clients, &key, client_msg.clone());
         }
@@ -175,6 +171,9 @@ impl SessionManager {
 
 #[cfg(test)]
 mod tests {
+
+    const SESSION: uuid::Uuid = uuid::Uuid::from_u128(1);
+
     use super::super::test_support::make_client_msg;
     use super::*;
 
@@ -185,10 +184,10 @@ mod tests {
         let mgr = SessionManager::new();
         let (slow, mut slow_rx) = super::super::conn_channel(1);
         let (fast, mut fast_rx) = super::super::conn_channel(2);
-        mgr.add_web_client("s1".into(), slow.clone());
-        mgr.add_web_client("s1".into(), fast);
+        mgr.add_web_client(SESSION.into(), slow.clone());
+        mgr.add_web_client(SESSION.into(), fast);
 
-        mgr.broadcast_to_web_clients("s1", make_client_msg());
+        mgr.broadcast_to_web_clients(&SESSION, make_client_msg());
         let Some(Delivery::Shared { value, json }) = fast_rx.recv_delivery().await else {
             panic!("expected pre-encoded fanout");
         };
@@ -202,11 +201,11 @@ mod tests {
         assert!(Arc::ptr_eq(&value, &other));
         assert_eq!(json.as_str().as_ptr(), other_json.as_str().as_ptr());
 
-        mgr.broadcast_to_web_clients("s1", make_client_msg());
-        mgr.broadcast_to_web_clients("s1", make_client_msg());
+        mgr.broadcast_to_web_clients(&SESSION, make_client_msg());
+        mgr.broadcast_to_web_clients(&SESSION, make_client_msg());
         assert!(slow_rx.cancellation_token().is_cancelled());
         assert!(!fast_rx.cancellation_token().is_cancelled());
-        assert_eq!(mgr.web_clients.get("s1").unwrap().len(), 1);
+        assert_eq!(mgr.web_clients.get(&SESSION).unwrap().len(), 1);
         assert!(slow.send(make_client_msg()).is_err());
     }
 
@@ -216,10 +215,10 @@ mod tests {
         let (tx1, mut rx1) = crate::handlers::websocket::conn_channel(64);
         let (tx2, mut rx2) = crate::handlers::websocket::conn_channel(64);
 
-        mgr.add_web_client("s1".into(), tx1);
-        mgr.add_web_client("s1".into(), tx2);
+        mgr.add_web_client(SESSION.into(), tx1);
+        mgr.add_web_client(SESSION.into(), tx2);
 
-        mgr.broadcast_to_web_clients("s1", make_client_msg());
+        mgr.broadcast_to_web_clients(&SESSION, make_client_msg());
 
         assert!(matches!(
             rx1.try_recv().unwrap(),
@@ -237,19 +236,19 @@ mod tests {
         let (tx1, rx1) = crate::handlers::websocket::conn_channel(64);
         let (tx2, mut rx2) = crate::handlers::websocket::conn_channel(64);
 
-        mgr.add_web_client("s1".into(), tx1);
-        mgr.add_web_client("s1".into(), tx2);
+        mgr.add_web_client(SESSION.into(), tx1);
+        mgr.add_web_client(SESSION.into(), tx2);
 
         drop(rx1);
 
-        mgr.broadcast_to_web_clients("s1", make_client_msg());
+        mgr.broadcast_to_web_clients(&SESSION, make_client_msg());
 
         assert!(matches!(
             rx2.try_recv().unwrap(),
             ServerToClient::AgentOutput { .. }
         ));
 
-        let clients = mgr.web_clients.get("s1").unwrap();
+        let clients = mgr.web_clients.get(&SESSION).unwrap();
         assert_eq!(clients.len(), 1);
     }
 
@@ -262,13 +261,13 @@ mod tests {
         let (tx2, mut rx2) = crate::handlers::websocket::conn_channel(64);
         let (tx3, rx3) = crate::handlers::websocket::conn_channel(64);
 
-        mgr.add_web_client("s1".into(), tx1);
-        mgr.add_web_client("s1".into(), tx2);
-        mgr.add_web_client("s1".into(), tx3);
+        mgr.add_web_client(SESSION.into(), tx1);
+        mgr.add_web_client(SESSION.into(), tx2);
+        mgr.add_web_client(SESSION.into(), tx3);
 
         drop(rx3);
 
-        mgr.broadcast_to_web_clients("s1", make_client_msg());
+        mgr.broadcast_to_web_clients(&SESSION, make_client_msg());
 
         assert!(matches!(
             rx1.try_recv().unwrap(),
@@ -278,7 +277,7 @@ mod tests {
             rx2.try_recv().unwrap(),
             ServerToClient::AgentOutput { .. }
         ));
-        let clients = mgr.web_clients.get("s1").unwrap();
+        let clients = mgr.web_clients.get(&SESSION).unwrap();
         assert_eq!(clients.len(), 2);
     }
 
@@ -305,11 +304,11 @@ mod tests {
         let (user_tx, mut user_rx) = crate::handlers::websocket::conn_channel(64);
 
         mgr.register_session(
-            "s1".into(),
+            SESSION.into(),
             session_tx,
             tokio_util::sync::CancellationToken::new(),
         );
-        mgr.add_web_client("s1".into(), web_tx);
+        mgr.add_web_client(SESSION.into(), web_tx);
         mgr.add_user_client(Uuid::new_v4(), user_tx);
 
         mgr.broadcast_shutdown("test".into(), 1000);
@@ -334,17 +333,17 @@ mod tests {
         let (tx1, _rx1) = crate::handlers::websocket::conn_channel(64);
         let (tx2, _rx2) = crate::handlers::websocket::conn_channel(64);
 
-        mgr.add_web_client("s1".into(), tx1.clone());
-        mgr.add_web_client("s1".into(), tx2.clone());
+        mgr.add_web_client(SESSION.into(), tx1.clone());
+        mgr.add_web_client(SESSION.into(), tx2.clone());
 
         // Removing one sender leaves the other and keeps the entry.
-        mgr.remove_web_client("s1", &tx1);
-        assert_eq!(mgr.web_clients.get("s1").unwrap().len(), 1);
+        mgr.remove_web_client(&SESSION, &tx1);
+        assert_eq!(mgr.web_clients.get(&SESSION).unwrap().len(), 1);
 
         // Removing the last sender drops the map entry entirely, so presence
         // checks (map contains session) stay correct.
-        mgr.remove_web_client("s1", &tx2);
-        assert!(mgr.web_clients.get("s1").is_none());
+        mgr.remove_web_client(&SESSION, &tx2);
+        assert!(mgr.web_clients.get(&SESSION).is_none());
     }
 
     #[test]

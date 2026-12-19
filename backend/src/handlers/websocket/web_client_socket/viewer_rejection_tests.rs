@@ -23,7 +23,7 @@ fn send(
     handle_web_client_message(
         message,
         ctx,
-        &mut Some(SessionId::from(session.to_string())),
+        &mut Some(session.into()),
         &mut Some(session),
         uploads,
         &mut None,
@@ -55,7 +55,7 @@ fn managed_decisions_require_home_browser_credentials_and_enabled_server() {
                 decision: shared::HumanDecision::Allow,
             },
             ctx,
-            &mut Some(SessionId::from(session.id.to_string())),
+            &mut Some(session.id.into()),
             &mut Some(session.id),
             &mut HashMap::new(),
             &mut None,
@@ -123,7 +123,7 @@ fn demoted_member_gets_a_reply_for_every_refused_mutation() {
         .unwrap();
     let (proxy_tx, mut proxy_rx) = super::super::conn_channel(64);
     state.session_manager.register_session(
-        SessionId::from(session.id.to_string()),
+        session.id.into(),
         proxy_tx,
         tokio_util::sync::CancellationToken::new(),
     );
@@ -131,7 +131,7 @@ fn demoted_member_gets_a_reply_for_every_refused_mutation() {
     let (owner_tx, mut owner_rx) = super::super::conn_channel(64);
     state
         .session_manager
-        .add_web_client(SessionId::from(session.id.to_string()), owner_tx);
+        .add_web_client(session.id.into(), owner_tx);
     let mut uploads = HashMap::new();
     // Another member's connection, holding an upload with the same id.
     let mut owner_uploads = HashMap::new();

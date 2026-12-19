@@ -95,9 +95,7 @@ pub async fn list_agent_sessions(
     let sessions = rows
         .into_iter()
         .map(|s| {
-            let connected = app_state
-                .session_manager
-                .is_proxy_connected(s.id.to_string().as_str());
+            let connected = app_state.session_manager.is_proxy_connected(&s.id);
             let state = states
                 .get(&s.id)
                 .copied()
@@ -213,9 +211,7 @@ pub async fn peek_agent_messages(
         .collect();
     let peek_messages = super::peek_summary::newest_entries(summarized, limit as usize);
 
-    let connected = app_state
-        .session_manager
-        .is_proxy_connected(&target_id.to_string());
+    let connected = app_state.session_manager.is_proxy_connected(&target_id);
     // Status header uses the same meaningful signals as Computers and list.
     let state =
         super::session_activity::session_activity_states(&app_state, &mut conn, &[target_id])?
@@ -443,8 +439,7 @@ pub async fn send_agent_message(
     let mut conn = app_state.conn()?;
     use crate::schema::sessions;
 
-    let session =
-        crate::handlers::session_access::verify_session_mutator(&mut conn, target_id, user_id)?;
+    crate::handlers::session_access::verify_session_mutator(&mut conn, target_id, user_id)?;
 
     // Attribute the message so the recipient knows where it came from. Agent
     // senders get an explicit portal event payload; the proxy converts it to
@@ -483,7 +478,6 @@ pub async fn send_agent_message(
     // logged, not fatal — the message still reaches a live agent.
     let outcome = app_state.session_manager.enqueue_input(
         &app_state.db_pool,
-        &session.session_key,
         target_id,
         crate::handlers::websocket::EnqueueInput {
             content,
@@ -693,7 +687,7 @@ fn publish_portal_message(
         }
     };
     app_state.session_manager.broadcast_to_web_clients(
-        &session.session_key,
+        &session.id,
         ServerToClient::AgentOutput {
             content: content_json,
             agent_type,

@@ -81,7 +81,7 @@ impl SessionManager {
         // supported shape, and keeping the newer one matches how the control
         // socket handles a re-register.
         if let Some(prev) = self.data_planes.insert(
-            session_key.clone(),
+            session_key,
             DataPlaneConnection {
                 sender,
                 gen,
@@ -101,7 +101,7 @@ impl SessionManager {
 
     /// Remove a data-plane socket, but only if it is still the registered one
     /// for `gen` — so a stale socket's teardown cannot evict its successor.
-    pub fn unregister_data_plane(&self, session_key: &str, gen: u64) {
+    pub fn unregister_data_plane(&self, session_key: &uuid::Uuid, gen: u64) {
         if self
             .data_planes
             .remove_if(session_key, |_, conn| conn.gen == gen)
@@ -119,7 +119,7 @@ impl SessionManager {
     /// teardown: the data plane exists only to serve that connection, so
     /// leaving it registered would let a later `open_tunnel` route bytes into
     /// a socket whose session is gone.
-    pub fn close_data_plane_for_connection(&self, session_key: &str, gen: u64) {
+    pub fn close_data_plane_for_connection(&self, session_key: &uuid::Uuid, gen: u64) {
         if let Some((_, conn)) = self
             .data_planes
             .remove_if(session_key, |_, conn| conn.gen == gen)
@@ -139,7 +139,7 @@ impl SessionManager {
     /// transport, with no second map access to race.
     pub fn data_plane_egress(
         &self,
-        session_key: &str,
+        session_key: &uuid::Uuid,
         gen: u64,
     ) -> Option<(DataPlaneSender, shared::TunnelSizing)> {
         let conn = self.data_planes.get(session_key)?;
@@ -149,7 +149,7 @@ impl SessionManager {
     /// Stamp liveness for a data-plane socket (diagnostics only — the control
     /// socket's heartbeat remains the authority on session liveness, which is
     /// the entire point of separating the planes).
-    pub fn touch_data_plane(&self, session_key: &str) {
+    pub fn touch_data_plane(&self, session_key: &uuid::Uuid) {
         if let Some(conn) = self.data_planes.get(session_key) {
             conn.last_seen.store(
                 super::liveness::epoch_secs(),
@@ -159,7 +159,7 @@ impl SessionManager {
     }
 
     /// Whether a live data plane is registered for `(session_key, gen)`.
-    pub fn has_data_plane(&self, session_key: &str, gen: u64) -> bool {
+    pub fn has_data_plane(&self, session_key: &uuid::Uuid, gen: u64) -> bool {
         self.data_planes
             .get(session_key)
             .is_some_and(|c| c.gen == gen)
@@ -171,18 +171,17 @@ pub(super) type DataPlaneMap = Arc<DashMap<SessionId, DataPlaneConnection>>;
 
 #[cfg(test)]
 mod tests {
+
+    const SESSION: uuid::Uuid = uuid::Uuid::from_u128(1);
+
     use super::*;
     use crate::handlers::websocket::{conn_channel, SessionManager};
 
-    fn register_control(mgr: &SessionManager, key: &str) -> u64 {
+    fn register_control(mgr: &SessionManager, key: &uuid::Uuid) -> u64 {
         let (tx, rx) = conn_channel::<shared::ServerToProxy>(8);
         // Keep the receiver alive for the test's duration.
         std::mem::forget(rx);
-        mgr.register_session(
-            SessionId::new(key.to_string()),
-            tx,
-            CancellationToken::new(),
-        )
+        mgr.register_session((*key).into(), tx, CancellationToken::new())
     }
 
     fn data_sender() -> (
@@ -195,22 +194,22 @@ mod tests {
     #[test]
     fn registers_only_for_the_live_control_generation() {
         let mgr = SessionManager::new();
-        let gen = register_control(&mgr, "s1");
+        let gen = register_control(&mgr, &SESSION);
 
         let (tx, _rx) = data_sender();
         assert!(mgr.register_data_plane(
-            "s1".into(),
+            SESSION.into(),
             gen,
             shared::TunnelSizing::V1,
             tx,
             CancellationToken::new()
         ));
-        assert!(mgr.has_data_plane("s1", gen));
+        assert!(mgr.has_data_plane(&SESSION, gen));
 
         // A stale generation is refused outright.
         let (tx, _rx) = data_sender();
         assert!(!mgr.register_data_plane(
-            "s1".into(),
+            SESSION.into(),
             gen - 1,
             shared::TunnelSizing::V1,
             tx,
@@ -223,13 +222,13 @@ mod tests {
         let mgr = SessionManager::new();
         let (tx, _rx) = data_sender();
         assert!(!mgr.register_data_plane(
-            "nope".into(),
+            uuid::Uuid::nil().into(),
             1,
             shared::TunnelSizing::V1,
             tx,
             CancellationToken::new()
         ));
-        assert!(!mgr.has_data_plane("nope", 1));
+        assert!(!mgr.has_data_plane(&uuid::Uuid::nil(), 1));
     }
 
     /// A ticket minted on a superseded connection must not attach a data plane
@@ -237,13 +236,13 @@ mod tests {
     #[test]
     fn a_replayed_ticket_from_a_previous_connection_is_refused() {
         let mgr = SessionManager::new();
-        let old_gen = register_control(&mgr, "s1");
-        let new_gen = register_control(&mgr, "s1");
+        let old_gen = register_control(&mgr, &SESSION);
+        let new_gen = register_control(&mgr, &SESSION);
         assert_ne!(old_gen, new_gen);
 
         let (tx, _rx) = data_sender();
         assert!(!mgr.register_data_plane(
-            "s1".into(),
+            SESSION.into(),
             old_gen,
             shared::TunnelSizing::V1,
             tx,
@@ -252,23 +251,23 @@ mod tests {
 
         let (tx, _rx) = data_sender();
         assert!(mgr.register_data_plane(
-            "s1".into(),
+            SESSION.into(),
             new_gen,
             shared::TunnelSizing::V1,
             tx,
             CancellationToken::new()
         ));
-        assert!(mgr.has_data_plane("s1", new_gen));
-        assert!(!mgr.has_data_plane("s1", old_gen));
+        assert!(mgr.has_data_plane(&SESSION, new_gen));
+        assert!(!mgr.has_data_plane(&SESSION, old_gen));
     }
 
     #[test]
     fn stale_unregister_cannot_evict_the_successor() {
         let mgr = SessionManager::new();
-        let gen = register_control(&mgr, "s1");
+        let gen = register_control(&mgr, &SESSION);
         let (tx, _rx) = data_sender();
         mgr.register_data_plane(
-            "s1".into(),
+            SESSION.into(),
             gen,
             shared::TunnelSizing::V1,
             tx,
@@ -276,22 +275,22 @@ mod tests {
         );
 
         // A late teardown from an older generation is a no-op.
-        mgr.unregister_data_plane("s1", gen - 1);
-        assert!(mgr.has_data_plane("s1", gen));
+        mgr.unregister_data_plane(&SESSION, gen - 1);
+        assert!(mgr.has_data_plane(&SESSION, gen));
 
-        mgr.unregister_data_plane("s1", gen);
-        assert!(!mgr.has_data_plane("s1", gen));
+        mgr.unregister_data_plane(&SESSION, gen);
+        assert!(!mgr.has_data_plane(&SESSION, gen));
     }
 
     #[test]
     fn re_registering_displaces_and_cancels_the_previous_socket() {
         let mgr = SessionManager::new();
-        let gen = register_control(&mgr, "s1");
+        let gen = register_control(&mgr, &SESSION);
 
         let first_cancel = CancellationToken::new();
         let (tx, _rx) = data_sender();
         mgr.register_data_plane(
-            "s1".into(),
+            SESSION.into(),
             gen,
             shared::TunnelSizing::V1,
             tx,
@@ -300,7 +299,7 @@ mod tests {
 
         let (tx, _rx) = data_sender();
         mgr.register_data_plane(
-            "s1".into(),
+            SESSION.into(),
             gen,
             shared::TunnelSizing::V1,
             tx,
@@ -311,46 +310,46 @@ mod tests {
             first_cancel.is_cancelled(),
             "the displaced socket must be told to close"
         );
-        assert!(mgr.has_data_plane("s1", gen));
+        assert!(mgr.has_data_plane(&SESSION, gen));
     }
 
     #[test]
     fn sender_lookup_is_generation_scoped() {
         let mgr = SessionManager::new();
-        let gen = register_control(&mgr, "s1");
+        let gen = register_control(&mgr, &SESSION);
         let (tx, _rx) = data_sender();
         mgr.register_data_plane(
-            "s1".into(),
+            SESSION.into(),
             gen,
             shared::TunnelSizing::V1,
             tx,
             CancellationToken::new(),
         );
 
-        assert!(mgr.data_plane_egress("s1", gen).is_some());
+        assert!(mgr.data_plane_egress(&SESSION, gen).is_some());
         // Falling back to the control path is the correct answer for any other
         // generation, and for a session with no data plane at all.
-        assert!(mgr.data_plane_egress("s1", gen + 1).is_none());
-        assert!(mgr.data_plane_egress("other", gen).is_none());
+        assert!(mgr.data_plane_egress(&SESSION, gen + 1).is_none());
+        assert!(mgr.data_plane_egress(&uuid::Uuid::nil(), gen).is_none());
     }
 
     #[test]
     fn closing_a_connection_drops_and_cancels_its_data_plane() {
         let mgr = SessionManager::new();
-        let gen = register_control(&mgr, "s1");
+        let gen = register_control(&mgr, &SESSION);
         let cancel = CancellationToken::new();
         let (tx, _rx) = data_sender();
         mgr.register_data_plane(
-            "s1".into(),
+            SESSION.into(),
             gen,
             shared::TunnelSizing::V1,
             tx,
             cancel.clone(),
         );
 
-        mgr.close_data_plane_for_connection("s1", gen);
+        mgr.close_data_plane_for_connection(&SESSION, gen);
 
-        assert!(!mgr.has_data_plane("s1", gen));
+        assert!(!mgr.has_data_plane(&SESSION, gen));
         assert!(cancel.is_cancelled());
     }
 
@@ -359,22 +358,22 @@ mod tests {
     #[test]
     fn closing_a_stale_connection_spares_the_current_data_plane() {
         let mgr = SessionManager::new();
-        let old_gen = register_control(&mgr, "s1");
-        let new_gen = register_control(&mgr, "s1");
+        let old_gen = register_control(&mgr, &SESSION);
+        let new_gen = register_control(&mgr, &SESSION);
 
         let cancel = CancellationToken::new();
         let (tx, _rx) = data_sender();
         mgr.register_data_plane(
-            "s1".into(),
+            SESSION.into(),
             new_gen,
             shared::TunnelSizing::V1,
             tx,
             cancel.clone(),
         );
 
-        mgr.close_data_plane_for_connection("s1", old_gen);
+        mgr.close_data_plane_for_connection(&SESSION, old_gen);
 
-        assert!(mgr.has_data_plane("s1", new_gen));
+        assert!(mgr.has_data_plane(&SESSION, new_gen));
         assert!(!cancel.is_cancelled());
     }
 }

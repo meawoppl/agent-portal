@@ -58,11 +58,8 @@ pub fn spawn_stale_session_cleanup(
         );
         tokio::time::sleep(std::time::Duration::from_secs(RECONNECT_GRACE_SECS)).await;
 
-        let connected_keys: std::collections::HashSet<String> = manager
-            .registered_session_keys()
-            .into_iter()
-            .map(|k| k.to_string())
-            .collect();
+        let connected_keys: std::collections::HashSet<_> =
+            manager.registered_session_keys().into_iter().collect();
 
         let Ok(mut conn) = pool.get() else {
             tracing::error!("Failed to get DB connection for stale session cleanup");
@@ -89,7 +86,7 @@ pub fn spawn_stale_session_cleanup(
         // by accepted input. Keep the names to fill the notification payload.
         let stale: Vec<(uuid::Uuid, String)> = active_sessions
             .into_iter()
-            .filter(|(id, _)| !connected_keys.contains(&id.to_string()))
+            .filter(|(id, _)| !connected_keys.contains(id))
             .collect();
 
         // Re-read the live set right before the write and drop anything that
@@ -99,14 +96,11 @@ pub fn spawn_stale_session_cleanup(
         // Active write clobbered back to Disconnected permanently (#1605). The
         // `status.eq(Active)` guard on the UPDATE closes the remaining sliver:
         // a row a concurrent registration flips can't be demoted here.
-        let reconnected: std::collections::HashSet<String> = manager
-            .registered_session_keys()
-            .into_iter()
-            .map(|k| k.to_string())
-            .collect();
+        let reconnected: std::collections::HashSet<_> =
+            manager.registered_session_keys().into_iter().collect();
         let stale: Vec<(uuid::Uuid, String)> = stale
             .into_iter()
-            .filter(|(id, _)| !reconnected.contains(&id.to_string()))
+            .filter(|(id, _)| !reconnected.contains(id))
             .collect();
 
         if stale.is_empty() {
@@ -160,12 +154,7 @@ pub fn spawn_stale_session_cleanup(
 /// demonstrably-live session toward `Active`, so it cannot disturb `Replaced`
 /// or a genuinely-gone session.
 pub async fn reconcile_session_status(app_state: Arc<AppState>) {
-    let live: Vec<uuid::Uuid> = app_state
-        .session_manager
-        .registered_session_keys()
-        .into_iter()
-        .filter_map(|k| uuid::Uuid::parse_str(&k.to_string()).ok())
-        .collect();
+    let live: Vec<uuid::Uuid> = app_state.session_manager.registered_session_keys();
     if live.is_empty() {
         return;
     }
@@ -1138,7 +1127,7 @@ pub async fn run_session_age_cleanup(app_state: Arc<AppState>) {
                 delete_session_rows(conn, session, true)
             }) {
                 Ok(_) => {
-                    manager.forget_deleted_session(session.id, &session.session_key);
+                    manager.forget_deleted_session(session.id);
                     deleted += 1;
                 }
                 Err(e) => tracing::error!("Failed to delete old session {}: {:?}", session.id, e),

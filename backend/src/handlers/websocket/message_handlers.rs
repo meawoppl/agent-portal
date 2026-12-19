@@ -296,26 +296,22 @@ pub fn handle_agent_output(ctx: AgentOutputContext<'_>, frame: AgentOutputFrame)
             let phase = ctx
                 .session_manager
                 .edit_stack_compaction_turn_ended(session_id);
-            if effect.created_at.is_some() {
-                if let Some(key) = ctx.session_key {
-                    if phase == Some(CompactionPhase::AwaitingReminder) {
-                        release_edit_stack_after_reminder_timeout(
-                            ctx.db_pool.clone(),
-                            ctx.session_manager.clone(),
-                            key.clone(),
-                            session_id,
-                        );
-                    }
-                    if crate::handlers::edit_stack::try_send_next_pending_edit_stack_item(
-                        ctx.db_pool,
-                        ctx.session_manager,
-                        key.as_str(),
+            if effect.created_at.is_some() && ctx.session_key.is_some() {
+                if phase == Some(CompactionPhase::AwaitingReminder) {
+                    release_edit_stack_after_reminder_timeout(
+                        ctx.db_pool.clone(),
+                        ctx.session_manager.clone(),
                         session_id,
-                    )
-                    .is_err()
-                    {
-                        warn!("Could not promote queued work after sanitized output commit");
-                    }
+                    );
+                }
+                if crate::handlers::edit_stack::try_send_next_pending_edit_stack_item(
+                    ctx.db_pool,
+                    ctx.session_manager,
+                    session_id,
+                )
+                .is_err()
+                {
+                    warn!("Could not promote queued work after sanitized output commit");
                 }
             }
         }
@@ -622,7 +618,6 @@ fn is_claude_compaction_boundary(content: &serde_json::Value) -> bool {
 fn release_edit_stack_after_reminder_timeout(
     db_pool: DbPool,
     session_manager: SessionManager,
-    session_key: SessionId,
     session_id: Uuid,
 ) {
     tokio::spawn(async move {
@@ -637,7 +632,6 @@ fn release_edit_stack_after_reminder_timeout(
         if let Err(err) = crate::handlers::edit_stack::try_send_next_pending_edit_stack_item(
             &db_pool,
             &session_manager,
-            session_key.as_str(),
             session_id,
         ) {
             warn!(
@@ -1075,7 +1069,7 @@ mod attention_delivery_tests {
                 handle_agent_output(
                     AgentOutputContext {
                         session_manager: &state.session_manager,
-                        session_key: &Some(session.id.to_string().into()),
+                        session_key: &Some(session.id.into()),
                         db_session_id: Some(session.id),
                         owner_id: Some(session.user_id),
                         db_pool: &pool,

@@ -39,7 +39,7 @@ struct TicketClaims {
     /// Session this data socket may carry tunnel bytes for.
     session_id: Uuid,
     /// Session key (the proxy's session UUID string) used as the registry key.
-    session_key: String,
+    session_key: Uuid,
     /// Control-connection generation this data socket is bound to.
     gen: u64,
     /// Negotiated frame size (#1511); defaulted so a ticket minted by an older
@@ -65,7 +65,7 @@ fn default_initial_window() -> u32 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TunnelTicket {
     pub session_id: Uuid,
-    pub session_key: String,
+    pub session_key: Uuid,
     pub gen: u64,
     /// Sizing the backend negotiated for this connection; the data socket's
     /// streams are configured to it.
@@ -76,7 +76,7 @@ pub struct TunnelTicket {
 pub fn mint(
     jwt_secret: &str,
     session_id: Uuid,
-    session_key: &str,
+    session_key: &Uuid,
     gen: u64,
     sizing: shared::TunnelSizing,
     now: i64,
@@ -84,7 +84,7 @@ pub fn mint(
     let claims = TicketClaims {
         aud: AUD_TUNNEL_DATA.to_string(),
         session_id,
-        session_key: session_key.to_string(),
+        session_key: *session_key,
         gen,
         max_chunk: sizing.max_chunk,
         initial_window: sizing.initial_window,
@@ -142,7 +142,7 @@ mod tests {
         let token = mint(
             SECRET,
             sid,
-            "session-key",
+            &Uuid::nil(),
             42,
             shared::TunnelSizing::V2,
             now(),
@@ -152,7 +152,7 @@ mod tests {
             verify(SECRET, &token),
             Some(TunnelTicket {
                 session_id: sid,
-                session_key: "session-key".to_string(),
+                session_key: Uuid::nil(),
                 gen: 42,
                 sizing: shared::TunnelSizing::V2,
             })
@@ -164,7 +164,7 @@ mod tests {
         let token = mint(
             SECRET,
             Uuid::new_v4(),
-            "k",
+            &Uuid::nil(),
             1,
             shared::TunnelSizing::V1,
             now(),
@@ -182,7 +182,7 @@ mod tests {
         let token = mint(
             SECRET,
             Uuid::new_v4(),
-            "k",
+            &Uuid::nil(),
             1,
             shared::TunnelSizing::V1,
             stale,
@@ -206,7 +206,7 @@ mod tests {
         struct Other {
             aud: &'static str,
             session_id: Uuid,
-            session_key: &'static str,
+            session_key: Uuid,
             gen: u64,
             exp: i64,
             iat: i64,
@@ -214,7 +214,7 @@ mod tests {
         #[derive(Serialize)]
         struct NoAud {
             session_id: Uuid,
-            session_key: &'static str,
+            session_key: Uuid,
             gen: u64,
             exp: i64,
             iat: i64,
@@ -227,7 +227,7 @@ mod tests {
             &Other {
                 aud: "portal-forward-session",
                 session_id: Uuid::nil(),
-                session_key: "k",
+                session_key: Uuid::nil(),
                 gen: 1,
                 exp,
                 iat,
@@ -241,7 +241,7 @@ mod tests {
             &Header::default(),
             &NoAud {
                 session_id: Uuid::nil(),
-                session_key: "k",
+                session_key: Uuid::nil(),
                 gen: 1,
                 exp,
                 iat,
@@ -258,8 +258,8 @@ mod tests {
     #[test]
     fn generation_distinguishes_successive_connections() {
         let sid = Uuid::new_v4();
-        let first = mint(SECRET, sid, "k", 7, shared::TunnelSizing::V1, now()).expect("mint");
-        let second = mint(SECRET, sid, "k", 8, shared::TunnelSizing::V1, now()).expect("mint");
+        let first = mint(SECRET, sid, &sid, 7, shared::TunnelSizing::V1, now()).expect("mint");
+        let second = mint(SECRET, sid, &sid, 8, shared::TunnelSizing::V1, now()).expect("mint");
         assert_eq!(verify(SECRET, &first).unwrap().gen, 7);
         assert_eq!(verify(SECRET, &second).unwrap().gen, 8);
     }

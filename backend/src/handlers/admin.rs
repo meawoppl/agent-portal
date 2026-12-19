@@ -394,9 +394,7 @@ pub async fn list_sessions(
     let session_infos: Vec<AdminSessionInfo> = results
         .into_iter()
         .map(|(session, user_email)| {
-            let is_connected = app_state
-                .session_manager
-                .is_proxy_connected(session.id.to_string().as_str());
+            let is_connected = app_state.session_manager.is_proxy_connected(&session.id);
 
             AdminSessionInfo {
                 id: session.id,

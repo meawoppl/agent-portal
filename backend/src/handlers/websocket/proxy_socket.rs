@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 // A stripe covers the DB transition and the registry generation change.
 // Both paths already run on the blocking executor.
-fn lock_proxy_lifecycle(session_key: &str) -> std::sync::MutexGuard<'static, ()> {
+fn lock_proxy_lifecycle(session_key: &uuid::Uuid) -> std::sync::MutexGuard<'static, ()> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     const STRIPES: usize = 64;
     static LOCKS: [std::sync::Mutex<()>; STRIPES] = [const { std::sync::Mutex::new(()) }; STRIPES];
@@ -345,7 +345,7 @@ fn handle_proxy_message(
                 });
                 return ControlFlow::Break(());
             }
-            let key = SessionId::new(claude_session_id.to_string());
+            let key = SessionId::from(claude_session_id);
 
             // SECURITY (#780): authenticate *before* registering the socket
             // with the SessionManager. Previously the socket was registered
@@ -364,7 +364,6 @@ fn handle_proxy_message(
                 resuming,
                 git_branch: &git_branch,
                 client_version: &client_version,
-                session_key: &key,
                 replaces_session_id,
                 hostname: hostname.as_deref().unwrap_or("unknown"),
                 launcher_id,
@@ -397,7 +396,7 @@ fn handle_proxy_message(
                 // below) flow through `tx` regardless of session-manager
                 // registration, so the proxy still gets a response on
                 // failure even though we never registered the socket.
-                let gen = session_manager.register_session(key.clone(), tx.clone(), cancel.clone());
+                let gen = session_manager.register_session(key, tx.clone(), cancel.clone());
                 drop(lifecycle);
                 if let Some(id) = result.session_id {
                     super::permissions::retire_superseded_permissions(

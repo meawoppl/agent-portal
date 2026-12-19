@@ -234,7 +234,6 @@ fn insert_edit_stack_items(
 pub(crate) fn try_send_next_pending_edit_stack_item(
     db_pool: &crate::db::DbPool,
     session_manager: &crate::handlers::websocket::SessionManager,
-    session_key: &str,
     session_id: Uuid,
 ) -> Result<bool, AppError> {
     let mut conn = db_pool.get()?;
@@ -261,7 +260,7 @@ pub(crate) fn try_send_next_pending_edit_stack_item(
             if let Some(fraction) = claude_context_fraction(&mut conn, session_id)? {
                 if fraction >= EDIT_STACK_COMPACT_FRACTION {
                     drop(conn);
-                    request_compaction(db_pool, session_manager, session_key, session_id, fraction);
+                    request_compaction(db_pool, session_manager, session_id, fraction);
                     return Ok(false);
                 }
             }
@@ -301,7 +300,6 @@ pub(crate) fn try_send_next_pending_edit_stack_item(
     let content = serde_json::Value::String(edit_stack_prompt_content(&item));
     let enqueue = session_manager.enqueue_input(
         db_pool,
-        session_key,
         session_id,
         crate::handlers::websocket::EnqueueInput {
             content,
@@ -316,7 +314,7 @@ pub(crate) fn try_send_next_pending_edit_stack_item(
             "Edit-stack item: session {} item {} (seq {}, delivered={}, persisted={})",
             session_id, row.id, enqueue.seq, enqueue.delivered, enqueue.persisted
         );
-        broadcast_edit_stack_items(db_pool, session_manager, session_key, session_id)?;
+        broadcast_edit_stack_items(db_pool, session_manager, session_id)?;
         return Ok(true);
     }
 
@@ -338,7 +336,7 @@ pub(crate) fn try_send_next_pending_edit_stack_item(
         session_edit_stack_items::updated_at.eq(diesel::dsl::now),
     ))
     .execute(&mut conn)?;
-    broadcast_edit_stack_items(db_pool, session_manager, session_key, session_id)?;
+    broadcast_edit_stack_items(db_pool, session_manager, session_id)?;
     Ok(false)
 }
 
@@ -368,14 +366,12 @@ fn claude_context_fraction(
 fn request_compaction(
     db_pool: &crate::db::DbPool,
     session_manager: &crate::handlers::websocket::SessionManager,
-    session_key: &str,
     session_id: Uuid,
     fraction: f64,
 ) {
     session_manager.edit_stack_compaction_requested(session_id);
     let enqueue = session_manager.enqueue_input(
         db_pool,
-        session_key,
         session_id,
         crate::handlers::websocket::EnqueueInput {
             content: serde_json::Value::String("/compact".to_string()),
@@ -396,7 +392,6 @@ fn request_compaction(
 pub(crate) fn broadcast_edit_stack_items(
     db_pool: &crate::db::DbPool,
     session_manager: &crate::handlers::websocket::SessionManager,
-    session_key: &str,
     session_id: Uuid,
 ) -> Result<EditStackResponse, AppError> {
     let mut conn = db_pool.get()?;
@@ -404,7 +399,7 @@ pub(crate) fn broadcast_edit_stack_items(
         items: load_edit_stack_items(&mut conn, session_id)?,
     };
     session_manager.broadcast_to_web_clients(
-        session_key,
+        &session_id,
         shared::ServerToClient::EditStackUpdated {
             session_id,
             items: response.items.clone(),
