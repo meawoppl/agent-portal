@@ -1,7 +1,7 @@
 use super::item_metadata::CodexItemMetadata;
-use codex_codes::{
-    io::items::{FileUpdateChange, ThreadItem},
-    protocol::ThreadItemPayload as AppServerThreadItem,
+use super::{
+    app_view::ThreadItemPayload as AppServerThreadItem,
+    exec_view::{FileUpdateChange, ThreadItem},
 };
 use serde::{Deserialize, Serialize};
 
@@ -12,13 +12,6 @@ use serde::{Deserialize, Serialize};
 // enum by the proxy. There is no upstream equivalent that covers both wire
 // formats in one enum, so we keep this layer local.
 //
-// **Item-payload types and `FileUpdateChange` come from `codex-codes`** —
-// the local `CodexItem` / `FileChange` / `TodoEntry` mirrors drifted from
-// the actual wire shape and silently dropped `item.started{file_change}`
-// frames (#827) because the local `kind` was typed as `Option<String>`
-// while the wire ships `{"type": "update"}`. Reusing the SDK types makes
-// the next schema bump a compile error rather than a silent runtime drop.
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CodexEvent {
@@ -40,7 +33,7 @@ pub enum CodexEvent {
     TurnFailed { error: Option<CodexError> },
     #[serde(rename = "hook/completed")]
     HookCompleted {
-        params: Box<codex_codes::HookCompletedNotification>,
+        params: Box<crate::components::codex_renderer::app_view::HookCompletedNotification>,
     },
     #[serde(rename = "item.started")]
     ItemStarted { item: Option<CodexItem> },
@@ -83,11 +76,31 @@ pub enum CodexEvent {
     Unknown,
 }
 
+impl CodexEvent {
+    /// Let the normal raw transcript inspector display unrecognized payloads.
+    pub fn has_known_view(&self) -> bool {
+        !matches!(
+            self,
+            Self::Unknown
+                | Self::ItemStarted {
+                    item: Some(CodexItem::Other(_))
+                }
+                | Self::ItemUpdated {
+                    item: Some(CodexItem::Other(_))
+                }
+                | Self::ItemCompleted {
+                    item: Some(CodexItem::Other(_))
+                }
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum CodexItem {
     /// Exec-level item wrapper used by the stable codex renderer paths.
     Thread(ThreadItem),
+    Other(serde_json::Value),
     /// Exec-compatible display payload with app-server timing/phase preserved.
     ThreadWithMetadata {
         #[serde(flatten)]
@@ -105,7 +118,7 @@ pub enum CodexItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CodexAppServerItem {
     #[serde(flatten)]
-    pub item: codex_codes::protocol::ThreadItem,
+    pub item: crate::components::codex_renderer::app_view::ThreadItem,
     #[serde(
         default,
         rename = "portalMedia",
@@ -115,7 +128,7 @@ pub struct CodexAppServerItem {
 }
 
 impl std::ops::Deref for CodexAppServerItem {
-    type Target = codex_codes::protocol::ThreadItem;
+    type Target = crate::components::codex_renderer::app_view::ThreadItem;
     fn deref(&self) -> &Self::Target {
         &self.item
     }
@@ -126,7 +139,9 @@ impl<'de> Deserialize<'de> for CodexItem {
         let value = serde_json::Value::deserialize(deserializer)?;
         // Parse metadata before normalizing the payload, including older
         // exec-compatible records that lack newer app-server required fields.
-        let metadata = CodexItemMetadata::deserialize(&value).map_err(serde::de::Error::custom)?;
+        let Ok(metadata) = CodexItemMetadata::deserialize(&value) else {
+            return Ok(Self::Other(value));
+        };
         // App-server reasoning puts its trace in `summary`/`content`. The
         // exec-level item only has `text`, so trying it first would parse
         // successfully and silently throw the trace away.
@@ -141,9 +156,9 @@ impl<'de> Deserialize<'de> for CodexItem {
                 });
             }
         }
-        serde_json::from_value::<CodexAppServerItem>(value)
+        CodexAppServerItem::deserialize(&value)
             .map(|item| Self::AppServer(Box::new(item)))
-            .map_err(serde::de::Error::custom)
+            .or_else(|_| Ok(Self::Other(value)))
     }
 }
 
@@ -159,7 +174,7 @@ pub struct TurnDiffUpdatedParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct FileChangePatchUpdatedParams {
-    /// Typed `Vec<FileUpdateChange>` from `codex-codes`; matches the
+    /// The Portal file-change view matches the
     /// `{"type": "update"}` object shape of `kind` on the wire — the local
     /// mirror's `Option<String>` for `kind` was the root cause of #827.
     #[serde(default)]
@@ -326,6 +341,7 @@ pub fn codex_item_id(item: &CodexItem) -> Option<&str> {
         CodexItem::Thread(it) | CodexItem::ThreadWithMetadata { item: it, .. } => {
             Some(thread_item_id(it))
         }
+        CodexItem::Other(value) => value.get("id").and_then(serde_json::Value::as_str),
         CodexItem::AppServer(item) => match &item.payload {
             AppServerThreadItem::UserMessage { id, .. }
             | AppServerThreadItem::HookPrompt { id, .. }

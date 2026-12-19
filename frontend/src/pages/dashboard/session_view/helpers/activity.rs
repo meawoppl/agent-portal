@@ -1,9 +1,9 @@
 //! Cross-agent activity classification of transcript frames.
 
+use crate::components::codex_renderer::exec_view::{FileUpdateChange, ThreadItem};
 use crate::components::message_renderer::types::ClaudeMessage;
 use crate::components::message_renderer::RenderedMessage;
 use crate::pages::dashboard::types::PendingPermission;
-use codex_codes::io::items::{FileUpdateChange, ThreadItem};
 use std::collections::HashSet;
 
 /// Cross-agent activity classification used by the session-rail sparkline and
@@ -535,14 +535,15 @@ fn classify_muse_event(output: &str) -> Option<ActivityTag> {
 /// for thread/turn-started signals and streaming deltas (those don't render
 /// visible cards, so the sparkline stays clean) and for unparseable JSON.
 fn classify_codex_event(output: &str) -> Option<ActivityTag> {
+    use crate::components::codex_renderer::app_view::ThreadItemPayload as AppServerThreadItem;
+    use crate::components::codex_renderer::exec_view::ThreadItem;
     use crate::components::codex_renderer::{CodexEvent, CodexItem};
-    use codex_codes::io::items::ThreadItem;
-    use codex_codes::protocol::ThreadItemPayload as AppServerThreadItem;
     let event: CodexEvent = serde_json::from_str(output).ok()?;
     match event {
         CodexEvent::ItemStarted { item: Some(item) }
         | CodexEvent::ItemUpdated { item: Some(item) }
         | CodexEvent::ItemCompleted { item: Some(item) } => match item {
+            CodexItem::Other(_) => Some(ActivityTag::Assistant),
             CodexItem::AppServer(item) => match &item.payload {
                 AppServerThreadItem::ContextCompaction { .. }
                 | AppServerThreadItem::CollabAgentToolCall { .. } => Some(ActivityTag::Assistant),

@@ -2,7 +2,7 @@
 //! available. Diagnostic JSON is capped while serializing, so a large payload
 //! never needs a second unbounded string just to build a preview.
 use super::tool_card::tool_card;
-use codex_codes::protocol::{
+use crate::components::codex_renderer::app_view::{
     DynamicToolCallOutputContentItem, FunctionCallOutputBody, FunctionCallOutputKind,
     GeneratedImageRef, SubAgentActivityKind, ThreadItemPayload,
 };
