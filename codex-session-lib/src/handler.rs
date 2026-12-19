@@ -53,10 +53,11 @@ pub(crate) fn handle_codex_server_message(
             p.turn.duration_ms,
             latest_token_usage.cloned(),
         );
-        event.error =
-            p.turn.error.as_ref().map(|error| {
-                shared::codex_errors::CodexErrorDetails::from_turn_error(error, false)
-            });
+        event.error = p
+            .turn
+            .error
+            .as_ref()
+            .map(|error| crate::events::turn_error_details(error, false));
         let ok = event_tx
             .send(IoEvent::Classified(AgentOutput::Visible(to_raw_output(
                 &event,

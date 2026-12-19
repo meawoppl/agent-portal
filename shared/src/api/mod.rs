@@ -240,7 +240,12 @@ mod tests {
             "costUSD": 0.06,
             "futureField": 99,
         });
+        let sdk: claude_codes::io::ModelUsageEntry = serde_json::from_value(json.clone()).unwrap();
         let parsed: ModelUsageEntry = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap(),
+            serde_json::to_value(sdk).unwrap()
+        );
         assert_eq!(parsed.input_tokens, 3817);
         assert_eq!(parsed.output_tokens, 14);
         assert!((parsed.cost_usd - 0.06).abs() < 1e-9);
