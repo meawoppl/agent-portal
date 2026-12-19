@@ -740,6 +740,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn empty_replay_completion_is_only_a_boundary_on_new_wire() {
+        let (cb, sink) = capture();
+        for wire in [
+            r#"{"type":"HistoryBatch","replay_complete":true}"#,
+            r#"{"type":"HistoryBatch","entries":[]}"#,
+        ] {
+            handle_proxy_message(serde_json::from_str(wire).unwrap(), &cb);
+        }
+        let events = sink.borrow();
+        assert!(matches!(events.as_slice(),
+            [WsEvent::ReplayComplete, WsEvent::HistoryBatch(rows, None, false)] if rows.is_empty()));
+    }
+
     /// Empty / pre-#784 `HistoryBatch` (no `last_created_at`) must
     /// translate to `WsEvent::HistoryBatch(_, None)` so the component
     /// keeps any prior watermark instead of being clobbered.
