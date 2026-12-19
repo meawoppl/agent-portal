@@ -37,3 +37,37 @@ mod tests {
         assert!(try_lock(&url).unwrap().is_some());
     }
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn shutdown_waits_for_active_tick_and_does_not_start_another() {
+    use std::sync::Arc;
+    use tokio::sync::{mpsc, Notify};
+    let mut maintenance = super::Maintenance::default();
+    let (tx, mut entered) = mpsc::unbounded_channel();
+    let release = Arc::new(Notify::new());
+    super::spawn_periodic(
+        &mut maintenance,
+        "test tick",
+        std::time::Duration::from_millis(1),
+        release.clone(),
+        move |release| {
+            let tx = tx.clone();
+            async move {
+                tx.send(()).unwrap();
+                release.notified().await;
+            }
+        },
+    );
+    entered.recv().await.unwrap();
+    maintenance.token().cancel();
+    let mut drain = Box::pin(maintenance.drain());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(5), &mut drain)
+            .await
+            .is_err()
+    );
+    release.notify_one();
+    drain.await;
+    assert!(entered.recv().await.is_none());
+}

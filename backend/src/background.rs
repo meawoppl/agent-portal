@@ -69,14 +69,15 @@ pub fn spawn_cluster_sweep<F, Fut>(
 ///
 /// `name` is the human-readable task description used in the startup log
 /// line (`"Started {name}"`).
-pub fn spawn_periodic<F, Fut>(
+pub fn spawn_periodic<S, F, Fut>(
     maintenance: &mut Maintenance,
     name: &str,
     period: Duration,
-    state: Arc<AppState>,
+    state: Arc<S>,
     f: F,
 ) where
-    F: Fn(Arc<AppState>) -> Fut + Send + 'static,
+    S: Send + Sync + 'static,
+    F: Fn(Arc<S>) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
     let name = name.to_string();
@@ -86,13 +87,15 @@ pub fn spawn_periodic<F, Fut>(
         let mut interval = tokio::time::interval(period);
         loop {
             tokio::select! { biased; _ = cancel.cancelled() => break, _ = interval.tick() => {} }
-            // Run each tick in its own task so a panic surfaces as a JoinError
-            // we log and recover from, rather than aborting this loop for the
-            // rest of the process lifetime (#1487). Without this, one panicking
-            // tick silently retires a maintenance loop — no error line, and
-            // /api/health stays 200.
-            if let Err(e) = tokio::spawn(f(state.clone())).await {
-                tracing::error!("Background task '{name}' tick panicked: {e}");
+            // Keep the supervisor alive after a tick panics, while retaining
+            // ownership of the future for the entire shutdown deadline.
+            use futures_util::FutureExt;
+            if std::panic::AssertUnwindSafe(async { f(state.clone()).await })
+                .catch_unwind()
+                .await
+                .is_err()
+            {
+                tracing::error!("Background task '{name}' tick panicked");
             }
         }
     });
