@@ -292,6 +292,9 @@ pub async fn handle_web_client_socket(
     let mut outbound_auth = OutboundAuthorization::default();
     let mut stream_redaction = claude_stream_redaction::Stream::default();
     let mut recheck = tokio::time::interval(LINKED_RECHECK_INTERVAL);
+    // A home socket can idle without subscriptions. Reopening a session
+    // needs one current access check, even if many ticks elapsed while idle.
+    recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     'socket: loop {
         tokio::select! {
             _ = queue_cancel.cancelled() => { lifetime.reason = "server_closed"; break; },
