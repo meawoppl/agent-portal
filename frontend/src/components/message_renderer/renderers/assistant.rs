@@ -170,7 +170,7 @@ pub fn render_assistant_message(
 
     let usage = msg.message.usage.as_ref();
     let model = msg.message.model.as_str();
-    let is_truncated = msg.message.stop_reason.as_ref().map(|r| r.as_str()) == Some("max_tokens");
+    let is_truncated = msg.message.stop_reason.as_deref() == Some("max_tokens");
 
     let model_tooltip = build_model_tooltip(model, usage);
     let usage_tooltip = build_usage_tooltip(usage);
