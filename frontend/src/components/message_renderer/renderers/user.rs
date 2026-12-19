@@ -201,8 +201,9 @@ pub fn render_user_message_content(
     msg: &crate::components::message_renderer::claude_view::UserMessage,
     session_id: Uuid,
 ) -> Option<Html> {
-    if let Some(Ok(input)) = msg.tool_use_result_as::<crate::components::tool_renderers::inputs::AskUserQuestionInput>() {
-
+    if let Some(Ok(input)) =
+        msg.tool_use_result_as::<crate::components::tool_renderers::inputs::AskUserQuestionInput>()
+    {
         if has_askuserquestion_answers(&input) {
             let approvals = msg.message.content.iter().filter_map(|block| match block {
                 crate::components::message_renderer::claude_view::ContentBlock::ToolResult(
