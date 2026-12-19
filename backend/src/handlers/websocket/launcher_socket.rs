@@ -778,8 +778,6 @@ fn handle_launcher_message(
                 warn!("Launch failed: request={}, error={:?}", request_id, error);
                 if let Some(session_id) = desired_session_id {
                     if let Ok(mut conn) = app_state.db_pool.get() {
-                        use crate::schema::sessions;
-                        use diesel::prelude::*;
                         if let Err(e) =
                             crate::handlers::session_spawn::launch_failed(&mut conn, session_id)
                         {
@@ -789,47 +787,20 @@ fn handle_launcher_message(
                                 e
                             );
                         }
-                        // Read prior status + name so we only push on a genuine
-                        // active → disconnected drop (mobile-apps plan §8.1); a
-                        // launch failure on a not-yet-active session is not a
-                        // "your running session dropped" event.
-                        let prior: Option<(String, String)> = sessions::table
-                            .find(session_id)
-                            .select((sessions::status, sessions::session_name))
-                            .first::<(String, String)>(&mut conn)
-                            .ok();
-                        // Record the failure WITHOUT pausing. Pausing here used
-                        // to wedge the session permanently: `paused` doubles as
-                        // the user's "don't relaunch" flag, and reconcile only
-                        // ever relaunches `paused = false` sessions, so a single
-                        // transient launch failure removed the session from
-                        // reconcile forever (#1045). Instead we bump a failure
-                        // counter and timestamp; reconcile keeps retrying with
-                        // exponential backoff, and a successful registration
-                        // resets the counter.
-                        if let Err(e) = diesel::update(sessions::table.find(session_id))
-                            .set((
-                                sessions::launch_failure_count
-                                    .eq(sessions::launch_failure_count + 1),
-                                sessions::last_launch_attempt_at.eq(diesel::dsl::now),
-                                sessions::status.eq(SessionStatus::Disconnected.as_str()),
-                                // Release the launch lease so backoff (above) is
-                                // the sole gate on the next retry.
-                                sessions::launch_lease_until.eq(None::<chrono::NaiveDateTime>),
-                                sessions::updated_at.eq(diesel::dsl::now),
-                            ))
-                            .execute(&mut conn)
-                        {
-                            warn!("Failed to record launch failure for {}: {}", session_id, e);
-                        } else {
-                            super::member_status::notify_members_not_running(
-                                &app_state.session_manager,
-                                &mut conn,
-                                session_id,
-                                Some(user_id),
-                            );
-                            if let Some((status, session_name)) = prior {
-                                if status == SessionStatus::Active.as_str() {
+                        match crate::db::session_lifecycle::record_launch_failure(
+                            &mut conn, session_id,
+                        ) {
+                            Err(e) => {
+                                warn!("Failed to record launch failure for {}: {}", session_id, e);
+                            }
+                            Ok(outcome) if outcome.updated => {
+                                super::member_status::notify_members_not_running(
+                                    &app_state.session_manager,
+                                    &mut conn,
+                                    session_id,
+                                    Some(user_id),
+                                );
+                                if let Some(session_name) = outcome.dropped_active_session_name {
                                     app_state.notifications.emit(
                                         crate::push::NotificationEvent::SessionDisconnected {
                                             session_id,
@@ -838,6 +809,7 @@ fn handle_launcher_message(
                                     );
                                 }
                             }
+                            Ok(_) => {}
                         }
                     }
                 }

@@ -388,6 +388,10 @@ pub async fn resume_session(
         current_user_id,
     )?;
 
+    if session.status == SessionStatus::Replaced.as_str() {
+        return Err(AppError::Conflict("Session has been replaced"));
+    }
+
     let launcher_id = resolve_resume_launcher(&app_state, &session)
         .ok_or(AppError::NotFound("Launcher not connected"))?;
 
@@ -406,7 +410,9 @@ pub async fn resume_session(
     let agent_type = shared::AgentType::parse_or_default(&session.agent_type);
 
     let history_restore = crate::handlers::history_restore::launch_recipe(&session)?;
-    crate::db::session_lifecycle::resume(&mut conn, session_id)?;
+    if crate::db::session_lifecycle::resume(&mut conn, session_id)? == 0 {
+        return Err(AppError::Conflict("Session has been replaced"));
+    }
 
     let launch_msg = shared::ServerToLauncher::LaunchSession {
         launch_epoch: None,
@@ -886,5 +892,41 @@ mod tests {
         assert_eq!(info.launcher_version.as_deref(), Some("2.13.1000"));
         assert!(matches!(info.status, SessionStatus::Active));
         assert!(matches!(info.my_role, SessionRole::Owner));
+    }
+
+    #[tokio::test]
+    async fn resume_session_rejects_replaced_session() {
+        use crate::schema::{sessions, users};
+        use crate::test_support::{insert_session, insert_user, shared_pool, test_app_state};
+
+        let Some(pool) = shared_pool() else {
+            return;
+        };
+        let state = Arc::new(test_app_state(pool));
+        let mut conn = state.conn().unwrap();
+        let owner = insert_user(&mut conn, "resume-replaced");
+        let session = insert_session(&mut conn, owner.id, "resume-replaced");
+        crate::db::session_lifecycle::pause(&mut conn, session.id).unwrap();
+        crate::db::session_lifecycle::mark_replaced(&mut conn, session.id).unwrap();
+
+        let err = resume_session(
+            State(state.clone()),
+            CurrentUserId(owner.id),
+            Path(session.id),
+            axum::http::HeaderMap::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::Conflict(_)));
+
+        let row = sessions::table
+            .find(session.id)
+            .select((sessions::status, sessions::paused))
+            .first::<(String, bool)>(&mut conn)
+            .unwrap();
+        assert_eq!(row, (SessionStatus::Replaced.as_str().to_string(), true));
+
+        let _ = diesel::delete(sessions::table.find(session.id)).execute(&mut conn);
+        let _ = diesel::delete(users::table.find(owner.id)).execute(&mut conn);
     }
 }

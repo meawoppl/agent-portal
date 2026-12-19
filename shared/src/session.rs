@@ -63,7 +63,7 @@ pub struct SessionCost {
     pub cache_read_tokens: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionStatus {
     Active,
@@ -73,13 +73,29 @@ pub enum SessionStatus {
 }
 
 impl SessionStatus {
-    pub fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             SessionStatus::Active => "active",
             SessionStatus::Inactive => "inactive",
             SessionStatus::Disconnected => "disconnected",
             SessionStatus::Replaced => "replaced",
         }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "active" => Some(Self::Active),
+            "inactive" => Some(Self::Inactive),
+            "disconnected" => Some(Self::Disconnected),
+            "replaced" => Some(Self::Replaced),
+            _ => None,
+        }
+    }
+
+    /// Returns true if this status is terminal and must never transition to
+    /// another state.
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Replaced)
     }
 }
 

@@ -1,7 +1,7 @@
-use crate::models::{NewSessionMember, NewSessionWithId};
+use crate::db::session_lifecycle::{self, ActiveSessionDraft, RegistrationReattach};
 use crate::AppState;
 use diesel::prelude::*;
-use shared::{AgentType, SessionRole, SessionStatus};
+use shared::{AgentType, SessionStatus};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
@@ -124,10 +124,7 @@ pub fn register_or_update_session(
     // session as `replaced`, a DoS / data-tamper bypass.
     if let Some(old_id) = params.replaces_session_id {
         if user_is_authorized_for_session(&mut conn, old_id, requesting_user_id) {
-            match diesel::update(sessions::table.find(old_id))
-                .set(sessions::status.eq(SessionStatus::Replaced.as_str()))
-                .execute(&mut conn)
-            {
+            match session_lifecycle::mark_replaced(&mut conn, old_id) {
                 Ok(n) if n > 0 => {
                     info!(
                         "Marked old session {} as replaced (superseded by {})",
@@ -179,46 +176,34 @@ pub fn register_or_update_session(
                 retryable: false,
             };
         }
+        if existing_session.status == SessionStatus::Replaced.as_str() {
+            return RegistrationResult {
+                success: false,
+                session_id: None,
+                owner_id: None,
+                error: Some("Session has been replaced".into()),
+                retryable: false,
+            };
+        }
 
-        // A concurrent stop must win over a late bound proxy reconnect.
-        match diesel::update(
-            sessions::table.find(existing_session.id).filter(
-                sessions::paused.eq(false).or(bound_session
-                    .is_none()
-                    .into_sql::<diesel::sql_types::Bool>()),
-            ),
-        )
-        .set((
-            sessions::status.eq(SessionStatus::Active.as_str()),
-            sessions::paused.eq(false),
-            // Note: launch_failure_count is intentionally NOT reset here. A
-            // crash-looping session registers successfully on every attempt
-            // (then exits ~1s later), so resetting on registration kept the
-            // backoff pinned at zero. The counter is now reset only on a
-            // healthy completed run (see `record_exit_for_backoff`), so it
-            // reflects runtime health and the crash-loop backoff can escalate.
-            //
-            // Release the launch lease: registration means this launch is no
-            // longer in flight, so reconcile may claim it again once the
-            // session stops running.
-            sessions::launch_lease_until.eq(None::<chrono::NaiveDateTime>),
-            sessions::last_activity.eq(diesel::dsl::now),
-            sessions::working_directory.eq(params.working_directory),
-            sessions::git_branch.eq(params.git_branch),
-            sessions::client_version.eq(params.client_version),
-            sessions::hostname.eq(params.hostname),
-            sessions::repo_url.eq(params.repo_url),
-            sessions::launcher_id.eq(params.launcher_id),
-            sessions::fork_launch_pending.eq(false),
-            sessions::claude_args.eq(crate::models::JsonVec(params.claude_args.clone())),
-        ))
-        .execute(&mut conn)
+        // A concurrent stop or replacement must win over a late proxy reconnect.
+        let reattach = RegistrationReattach {
+            allow_paused_override: bound_session.is_none(),
+            working_directory: params.working_directory,
+            git_branch: params.git_branch.as_deref(),
+            client_version: params.client_version.as_deref(),
+            hostname: params.hostname,
+            repo_url: params.repo_url.as_deref(),
+            launcher_id: params.launcher_id,
+            claude_args: params.claude_args,
+        };
+        match session_lifecycle::activate_on_registration(&mut conn, existing_session.id, &reattach)
         {
             Ok(0) => RegistrationResult {
                 success: false,
                 session_id: None,
                 owner_id: None,
-                error: Some("Session is paused or no longer exists".into()),
+                error: Some("Session is paused, replaced, or no longer exists".into()),
                 retryable: false,
             },
             Ok(_) => {
@@ -351,44 +336,24 @@ fn create_new_session(
     params: &RegistrationParams,
     launcher_version: Option<String>,
 ) -> RegistrationResult {
-    use crate::schema::{session_members, sessions};
-
-    let new_session = NewSessionWithId {
-        id: params.claude_session_id,
+    let draft = ActiveSessionDraft {
+        session_id: params.claude_session_id,
         user_id,
-        session_name: params.session_name.to_string(),
-        session_key: params.claude_session_id.to_string(),
-        working_directory: params.working_directory.to_string(),
-        status: SessionStatus::Active.as_str().to_string(),
-        git_branch: params.git_branch.clone(),
-        client_version: params.client_version.clone(),
-        hostname: params.hostname.to_string(),
+        session_name: params.session_name,
+        working_directory: params.working_directory,
+        git_branch: params.git_branch.as_deref(),
+        client_version: params.client_version.as_deref(),
+        hostname: params.hostname,
         launcher_id: params.launcher_id,
-        agent_type: params.agent_type.as_str().to_string(),
-        repo_url: params.repo_url.clone(),
+        agent_type: params.agent_type,
+        repo_url: params.repo_url.as_deref(),
         scheduled_task_id: params.scheduled_task_id,
-        paused: false,
-        claude_args: params.claude_args.clone().into(),
+        claude_args: params.claude_args,
         launcher_version,
     };
 
-    match diesel::insert_into(sessions::table)
-        .values(&new_session)
-        .get_result::<crate::models::Session>(conn)
-    {
+    match session_lifecycle::create_active_session(conn, draft) {
         Ok(session) => {
-            let new_member = NewSessionMember {
-                session_id: session.id,
-                user_id,
-                role: SessionRole::Owner.as_str().to_string(),
-            };
-            if let Err(e) = diesel::insert_into(session_members::table)
-                .values(&new_member)
-                .execute(conn)
-            {
-                error!("Failed to create session_member: {}", e);
-            }
-
             info!(
                 "Session persisted to DB: {} ({}) branch: {:?} agent: {}",
                 params.session_name, params.claude_session_id, params.git_branch, params.agent_type
@@ -793,5 +758,118 @@ mod tests {
 
         let _ = diesel::delete(sessions::table.find(session_id)).execute(&mut conn);
         let _ = diesel::delete(users::table.find(user.id)).execute(&mut conn);
+    }
+
+    #[test]
+    fn replaced_session_cannot_be_reactivated_by_registration() {
+        use crate::handlers::proxy_tokens::{issue_proxy_token, TokenPersist};
+        use crate::schema::{sessions, users};
+        use crate::test_support::{insert_session, insert_user, shared_pool, test_app_state};
+
+        let Some(pool) = shared_pool() else {
+            return;
+        };
+        let state = test_app_state(pool);
+        let mut conn = state.conn().unwrap();
+        let owner = insert_user(&mut conn, "replaced-reattach");
+        let old = insert_session(&mut conn, owner.id, "old-session");
+        let replacement_id = Uuid::new_v4();
+        let token = issue_proxy_token(
+            &mut conn,
+            state.jwt_secret.as_bytes(),
+            owner.id,
+            TokenPersist::Create {
+                name: "replaced-reattach",
+            },
+            Some(1),
+        )
+        .unwrap()
+        .token;
+
+        // Registering a successor marks the old session Replaced and creates the new one Active.
+        let replaced_res = register_or_update_session(
+            &state,
+            &RegistrationParams {
+                claude_session_id: replacement_id,
+                session_name: "new-session",
+                auth_token: Some(&token),
+                working_directory: "/repo",
+                resuming: false,
+                git_branch: &None,
+                client_version: &None,
+                replaces_session_id: Some(old.id),
+                hostname: "host",
+                launcher_id: None,
+                agent_type: shared::AgentType::Claude,
+                repo_url: &None,
+                scheduled_task_id: None,
+                claude_args: &vec![],
+            },
+        );
+        assert!(replaced_res.success);
+        assert_eq!(
+            sessions::table
+                .find(old.id)
+                .select(sessions::status)
+                .first::<String>(&mut conn)
+                .unwrap(),
+            SessionStatus::Replaced.as_str()
+        );
+        assert_eq!(
+            sessions::table
+                .find(replacement_id)
+                .select(sessions::status)
+                .first::<String>(&mut conn)
+                .unwrap(),
+            SessionStatus::Active.as_str()
+        );
+
+        // A fresh unbound owner token still cannot reactivate the Replaced session.
+        let unbound_token = issue_proxy_token(
+            &mut conn,
+            state.jwt_secret.as_bytes(),
+            owner.id,
+            TokenPersist::Create {
+                name: "replaced-reattach-2",
+            },
+            Some(1),
+        )
+        .unwrap()
+        .token;
+        let stale_reattach = register_or_update_session(
+            &state,
+            &RegistrationParams {
+                claude_session_id: old.id,
+                session_name: &old.session_name,
+                auth_token: Some(&unbound_token),
+                working_directory: &old.working_directory,
+                resuming: true,
+                git_branch: &old.git_branch,
+                client_version: &old.client_version,
+                replaces_session_id: None,
+                hostname: &old.hostname,
+                launcher_id: old.launcher_id,
+                agent_type: shared::AgentType::Claude,
+                repo_url: &old.repo_url,
+                scheduled_task_id: None,
+                claude_args: &vec![],
+            },
+        );
+        assert!(!stale_reattach.success);
+        assert!(!stale_reattach.retryable);
+        assert!(stale_reattach.session_id.is_none());
+        assert_eq!(
+            sessions::table
+                .find(old.id)
+                .select(sessions::status)
+                .first::<String>(&mut conn)
+                .unwrap(),
+            SessionStatus::Replaced.as_str()
+        );
+
+        let _ =
+            diesel::delete(sessions::table.filter(sessions::id.eq_any([old.id, replacement_id])))
+                .execute(&mut conn);
+        let _ = diesel::delete(users::table.find(owner.id)).execute(&mut conn);
     }
 }

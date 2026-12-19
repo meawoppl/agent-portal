@@ -83,7 +83,7 @@ pub(super) fn use_dashboard_focus(
                 active_session_ids(&sessions),
                 sessions
                     .iter()
-                    .map(|session| (session.key, session.info.status.clone()))
+                    .map(|session| (session.key, session.info.status))
                     .collect::<Vec<_>>(),
                 connected_sessions.clone(),
                 hidden_sessions.clone(),
