@@ -11,6 +11,7 @@ mod notification_launch;
 mod notification_sound;
 mod pages;
 mod portal_client;
+mod session_mux;
 #[cfg(test)]
 pub mod test_fixtures;
 pub mod utils;

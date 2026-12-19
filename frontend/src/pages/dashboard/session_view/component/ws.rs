@@ -52,6 +52,7 @@ impl SessionView {
             WsEvent::HistoryBatch(messages, last_created_at, truncated) => {
                 if truncated {
                     self.messages.edit().clear();
+                    self.persisted_rows.clear();
                     self.last_message_timestamp = None;
                 }
                 // A reconnect batch is the authoritative state since the last
@@ -67,8 +68,9 @@ impl SessionView {
                         self.observe_claude_effort(message.content(), &output);
                     }
                 }
+                let fresh = self.persisted_rows.unseen_replay(messages);
                 let buffer = self.messages.edit();
-                buffer.extend(messages);
+                buffer.extend(fresh);
                 deduplicate_secret_notices(buffer);
                 self.enforce_render_budget(ctx.props().session.agent_type);
                 // Set the reconnect-replay watermark to the server-assigned
@@ -328,6 +330,9 @@ impl SessionView {
         ctx: &Context<Self>,
         output: RenderedMessage,
     ) -> bool {
+        if self.persisted_rows.seen_live(&output) {
+            return false;
+        }
         if output.secret_request_id().is_some_and(|id| {
             self.messages
                 .iter()

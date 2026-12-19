@@ -75,6 +75,15 @@ pub struct UseClientWebSocket {
     pub session_launches: HashMap<SessionKey, u32>,
 }
 
+/// Ends this connection's session subscriptions when it closes, so views
+/// reconnect through the next one.
+struct SessionMuxGuard(ConnId, u64);
+impl Drop for SessionMuxGuard {
+    fn drop(&mut self) {
+        crate::session_mux::disconnected(self.0, self.1);
+    }
+}
+
 struct HomeRpcGuard(Option<u64>);
 impl Drop for HomeRpcGuard {
     fn drop(&mut self) {
@@ -177,6 +186,7 @@ fn use_live_client_websocket() -> UseClientWebSocket {
                     // Unlinked or signed out: another account taking this
                     // place must not inherit its session failures.
                     live.dispatch(client_websocket_events::ClientWsAction::ForgetConn(*conn));
+                    crate::session_mux::forget(*conn);
                     false
                 }
             });
@@ -226,10 +236,11 @@ fn use_live_client_websocket() -> UseClientWebSocket {
                                     }
                                 }
                                 if portal.conn() == ConnId::HOME { shutdown_reason.set(Some("Connecting to server".into())); }
-                                match crate::browser_protocol::connect(&portal, &[shared::protocol::CLIENT_CAPABILITY_SESSION_LIST, shared::protocol::CLIENT_CAPABILITY_WORKING_GROUPS, shared::protocol::CLIENT_CAPABILITY_SESSION_ATTENTION], |msg| {
+                                crate::session_mux::connecting(portal.conn());
+                                match crate::browser_protocol::connect(&portal, &[shared::protocol::CLIENT_CAPABILITY_SESSION_LIST, shared::protocol::CLIENT_CAPABILITY_WORKING_GROUPS, shared::protocol::CLIENT_CAPABILITY_SESSION_ATTENTION, shared::protocol::CLIENT_CAPABILITY_SESSION_SUBSCRIPTIONS], |msg| {
                                     handle_server_message(portal.conn(), msg, &shutdown_reason, &live);
                                 }).await {
-                                        Ok((conn, config)) => {
+                                        Ok((conn, config, acknowledged)) => {
                                             if portal.conn() == ConnId::HOME {
                                                 shutdown_reason.set(None);
                                                 if known_version.as_ref().is_some_and(|old| is_newer_version(old, &config.server_version)) {
@@ -240,6 +251,8 @@ fn use_live_client_websocket() -> UseClientWebSocket {
                                             let (mut sender, mut receiver) = conn.split();
                                             let (requests, mut requests_rx) = futures_channel::mpsc::unbounded();
                                             let _rpc_guard = HomeRpcGuard((portal.conn() == ConnId::HOME).then(|| crate::dashboard_rpc::connect(requests.clone())));
+                                            let multiplexed = acknowledged.iter().any(|capability| capability == shared::protocol::CLIENT_CAPABILITY_SESSION_SUBSCRIPTIONS);
+                                            let _mux_guard = SessionMuxGuard(portal.conn(), crate::session_mux::connected(portal.conn(), requests.clone(), multiplexed));
                                             let _requests_keepalive = requests;
                                             let mut announced = false;
                                             loop {
@@ -271,7 +284,7 @@ fn use_live_client_websocket() -> UseClientWebSocket {
                                                         }
                                                         if let shared::ServerToClient::DashboardResult { request_id, result } = msg {
                                                             if portal.conn() == ConnId::HOME { crate::dashboard_rpc::resolve(request_id, result); }
-                                                        } else {
+                                                        } else if let Some(msg) = crate::session_mux::route(portal.conn(), msg) {
                                                             handle_server_message(portal.conn(), msg, &shutdown_reason, &live);
                                                         }
                                                     },
@@ -292,7 +305,10 @@ fn use_live_client_websocket() -> UseClientWebSocket {
                                             }
                                             // No sender was exposed; do not replay mutations or
                                             // turn a failed handshake into a legacy connection.
-                                            if !error.retryable { break; }
+                                            if !error.retryable {
+                                                crate::session_mux::give_up(portal.conn());
+                                                break;
+                                            }
                                         }
                                 }
                                 if portal.is_linked() {

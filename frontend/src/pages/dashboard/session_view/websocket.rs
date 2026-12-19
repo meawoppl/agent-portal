@@ -129,12 +129,24 @@ pub fn connect_websocket(
     let portal = portal.clone();
     let send_lifetime = lifetime.clone();
     lifetime.spawn(async move {
+        if let Some(link) = crate::session_mux::resolve(portal.conn()).await {
+            run_subscription(
+                link,
+                &send_lifetime,
+                session_id,
+                replay_after,
+                resuming,
+                &on_event,
+            )
+            .await;
+            return;
+        }
         match crate::browser_protocol::connect(&portal, &[], |msg| {
             handle_proxy_message(msg, &on_event)
         })
         .await
         {
-            Ok((conn, _config)) => {
+            Ok((conn, _config, _)) => {
                 let (mut sender, mut receiver) = conn.split();
 
                 let register_msg = ClientToServer::Register(shared::RegisterFields {
@@ -205,6 +217,65 @@ pub fn connect_websocket(
             }
         }
     });
+}
+
+/// Carry the view's session stream on the portal's user socket. Emits the same
+/// events as a socket of its own: `Connected` once the server accepts the
+/// subscription, the session's frames, and `Error` when the subscription is
+/// refused, ended, or its socket drops, which sends the view through its
+/// usual reconnect with a fresh subscription.
+async fn run_subscription(
+    link: crate::session_mux::MuxLink,
+    lifetime: &SocketLifetime,
+    session_id: Uuid,
+    replay_after: Option<String>,
+    resuming: bool,
+    on_event: &Callback<WsEvent>,
+) {
+    use crate::session_mux::RouteEvent;
+
+    let Some(mut subscription) =
+        crate::session_mux::subscribe(link, session_id, replay_after, resuming)
+    else {
+        on_event.emit(WsEvent::Error("Connection lost".to_string()));
+        return;
+    };
+    while let Some(event) = subscription.next().await {
+        match event {
+            RouteEvent::Frame(ServerToClient::Subscribed { error: None, .. }) => {
+                let (queue_tx, mut queue_rx) = futures_channel::mpsc::unbounded::<ClientToServer>();
+                let (id, sender) = (subscription.id(), subscription.sender());
+                lifetime.spawn(async move {
+                    while let Some(message) = queue_rx.next().await {
+                        let frame = ClientToServer::Session {
+                            subscription_id: id,
+                            message: Box::new(message),
+                        };
+                        if sender.unbounded_send(frame).is_err() {
+                            break;
+                        }
+                    }
+                });
+                on_event.emit(WsEvent::Connected(queue_tx));
+            }
+            RouteEvent::Frame(ServerToClient::Subscribed {
+                error: Some(error), ..
+            }) => {
+                on_event.emit(WsEvent::Error(error));
+                return;
+            }
+            RouteEvent::Frame(ServerToClient::Session { message, .. }) => {
+                handle_proxy_message(*message, on_event);
+            }
+            RouteEvent::Frame(ServerToClient::SubscriptionEnded { reason, .. }) => {
+                on_event.emit(WsEvent::Error(reason));
+                return;
+            }
+            RouteEvent::Frame(_) => {}
+            RouteEvent::Lost => break,
+        }
+    }
+    on_event.emit(WsEvent::Error("Connection lost".to_string()));
 }
 
 /// Handle incoming server message and emit appropriate events
