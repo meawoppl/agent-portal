@@ -402,14 +402,14 @@ pub enum SubAgentActivityKind {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum DynamicToolCallOutputContentItem {
     #[serde(rename = "inputText")]
-    InputText { text: String },
+    Text { text: String },
     #[serde(rename = "inputImage")]
-    InputImage {
+    Image {
         #[serde(rename = "imageUrl")]
         image_url: String,
     },
     #[serde(rename = "inputAudio")]
-    InputAudio {
+    Audio {
         #[serde(rename = "audioUrl")]
         audio_url: String,
     },
