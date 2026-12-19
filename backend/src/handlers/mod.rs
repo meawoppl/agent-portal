@@ -25,7 +25,7 @@ pub mod media_security;
 pub mod media_store;
 pub mod messages;
 pub mod mobile_links;
-pub mod peek_summary;
+pub use crate::provider::peek_summary;
 pub mod plugins;
 pub mod portal_connections;
 pub mod privacy;

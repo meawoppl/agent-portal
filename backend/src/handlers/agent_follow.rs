@@ -1,6 +1,6 @@
 //! Read-only activity-driven long poll. Wake hints may coalesce or be lost;
 //! only the transactionally assigned PostgreSQL sequence advances the cursor.
-mod lifecycle;
+use crate::provider::lifecycle;
 
 use crate::schema::{messages, session_follow_heads, session_follow_messages, session_members};
 use crate::{errors::AppError, AppState};
