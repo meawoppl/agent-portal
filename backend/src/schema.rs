@@ -266,6 +266,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    schedule_session_grants (task_id, session_id) {
+        task_id -> Uuid,
+        session_id -> Uuid,
+        can_edit -> Bool,
+    }
+}
+
+diesel::table! {
     scheduled_input_receipts (id) {
         id -> Uuid,
         run_id -> Uuid,
@@ -911,6 +919,8 @@ diesel::joinable!(portal_connections -> users (user_id));
 diesel::joinable!(proxy_auth_tokens -> sessions (session_id));
 diesel::joinable!(proxy_auth_tokens -> users (user_id));
 diesel::joinable!(push_subscriptions -> users (user_id));
+diesel::joinable!(schedule_session_grants -> scheduled_tasks (task_id));
+diesel::joinable!(schedule_session_grants -> sessions (session_id));
 diesel::joinable!(scheduled_input_receipts -> scheduled_task_runs (run_id));
 diesel::joinable!(scheduled_input_receipts -> users (user_id));
 diesel::joinable!(scheduled_task_runs -> scheduled_tasks (task_id));
@@ -991,6 +1001,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     portal_instance,
     proxy_auth_tokens,
     push_subscriptions,
+    schedule_session_grants,
     scheduled_input_receipts,
     scheduled_task_runs,
     scheduled_tasks,
