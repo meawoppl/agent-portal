@@ -107,6 +107,44 @@ fn session_owner(
         .ok_or(AppError::Forbidden)
 }
 
+/// Apply the owner's current secret rules to free-form fields before returning
+/// schedule configuration to an agent, including on an otherwise unrelated edit.
+fn agent_task_info(
+    task: ScheduledTask,
+    rules: &crate::secrets::redaction::Redactor,
+) -> ScheduledTaskInfo {
+    let mut info = task_to_info(task);
+    let fields = &mut info.fields;
+    for value in [
+        &mut fields.name,
+        &mut fields.prompt,
+        &mut fields.cron_expression,
+        &mut fields.timezone,
+        &mut info.hostname,
+        &mut fields.launch.working_directory,
+    ] {
+        *value = rules.redact_str(value);
+    }
+    for value in fields
+        .launch
+        .session_name
+        .iter_mut()
+        .chain(fields.launch.claude_args.iter_mut())
+    {
+        *value = rules.redact_str(value);
+    }
+    if let WorktreeMode::Repo {
+        branch: Some(branch),
+    }
+    | WorktreeMode::Scratch {
+        branch: Some(branch),
+    } = &mut fields.launch.worktree
+    {
+        *branch = rules.redact_str(branch);
+    }
+    info
+}
+
 fn visible_tasks(
     conn: &mut PgConnection,
     owner: Uuid,
@@ -123,11 +161,15 @@ fn visible_tasks(
     if let Some(id) = id {
         query = query.filter(scheduled_tasks::id.eq(id));
     }
-    Ok(query
-        .load::<(ScheduledTask, bool)>(conn)?
+    let tasks = query.load::<(ScheduledTask, bool)>(conn)?;
+    if tasks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rules = crate::secrets::redaction::snapshot_for_user(conn, owner)?;
+    Ok(tasks
         .into_iter()
         .map(|(task, edit)| GrantedScheduledTask {
-            task: task_to_info(task),
+            task: agent_task_info(task, &rules),
             access: if edit {
                 ScheduleAccess::Edit
             } else {
@@ -191,6 +233,30 @@ pub async fn edit(
                 if patch == AgentScheduleEdit::default() {
                     return Err(AppError::BadRequest("Provide at least one schedule change"));
                 }
+                crate::secrets::redaction::lock_generation(conn)?;
+                let rules = crate::secrets::redaction::snapshot_for_user(conn, owner)?;
+                if [
+                    &patch.name,
+                    &patch.prompt,
+                    &patch.timezone,
+                    &patch.cron_expression,
+                ]
+                .into_iter()
+                .flatten()
+                .any(|text| rules.redact_str(text) != *text)
+                {
+                    return Err(AppError::BadRequest(
+                        "Schedule change contains a protected value",
+                    ));
+                }
+                if let Some(tz) = &patch.timezone {
+                    if shared::timezone::canonicalize_timezone(tz)
+                        .parse::<chrono_tz::Tz>()
+                        .is_err()
+                    {
+                        return Err(AppError::BadRequest("Unrecognized time zone"));
+                    }
+                }
                 let req = UpdateScheduledTaskRequest {
                     name: patch.name,
                     cron_expression: patch.cron_expression,
@@ -199,7 +265,10 @@ pub async fn edit(
                     enabled: patch.enabled,
                     ..Default::default()
                 };
-                Ok((owner, update_task(conn, owner, task, req)?))
+                Ok((
+                    owner,
+                    agent_task_info(update_task(conn, owner, task, req)?, &rules),
+                ))
             })
         })
         .await?;
@@ -208,7 +277,7 @@ pub async fn edit(
         .db_pool
         .run_db_work(move || send_schedule_sync(&sync, owner))
         .await?;
-    Ok(Json(task_to_info(updated)))
+    Ok(Json(updated))
 }
 
 #[cfg(test)]
