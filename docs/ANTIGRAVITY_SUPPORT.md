@@ -25,9 +25,11 @@ waiting for its session-end acknowledgement.
 
 ## Installation and authentication
 
-The Computers tab installs the PyPI harness in a launcher-owned virtual
-environment. Discovery also supports `ANTIGRAVITY_HARNESS_PATH`, `localharness`
-on `PATH`, and the binary in an independently installed Python wheel.
+The Computers tab installs the PyPI wheel's harness and version metadata together
+and links `~/.local/bin/localharness` to the executable. The launcher reads the
+version from that wheel. For an older standalone Portal install that shows
+“Version unavailable”, update the launcher and select **Reinstall** in Computers.
+Discovery uses `ANTIGRAVITY_HARNESS_PATH` or `localharness` on `PATH`.
 
 The default model is `gemini-flash-latest`; the model selector and `--model`
 argument configure other supported models. Credential probing recognizes

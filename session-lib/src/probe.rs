@@ -240,6 +240,28 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 mod muse_probe_tests {
     use super::*;
 
+    #[test]
+    fn reads_version_from_the_executables_own_wheel() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let binary = root.path().join("google/antigravity/bin/localharness");
+        std::fs::create_dir_all(root.path().join("google/antigravity/bin"))?;
+        std::fs::write(&binary, [])?;
+        let metadata = root.path().join("google_antigravity-0.1.24.dist-info");
+        std::fs::create_dir(&metadata)?;
+        std::fs::write(
+            metadata.join("METADATA"),
+            "Name: google-antigravity\nVersion: 0.1.24\n",
+        )?;
+        assert_eq!(
+            antigravity_wheel_version(&binary).as_deref(),
+            Some("0.1.24")
+        );
+        let standalone = root.path().join("localharness");
+        std::fs::copy(&binary, &standalone)?;
+        assert_eq!(antigravity_wheel_version(&standalone), None);
+        Ok(())
+    }
+
     /// Muse and Antigravity join the probe set — the matrix needs columns even on
     /// hosts where the binary is absent.
     #[test]

@@ -67,16 +67,11 @@ enum UpdatePhase {
     TimedOut,
 }
 
-/// A tracked in-flight update. Carries the display metadata captured at request
-/// time so we can render a "phantom" row for the launcher while it is absent
-/// from the connected list (mid-restart).
+/// Last known machine details keep the same row visible during a restart.
 #[derive(Clone, PartialEq)]
 struct UpdateEntry {
     launcher: LauncherInfo,
     probe: Option<ProbeState>,
-    /// The version the launcher reported *before* the update — the baseline the
-    /// reconnect is compared against.
-
     /// Whether this row is tracking an update-and-restart or a bare restart.
     mode: LifecycleMode,
     phase: UpdatePhase,
@@ -377,8 +372,7 @@ fn launcher_row(props: &LauncherRowProps) -> Html {
     // the transient "requested…" line (Succeeded/SameVersion wording is shared).
     let is_restart_mode = props.mode == Some(LifecycleMode::Restart);
 
-    // Optional status line beneath the row for terminal/transient phases that
-    // apply to a launcher that IS present (came back online, or same version).
+    // Reserve the same status line throughout the lifecycle.
     let (status_class, status) = match &props.phase {
         Some(UpdatePhase::Succeeded { new_version, .. }) => (
             "launcher-status--success",
@@ -662,7 +656,7 @@ pub fn launchers_panel() -> Html {
     }
 
     // Shared driver for both lifecycles: optimistically record the Requested
-    // phase (so the row locks and the phantom machinery engages), POST to the
+    // phase (so the row locks), POST to the
     // mode's endpoint, and roll the entry back if the request never started.
     let begin_lifecycle = {
         let request_error = request_error.clone();
@@ -670,8 +664,7 @@ pub fn launchers_panel() -> Html {
         let launchers = launchers.clone();
         let probes = probes.clone();
         move |launcher_id: Uuid, mode: LifecycleMode| {
-            // Snapshot the pre-lifecycle metadata now — we need name/host/version
-            // to render the phantom row once the launcher drops off the list.
+            // Retain the row and its last probe until discovery catches up.
             let meta = launchers
                 .iter()
                 .find(|l| l.launcher_id == launcher_id)
