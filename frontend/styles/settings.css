@@ -551,15 +551,13 @@
 /* Computer lifecycle actions share the agent install button treatment. */
 .launcher-update-actions {
     display: grid;
-    grid-template-columns: max-content;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.5rem;
-    justify-content: start;
     align-items: center;
 }
 
-.launcher-update-primary,
-.launcher-restart-button,
-.launcher-update-secondary {
+.launcher-update-actions > button {
+    width: 100%;
     white-space: nowrap;
 }
 
@@ -586,7 +584,7 @@
 }
 
 .launcher-update-secondary.is-placeholder {
-    display: none;
+    visibility: hidden;
 }
 
 /* Per-launcher update lifecycle feedback (#710 follow-up) */
@@ -607,6 +605,10 @@
     font-size: 0.85rem;
     padding-bottom: 0.25rem;
 }
+.launcher-status:empty::before {
+    content: "\00a0";
+}
+
 .launcher-status--waiting {
     color: var(--text-secondary);
 }

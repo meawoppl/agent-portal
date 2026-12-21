@@ -90,10 +90,7 @@ impl AgentType {
             },
             AgentType::Antigravity => AgentInstallCommand {
                 program: "bash",
-                args: vec![
-                    "-c",
-                    "set -euo pipefail; tmp=$(mktemp -d); python3 -m pip download google-antigravity --no-deps -d \"$tmp\"; mkdir -p ~/.local/bin; unzip -o -j \"$tmp\"/*.whl 'google/antigravity/bin/localharness' -d ~/.local/bin; chmod +x ~/.local/bin/localharness",
-                ],
+                args: vec!["-c", include_str!("install_antigravity.sh")],
             },
         }
     }

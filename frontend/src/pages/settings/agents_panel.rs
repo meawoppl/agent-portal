@@ -86,7 +86,7 @@ fn render_install_cell(
     on_sign_in: &Callback<LoginTarget>,
     on_install: &Callback<InstallTarget>,
 ) -> Html {
-    if !install.installed {
+    let install_button = |label: &'static str| {
         let target = InstallTarget {
             launcher_id: launcher.launcher_id,
             agent_type: agent,
@@ -95,12 +95,12 @@ fn render_install_cell(
         };
         let on_install = on_install.clone();
         let onclick = Callback::from(move |_: MouseEvent| on_install.emit(target.clone()));
-        return html! {
-            <td class="agents-cell not-installed">
-                <span class="agents-badge missing">{ "Not installed" }</span>
-                <button class="agents-signin" {onclick}>{ "Install" }</button>
-            </td>
-        };
+        html! {
+                <button class="agents-signin" disabled={!launcher.connected} {onclick}>{ label }</button>
+        }
+    };
+    if !install.installed {
+        return html! {<td class="agents-cell not-installed"><span class="agents-badge missing">{"Not installed"}</span>{install_button("Install")}</td>};
     }
     let (login_class, login_text) = login_summary(&install.login);
     let login_label = match &install.login {
@@ -118,6 +118,7 @@ fn render_install_cell(
             <div class="agents-version" title={version.unwrap_or("This agent did not report a version").to_owned()}>
                 { version.unwrap_or("Version unavailable").to_owned() }
             </div>
+            if agent == AgentType::Antigravity && version.is_none() { {install_button("Reinstall")} }
             if let AgentLoginStatus::LoggedIn { label, plan, via } = &install.login {
                 <div class="agents-details" title={login_text}>
                     if let Some(label) = label {
@@ -130,7 +131,7 @@ fn render_install_cell(
                     }
                 </div>
             }
-            { for sign_in_button(&install.login, agent, agent_name, launcher.launcher_id, on_sign_in) }
+            { for sign_in_button(&install.login, agent, agent_name, launcher.launcher_id, launcher.connected, on_sign_in) }
         </td>
     }
 }
@@ -151,6 +152,7 @@ fn sign_in_button(
     agent: AgentType,
     agent_name: &str,
     launcher_id: Uuid,
+    connected: bool,
     on_sign_in: &Callback<LoginTarget>,
 ) -> Option<Html> {
     // Muse can be installed and its credential state is probed, but the
@@ -170,7 +172,7 @@ fn sign_in_button(
     let on_sign_in = on_sign_in.clone();
     let onclick = Callback::from(move |_: MouseEvent| on_sign_in.emit(target.clone()));
     Some(html! {
-        <button class="agents-signin" {onclick}>{ "Sign in" }</button>
+        <button class="agents-signin" disabled={!connected} {onclick}>{ "Sign in" }</button>
     })
 }
 
@@ -246,6 +248,7 @@ mod tests {
             AgentType::Muse,
             "Muse",
             Uuid::nil(),
+            true,
             &Callback::noop(),
         )
         .is_none());
@@ -254,6 +257,7 @@ mod tests {
             AgentType::Antigravity,
             "Antigravity",
             Uuid::nil(),
+            true,
             &Callback::noop(),
         )
         .is_none());
