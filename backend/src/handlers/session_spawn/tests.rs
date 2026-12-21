@@ -497,6 +497,7 @@ async fn grouped_launch_is_atomic_owner_scoped_and_inherits_permission_preset() 
     bad.group = Some(foreign.to_string());
     let failed = submit(&f, bad).await.unwrap();
     assert_eq!(failed.state, SpawnRequestState::Failed);
+    assert_eq!(failed.error_code.as_deref(), Some("group_not_found"));
     assert!(!diesel::select(diesel::dsl::exists(
         sessions::table.find(failed.child_session_id.unwrap())
     ))

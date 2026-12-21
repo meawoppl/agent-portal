@@ -171,7 +171,9 @@ pub(crate) fn launch_owned_session(
     if let Some(group) = child.as_ref().and_then(|c| c.group.as_deref()) {
         super::working_groups::spawn_group_worker(app_state, user_id, group, session_id, persist)?;
     } else {
-        app_state.conn()?.transaction::<_, AppError, _>(persist)?;
+        app_state
+            .conn()?
+            .transaction::<_, AppError, _>(|conn| persist(conn))?;
     }
     if let (Some(child), Some(note)) = (&child, child_notice) {
         if let Err(e) = super::session_spawn::broadcast_notice(app_state, &child.parent, note) {

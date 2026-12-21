@@ -168,7 +168,7 @@ fn policy(conn: &mut PgConnection, parent: Uuid) -> Result<SpawnPolicyResponse, 
     let approval_mode = match row.approval_mode.as_str() {
         "auto" => SpawnApprovalMode::Auto,
         "off" => SpawnApprovalMode::Off,
-        "first_spawn" => SpawnApprovalMode::FirstSpawn,
+        "first_spawn" => SpawnApprovalMode::Auto,
         _ => {
             return Err(SpawnFailure::new(
                 "invalid_policy",
@@ -195,6 +195,12 @@ fn mode(p: SpawnApprovalMode) -> &'static str {
     }
 }
 fn validate_policy(p: &SpawnPolicy) -> Result<(), SpawnFailure> {
+    if p.approval_mode == SpawnApprovalMode::FirstSpawn {
+        return Err(SpawnFailure::new(
+            "invalid_policy",
+            "First-spawn approval has been retired; choose auto or off",
+        ));
+    }
     if !(1..=32).contains(&p.max_children)
         || !(1..=8).contains(&p.max_depth)
         || !(60..=604800).contains(&p.idle_timeout_seconds)
@@ -626,11 +632,19 @@ fn dispatch(state: Arc<AppState>, row: RequestRow) -> Result<SpawnRequestInfo, S
     if let Err(e) =
         super::launchers::launch_owned_session(&state, row.user_id, request, Some(child))
     {
+        let code = match &e {
+            AppError::NotFound("working group") => "group_not_found",
+            AppError::Conflict(
+                "Working group is full; remove a worker before adding a session",
+            ) => "group_full",
+            AppError::BadRequest("Group name is ambiguous; use its UUID") => "ambiguous_group",
+            _ => "launch_failed",
+        };
         let mut conn = state.conn()?;
         diesel::update(requests::table.find(row.id))
             .set((
                 requests::state.eq("failed"),
-                requests::error_code.eq("launch_failed"),
+                requests::error_code.eq(code),
                 requests::updated_at.eq(diesel::dsl::now),
             ))
             .execute(&mut conn)?;
