@@ -1,3 +1,4 @@
+mod agent_access;
 use crate::components::model_select::{extract_model_arg, model_cli_args};
 use crate::components::skip_permissions::{
     auto_mode_args, skip_permissions_args, skip_permissions_label, strip_auto_mode_args,
@@ -1023,6 +1024,7 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                                             { if is_confirming { "Confirm?" } else { "Delete" } }
                                         </button>
                                     </div>
+                                    <agent_access::AgentAccess key={task_id.to_string()} task={task_id}/>
                                 </div>
                             }
                         }) }

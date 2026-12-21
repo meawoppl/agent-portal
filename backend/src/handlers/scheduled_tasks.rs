@@ -2,6 +2,8 @@
 //!
 //! CRUD endpoints for managing scheduled (cron) tasks.
 
+pub mod agent_access;
+
 use axum::{
     extract::{Path, State},
     Json,
@@ -260,7 +262,9 @@ pub(crate) fn send_initial_schedule_sync(
 pub async fn list_tasks_handler(
     State(app_state): State<Arc<AppState>>,
     CurrentUserId(user_id): CurrentUserId,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<ScheduledTaskListResponse>, AppError> {
+    crate::auth::require_manual_launch_credential(&app_state, &headers)?;
     let mut conn = app_state.conn()?;
 
     let tasks: Vec<ScheduledTask> = scheduled_tasks::table
@@ -276,7 +280,9 @@ pub async fn list_tasks_handler(
 pub async fn upcoming_tasks_handler(
     State(app_state): State<Arc<AppState>>,
     CurrentUserId(user_id): CurrentUserId,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<UpcomingScheduledTasksResponse>, AppError> {
+    crate::auth::require_manual_launch_credential(&app_state, &headers)?;
     let mut conn = app_state.conn()?;
     let tasks: Vec<ScheduledTask> = scheduled_tasks::table
         .filter(scheduled_tasks::user_id.eq(user_id))
@@ -369,14 +375,18 @@ pub async fn update_task_handler(
     crate::auth::require_manual_launch_credential(&app_state, &headers)?;
     let mut conn = app_state.conn()?;
 
-    // Verify ownership
-    scheduled_tasks::table
-        .filter(scheduled_tasks::id.eq(task_id))
-        .filter(scheduled_tasks::user_id.eq(user_id))
-        .select(scheduled_tasks::id)
-        .first::<Uuid>(&mut conn)
-        .map_err(|_| AppError::NotFound("scheduled task"))?;
+    let updated = update_task(&mut conn, user_id, task_id, req)?;
+    drop(conn);
+    send_schedule_sync(&app_state, user_id);
+    Ok(Json(task_to_info(updated)))
+}
 
+fn update_task(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    task_id: Uuid,
+    req: UpdateScheduledTaskRequest,
+) -> Result<ScheduledTask, AppError> {
     // Validate cron if provided
     if let Some(ref cron) = req.cron_expression {
         if let Err(err) = validate_cron_expression(cron) {
@@ -419,22 +429,22 @@ pub async fn update_task_handler(
             .filter(scheduled_tasks::user_id.eq(user_id)),
     )
     .set((&changeset, scheduled_tasks::updated_at.eq(diesel::dsl::now)))
-    .get_result(&mut conn)?;
+    .get_result(conn)
+    .optional()?
+    .ok_or(AppError::NotFound("scheduled task"))?;
 
     info!("Updated scheduled task '{}' ({})", updated.name, updated.id);
-
-    // Notify connected launchers
-    send_schedule_sync(&app_state, user_id);
-
-    Ok(Json(task_to_info(updated)))
+    Ok(updated)
 }
 
 /// DELETE /api/scheduled-tasks/:id
 pub async fn delete_task_handler(
     State(app_state): State<Arc<AppState>>,
     CurrentUserId(user_id): CurrentUserId,
+    headers: axum::http::HeaderMap,
     Path(task_id): Path<Uuid>,
 ) -> Result<EmptyResponse, AppError> {
+    crate::auth::require_manual_launch_credential(&app_state, &headers)?;
     let mut conn = app_state.conn()?;
 
     // Verify ownership
@@ -465,8 +475,10 @@ pub async fn delete_task_handler(
 pub async fn run_task_now(
     State(app_state): State<Arc<AppState>>,
     CurrentUserId(user_id): CurrentUserId,
+    headers: axum::http::HeaderMap,
     Path(task_id): Path<Uuid>,
 ) -> Result<EmptyResponse, AppError> {
+    crate::auth::require_manual_launch_credential(&app_state, &headers)?;
     let task = scheduled_tasks::table
         .filter(scheduled_tasks::id.eq(task_id))
         .filter(scheduled_tasks::user_id.eq(user_id))
@@ -510,8 +522,10 @@ pub async fn run_task_now(
 pub async fn list_runs_handler(
     State(app_state): State<Arc<AppState>>,
     CurrentUserId(user_id): CurrentUserId,
+    headers: axum::http::HeaderMap,
     Path(task_id): Path<Uuid>,
 ) -> Result<Json<ScheduledTaskRunsResponse>, AppError> {
+    crate::auth::require_manual_launch_credential(&app_state, &headers)?;
     let mut conn = app_state.conn()?;
 
     // Verify task ownership

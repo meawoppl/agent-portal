@@ -454,3 +454,19 @@ The phase 1 migration created `hostname` as nullable and included a `next_run_at
 2. **Cost controls**: Should there be a per-task or per-schedule cost cap? The existing `total_cost_usd` on sessions tracks spend, but there's no automatic cutoff. Could add a `max_cost_usd` column that disables the task when exceeded.
 
 3. **Output notification**: Should completed scheduled runs trigger a notification (email, webhook, browser notification)? Or is checking the session history sufficient? This could be a follow-up feature.
+
+## Share a recurring task with an agent
+
+In **Settings → Schedule → Manage scheduled tasks**, open **Agent access** on the task, select an owner-controlled Portal session, and choose **View** or **View and edit**. Grants apply to that session only. Select **No access** to revoke a grant. Edit permission lets the session change the prompt that will execute on the task's configured host, as well as the name, time, timezone and enabled state.
+
+From that session:
+
+```sh
+agent-portal schedule list
+agent-portal schedule view TASK_UUID
+agent-portal schedule edit TASK_UUID --cron '0 9 * * 1-5' --timezone America/Los_Angeles
+agent-portal schedule edit TASK_UUID --prompt-file brief.txt
+agent-portal schedule edit TASK_UUID --enabled false
+```
+
+List and view return JSON with the task's effective access. Unspecified fields are preserved on edit. Creating or deleting tasks, changing their launch configuration and running them immediately remain owner actions.

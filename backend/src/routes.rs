@@ -497,6 +497,20 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         )
         // Scheduled task management endpoints
         .route(
+            "/api/scheduled-tasks/{task}/agent-access",
+            get(handlers::scheduled_tasks::agent_access::grants)
+                .put(handlers::scheduled_tasks::agent_access::set_grant),
+        )
+        .route(
+            "/api/agent/sessions/{session}/scheduled-tasks",
+            get(handlers::scheduled_tasks::agent_access::list),
+        )
+        .route(
+            "/api/agent/sessions/{session}/scheduled-tasks/{task}",
+            get(handlers::scheduled_tasks::agent_access::view)
+                .patch(handlers::scheduled_tasks::agent_access::edit),
+        )
+        .route(
             "/api/scheduled-tasks",
             get(handlers::scheduled_tasks::list_tasks_handler)
                 .post(handlers::scheduled_tasks::create_task_handler),
