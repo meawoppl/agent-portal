@@ -756,7 +756,7 @@ fn native_tag(value: &serde_json::Value) -> Option<&str> {
     }
     // The only payload in this server-owned history marker is a UUID.
     // Unknown/malformed shapes remain ordinary data, never an authority hint.
-    if tag == "secret_access_request" {
+    if matches!(tag, "secret_access_request" | "schedule_access_request") {
         return (value.as_object().is_some_and(|object| object.len() == 2)
             && value
                 .get("request_id")

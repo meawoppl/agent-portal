@@ -4,6 +4,12 @@ use std::io::Read;
 
 #[derive(Debug, clap::Subcommand)]
 pub enum ScheduleCommand {
+    /// Ask the owner in chat to share one recurring task. The owner chooses the task.
+    Request {
+        /// Request permission to edit as well as view.
+        #[arg(long)]
+        edit: bool,
+    },
     /// List recurring tasks the owner has shared with this session (JSON).
     List,
     /// View one recurring task shared with this session (JSON).
@@ -61,6 +67,21 @@ pub async fn run(action: ScheduleCommand) -> Result<()> {
             status,
             summary_stdin,
         } => (run, status, summary_stdin),
+        ScheduleCommand::Request { edit } => {
+            return show_response(
+                client
+                    .post(format!(
+                        "{base}/api/agent/sessions/{session}/schedule-access-requests"
+                    ))
+                    .bearer_auth(&token)
+                    .json(&if edit {
+                        shared::api::ScheduleAccess::Edit
+                    } else {
+                        shared::api::ScheduleAccess::View
+                    }),
+            )
+            .await
+        }
         ScheduleCommand::List => return show_response(client.get(tasks).bearer_auth(&token)).await,
         ScheduleCommand::View { task } => {
             return show_response(client.get(format!("{tasks}/{task}")).bearer_auth(&token)).await

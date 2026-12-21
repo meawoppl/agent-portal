@@ -2,6 +2,7 @@
 //!
 //! CRUD endpoints for managing scheduled (cron) tasks.
 
+pub mod access_cards;
 pub mod agent_access;
 
 use axum::{

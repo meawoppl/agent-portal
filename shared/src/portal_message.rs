@@ -460,6 +460,10 @@ pub enum PortalContent {
     SecretAccessRequest {
         request_id: Uuid,
     },
+    #[serde(rename = "schedule_access_request")]
+    ScheduleAccessRequest {
+        request_id: Uuid,
+    },
     /// Opaque pointer to an owner-reviewed, write-only secret batch.
     #[serde(rename = "secret_deposit_proposal")]
     SecretDepositProposal {
@@ -601,6 +605,10 @@ impl std::fmt::Debug for PortalContent {
             Self::SecretAccessGroup { request_id } => f
                 .debug_struct("SecretAccessGroup")
                 .field("request_id", request_id)
+                .finish(),
+            Self::ScheduleAccessRequest { request_id } => f
+                .debug_tuple("ScheduleAccessRequest")
+                .field(request_id)
                 .finish(),
             Self::SecretAccessRequest { request_id } => f
                 .debug_struct("SecretAccessRequest")

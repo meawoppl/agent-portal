@@ -8,6 +8,7 @@ mod lightbox_gesture;
 mod media;
 mod portal;
 mod result;
+mod schedule_access;
 mod secret_access;
 mod secret_deposit;
 mod system;

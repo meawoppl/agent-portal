@@ -23,6 +23,7 @@ use shared::api::*;
 use std::sync::Arc;
 use uuid::Uuid;
 mod access_requests;
+pub(crate) use access_requests::publish as publish_approval_notice;
 mod bindings;
 pub(crate) mod deposits;
 mod idempotency;

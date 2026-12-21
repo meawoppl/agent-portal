@@ -495,6 +495,15 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             axum::routing::patch(handlers::working_groups::update_group)
                 .delete(handlers::working_groups::delete_group),
         )
+        .route(
+            "/api/agent/sessions/{session}/schedule-access-requests",
+            post(handlers::scheduled_tasks::access_cards::request),
+        )
+        .route(
+            "/api/sessions/{session}/schedule-access-requests/{id}",
+            get(handlers::scheduled_tasks::access_cards::inspect)
+                .post(handlers::scheduled_tasks::access_cards::decide),
+        )
         // Scheduled task management endpoints
         .route(
             "/api/scheduled-tasks/{task}/agent-access",
