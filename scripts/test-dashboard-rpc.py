@@ -151,12 +151,12 @@ async def main():
     try:
         async with async_playwright() as p:
             browser = await p.chromium.launch()
-            page = await browser.new_page(viewport=dict(width=1440, height=1000))
+            page = await browser.new_page(service_workers="block", viewport=dict(width=1440, height=1000))
             page.on("pageerror", lambda e: errors.append(str(e)))
             await page.route("**/api/**", api)
             await page.route_web_socket("**/ws/client**", ws)
             await page.goto(base + "/settings")
-            await page.get_by_role("button", name="Computers", exact=True).click()
+            await page.get_by_role("link", name="Computers", exact=True).click()
             await expect(page.get_by_text("rpc-host", exact=True)).to_be_visible()
             assert (
                 "list_launchers" in operations and "probe_agents" in operations
@@ -195,18 +195,18 @@ async def main():
 
             before = await geometry()
             await current.get_by_role("button", name="Restart", exact=True).click()
-            assert await geometry() == before
+            assert (actual := await geometry()) == before, (before, actual)
             await current.get_by_role("button", name="Confirm Restart").click()
             await expect(current.get_by_text("Working...", exact=True)).to_be_visible()
             hosts.remove(host)
             sockets[0].send(json.dumps(dict(type="LaunchersChanged")))
             await expect(page.get_by_text("Restarting — waiting", exact=False)).to_be_visible()
             await expect(current.locator(".agents-version")).to_have_text(versions)
-            assert await geometry() == before
+            assert (actual := await geometry()) == before, (before, actual)
             hosts.append(host)
             sockets[0].send(json.dumps(dict(type="LaunchersChanged")))
             await expect(page.get_by_text("Back online", exact=False)).to_be_visible()
-            assert await geometry() == before
+            assert (actual := await geometry()) == before, (before, actual)
             versions[1] = "codex-cli 0.170.0"
             host["version"] = "99.0.1"
             await sockets[0].close(code=1001, reason="fixture disconnect")

@@ -556,9 +556,8 @@
     align-items: center;
 }
 
-.launcher-update-primary,
-.launcher-restart-button,
-.launcher-update-secondary {
+.launcher-update-actions > button {
+    width: 100%;
     white-space: nowrap;
 }
 
@@ -600,13 +599,16 @@
 }
 
 .launcher-status {
-    min-height: 1.4em;
     display: flex;
     align-items: center;
     gap: 0.5rem;
     font-size: 0.85rem;
     padding-bottom: 0.25rem;
 }
+.launcher-status:empty::before {
+    content: "\00a0";
+}
+
 .launcher-status--waiting {
     color: var(--text-secondary);
 }
