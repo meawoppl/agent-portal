@@ -76,6 +76,7 @@ fn request() -> SpawnSessionRequest {
     SpawnSessionRequest {
         request_id: Uuid::new_v4(),
         launcher_id: None,
+        group: None,
         prompt: "Review the parser".into(),
         plugins: Some([("example".into(), true)].into()),
         launch: shared::LaunchSpec {
@@ -100,36 +101,19 @@ async fn submit(f: &Fixture, req: SpawnSessionRequest) -> Result<SpawnRequestInf
     .map(|j| j.0)
 }
 #[tokio::test]
-async fn approval_is_durable_idempotent_and_replays_the_launch_recipe() {
+async fn direct_launch_is_durable_idempotent_and_replays_the_launch_recipe() {
     let Some(mut f) = fixture() else { return };
     let req = request();
-    let pending = submit(&f, req.clone()).await.unwrap();
-    assert_eq!(pending.state, SpawnRequestState::Pending);
-    assert!(f.receiver.try_recv().is_err());
+    let launched = submit(&f, req.clone()).await.unwrap();
+    let child = launched.child_session_id.unwrap();
     assert_eq!(
-        submit(&f, req.clone()).await.unwrap().request_id,
-        pending.request_id
+        submit(&f, req.clone()).await.unwrap().child_session_id,
+        Some(child)
     );
-    let approved = approve(
-        State(f.state.clone()),
-        BrowserUserId(f.parent.user_id),
-        Path((f.parent.id, req.request_id)),
-    )
-    .await
-    .unwrap()
-    .0;
-    let child = approved.child_session_id.unwrap();
     let launch = f.receiver.try_recv().unwrap();
     assert!(
         matches!(launch,shared::ServerToLauncher::LaunchSession{resume:Some(false),scratch_worktree:true,plugin_selection:Some(p),..} if p.get("example")==Some(&true))
     );
-    let _ = approve(
-        State(f.state.clone()),
-        BrowserUserId(f.parent.user_id),
-        Path((f.parent.id, req.request_id)),
-    )
-    .await
-    .unwrap();
     assert!(f.receiver.try_recv().is_err());
     let mut conn = f.state.conn().unwrap();
     let actual = owned(&mut conn, f.parent.user_id, child).unwrap();
@@ -151,9 +135,8 @@ async fn approval_is_durable_idempotent_and_replays_the_launch_recipe() {
             .select(requests::approved_by)
             .first::<Option<Uuid>>(&mut conn)
             .unwrap(),
-        Some(f.parent.user_id)
+        None
     );
-    // First browser approval enables subsequent requests without a second dialog.
     drop(conn);
     assert_eq!(
         submit(&f, request()).await.unwrap().state,
@@ -193,13 +176,6 @@ async fn reservations_count_limits_and_cannot_forge_parent_or_host() {
         "session_credential_required"
     );
     assert!(validate_launch(&f.state, &f.parent, Uuid::new_v4(), &SpawnPolicy::default()).is_err());
-    let _ = deny(
-        State(f.state.clone()),
-        BrowserUserId(f.parent.user_id),
-        Path((f.parent.id, first.request_id)),
-    )
-    .await
-    .unwrap();
     let mut conn = f.state.conn().unwrap();
     diesel::update(sessions::table.find(f.parent.id))
         .set(sessions::spawn_depth.eq(2))
@@ -294,7 +270,7 @@ async fn owner_rate_limit_applies_across_parents() {
 #[test]
 fn policy_bounds_and_default_consent() {
     let p = SpawnPolicy::default();
-    assert_eq!(p.approval_mode, SpawnApprovalMode::FirstSpawn);
+    assert_eq!(p.approval_mode, SpawnApprovalMode::Auto);
     assert_eq!((p.max_children, p.max_depth), (4, 2));
     assert!(validate_policy(&SpawnPolicy {
         max_children: 0,
@@ -451,6 +427,7 @@ async fn expired_dispatch_claim_cannot_commit_a_late_child() {
             plugin_selection: None,
         },
         Some(ChildLaunch {
+            group: None,
             request_id: req.request_id,
             session_id: child_id,
             parent: f.parent,
@@ -467,4 +444,81 @@ async fn expired_dispatch_claim_cannot_commit_a_late_child() {
         .optional()
         .unwrap()
         .is_none());
+}
+
+#[tokio::test]
+async fn grouped_launch_is_atomic_owner_scoped_and_inherits_permission_preset() {
+    use crate::schema::{working_group_lanes as lanes, working_groups as groups};
+    let Some(mut f) = fixture() else { return };
+    let mut conn = f.state.conn().unwrap();
+    let group = Uuid::new_v4();
+    let foreign = Uuid::new_v4();
+    let other = insert_user(&mut conn, "spawn-group-other").id;
+    for (id, owner) in [(group, f.parent.user_id), (foreign, other)] {
+        diesel::insert_into(groups::table)
+            .values((
+                groups::id.eq(id),
+                groups::owner_id.eq(owner),
+                groups::name.eq("Workers"),
+            ))
+            .execute(&mut conn)
+            .unwrap();
+    }
+    diesel::update(sessions::table.find(f.parent.id))
+        .set((
+            sessions::agent_type.eq("claude"),
+            sessions::claude_args.eq(crate::models::JsonVec(vec![
+                "--dangerously-skip-permissions".into(),
+            ])),
+        ))
+        .execute(&mut conn)
+        .unwrap();
+    drop(conn);
+
+    let mut req = request();
+    req.group = Some("Workers".into());
+    req.launch.agent_type = shared::AgentType::Muse;
+    let child = submit(&f, req.clone())
+        .await
+        .unwrap()
+        .child_session_id
+        .unwrap();
+    assert_eq!(submit(&f, req).await.unwrap().child_session_id, Some(child));
+    assert!(
+        matches!(f.receiver.try_recv().unwrap(), shared::ServerToLauncher::LaunchSession { claude_args, .. } if claude_args == ["--yolo"])
+    );
+    let (id, role) = lanes::table
+        .filter(lanes::session_id.eq(child))
+        .select((lanes::group_id, lanes::role))
+        .first::<(Uuid, String)>(&mut f.state.conn().unwrap())
+        .unwrap();
+    assert_eq!((id, role.as_str()), (group, "worker"));
+    let mut bad = request();
+    bad.group = Some(foreign.to_string());
+    let failed = submit(&f, bad).await.unwrap();
+    assert_eq!(failed.state, SpawnRequestState::Failed);
+    assert!(!diesel::select(diesel::dsl::exists(
+        sessions::table.find(failed.child_session_id.unwrap())
+    ))
+    .get_result::<bool>(&mut f.state.conn().unwrap())
+    .unwrap());
+    assert!(f.receiver.try_recv().is_err());
+}
+
+#[test]
+fn agent_launch_arguments_cannot_select_a_permission_mode() {
+    use shared::AgentType::*;
+    for agent in [Claude, Codex, Muse] {
+        let bypass: Vec<String> = shared::api::skip_permissions_args(agent)
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(validate_agent_args(&bypass).is_err());
+        assert!(uses_bypass_preset(agent, &bypass));
+        assert!(!uses_bypass_preset(agent, &[]));
+        let mut overridden = bypass;
+        overridden.extend(["--permission-mode".into(), "default".into()]);
+        assert!(!uses_bypass_preset(agent, &overridden));
+    }
+    assert!(validate_agent_args(&["--model".into(), "--yolo".into()]).is_err());
 }

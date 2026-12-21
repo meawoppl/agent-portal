@@ -8,26 +8,8 @@
 
 use shared::AgentType;
 
-const CLAUDE_SKIP_PERMISSIONS_ARGS: &[&str] = &["--dangerously-skip-permissions"];
-const CODEX_SKIP_PERMISSIONS_ARGS: &[&str] = &[
-    "-c",
-    "approval_policy=never",
-    "-c",
-    "sandbox_mode=danger-full-access",
-];
-const MUSE_SKIP_PERMISSIONS_ARGS: &[&str] = &["--yolo"];
-const ANTIGRAVITY_SKIP_PERMISSIONS_ARGS: &[&str] = &[];
+pub use shared::api::skip_permissions_args;
 const CLAUDE_AUTO_MODE_ARGS: &[&str] = &["--permission-mode", "auto"];
-
-/// CLI arguments appended when the user checks the skip-permissions box.
-pub fn skip_permissions_args(agent_type: AgentType) -> &'static [&'static str] {
-    match agent_type {
-        AgentType::Claude => CLAUDE_SKIP_PERMISSIONS_ARGS,
-        AgentType::Codex => CODEX_SKIP_PERMISSIONS_ARGS,
-        AgentType::Muse => MUSE_SKIP_PERMISSIONS_ARGS,
-        AgentType::Antigravity => ANTIGRAVITY_SKIP_PERMISSIONS_ARGS,
-    }
-}
 
 /// Human-readable label for the skip-permissions checkbox.
 pub fn skip_permissions_label(agent_type: AgentType) -> &'static str {
