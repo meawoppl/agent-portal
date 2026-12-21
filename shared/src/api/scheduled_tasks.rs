@@ -239,3 +239,9 @@ pub struct GrantedScheduledTask {
     #[serde(flatten)]
     pub task: ScheduledTaskInfo,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SchedulePermissionCard {
+    pub access: ScheduleAccess,
+    pub status: String,
+}

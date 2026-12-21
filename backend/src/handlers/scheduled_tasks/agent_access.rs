@@ -84,7 +84,7 @@ pub async fn set_grant(
         .await
 }
 
-fn session_owner(
+pub(super) fn session_owner(
     state: &AppState,
     conn: &mut PgConnection,
     headers: &HeaderMap,

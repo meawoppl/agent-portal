@@ -266,7 +266,7 @@ fn resolve_live(
     store::require_live(&row)?;
     Ok(row)
 }
-pub(super) fn publish(
+pub(crate) fn publish(
     state: &AppState,
     message: Option<crate::models::Message>,
 ) -> Result<(), AppError> {

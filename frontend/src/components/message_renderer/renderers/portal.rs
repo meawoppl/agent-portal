@@ -195,6 +195,9 @@ fn render_portal_content(
         shared::PortalContent::SecretAccessGroup { request_id } => html! {
             <SecretAccessRequestCard key={format!("{session_id}:{request_id}")} request_id={*request_id} {session_id} grouped={true}/>
         },
+        shared::PortalContent::ScheduleAccessRequest { request_id } => {
+            html! {<super::schedule_access::ScheduleCard key={format!("{session_id}:{request_id}")} {session_id} id={*request_id}/>}
+        }
         shared::PortalContent::SecretAccessRequest { request_id } => html! {
             <SecretAccessRequestCard key={format!("{session_id}:{request_id}")} request_id={*request_id} {session_id}/>
         },

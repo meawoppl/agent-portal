@@ -462,6 +462,8 @@ In **Settings → Schedule → Manage scheduled tasks**, open **Agent access** o
 From that session:
 
 ```sh
+agent-portal schedule request          # Owner chooses a task on the permission card
+agent-portal schedule request --edit   # Ask to view and edit one task
 agent-portal schedule list
 agent-portal schedule view TASK_UUID
 agent-portal schedule edit TASK_UUID --cron '0 9 * * 1-5' --timezone America/Los_Angeles
