@@ -1,9 +1,8 @@
 //! Card summaries for working-group workers.
 //!
-//! When a worker lane's turn ends, the backend waits briefly (so a burst of
-//! short turns yields one summary), then asks the worker's own launcher to
-//! run the group's cheap model once over the lane's recent activity. The
-//! result is stored on the lane and the owner's browsers refetch.
+//! Show the requested work on a substantive input echo, refresh on durable
+//! activity during long turns, and summarize the outcome after a turn ends.
+//! A worker's launcher runs the group's selected model in the background.
 //!
 //! The model never sees raw transcript JSON: its input is the same bounded,
 //! redacted one-line-per-message view `agent-portal message peek` gives
@@ -23,36 +22,76 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 /// Quiet time after a turn before summarizing.
-const SUMMARY_DEBOUNCE: Duration = Duration::from_secs(20);
+pub(crate) const SUMMARY_DEBOUNCE: Duration = Duration::from_secs(20);
 /// Least time between two summaries of one lane.
-const SUMMARY_MIN_INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const SUMMARY_MIN_INTERVAL: Duration = Duration::from_secs(60);
 /// How long the launcher's model call may take.
 const SUMMARY_TIMEOUT: Duration = Duration::from_secs(120);
 /// Stored messages read per summary, and peek lines kept from them.
 const SUMMARY_INPUT_ROWS: i64 = 120;
 const SUMMARY_INPUT_LINES: usize = 40;
 
-/// A session's turn ended. Schedules a summary if none is pending; whether
-/// the session is a worker in a summarized group is checked when it runs.
-pub(crate) fn turn_finished(manager: &SessionManager, pool: &DbPool, session_id: Uuid) {
-    let Some(delay) =
-        manager.schedule_lane_summary(session_id, SUMMARY_DEBOUNCE, SUMMARY_MIN_INTERVAL)
-    else {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Intent(Uuid),
+    Working,
+    Outcome,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SummaryJob {
+    pub phase: Phase,
+    pub request: Option<Uuid>,
+}
+
+pub(crate) fn observe(manager: &SessionManager, pool: &DbPool, session_id: Uuid, phase: Phase) {
+    let Some(wake) = manager.queue_lane_summary(session_id, phase) else {
         return;
     };
     let (manager, pool) = (manager.clone(), pool.clone());
     tokio::spawn(async move {
-        tokio::time::sleep(delay).await;
-        if let Err(error) = summarize(&manager, &pool, session_id).await {
-            warn!("lane summary for {session_id} failed: {error:?}");
+        while let Some(next) = manager.next_lane_summary(session_id, &wake) {
+            match next {
+                Ok(job) => {
+                    if let Err(error) = summarize(&manager, &pool, session_id, job).await {
+                        warn!("lane summary for {session_id} failed: {error:?}");
+                    }
+                }
+                Err(delay) => tokio::select! {
+                    _ = tokio::time::sleep(delay) => {},
+                    _ = wake.notified() => {},
+                },
+            }
         }
     });
 }
 
+pub(crate) fn request_text(value: &serde_json::Value, inter_agent: bool) -> Option<String> {
+    if value.get("text_not_typed").and_then(|v| v.as_bool()) == Some(true) {
+        return None;
+    }
+    let text = match value.get("type")?.as_str()? {
+        "portal" if inter_agent => shared::user_messages::user_visible_text(value),
+        "user" => shared::user_messages::user_visible_text(value),
+        "portal" => serde_json::from_value::<shared::PortalMessage>(value.clone())
+            .ok()?
+            .content
+            .into_iter()
+            .find_map(|part| match part {
+                shared::PortalContent::AgentMessage { text, .. } => Some(text),
+                _ => None,
+            })?,
+        _ => return None,
+    };
+    let text = shared::system_reminder::strip_collapsible_notices(&text);
+    (!text.trim().is_empty()).then_some(text)
+}
+
 /// Owner, summarizer model, previous summary, launcher.
-type TargetRow = (Uuid, Option<String>, Option<String>, Option<Uuid>);
+type TargetRow = (Uuid, Uuid, Option<String>, Option<String>, Option<Uuid>);
 
 struct Target {
+    lane_id: Uuid,
     owner: Uuid,
     model: String,
     previous: Option<String>,
@@ -63,19 +102,18 @@ async fn summarize(
     manager: &SessionManager,
     pool: &DbPool,
     session_id: Uuid,
+    job: SummaryJob,
 ) -> Result<(), AppError> {
-    // First, so an early error below cannot leave the session marked as
-    // scheduled and block every later summary.
-    manager.start_lane_summary(session_id);
-    let (target, prompt) = {
-        let mut conn = pool.get()?;
-        let Some(target) = load_target(&mut conn, session_id)? else {
-            manager.forget_lane_summary(session_id);
-            return Ok(());
-        };
-        let lines = recent_activity(&mut conn, session_id, target.owner)?;
-        let prompt = summary_prompt(target.previous.as_deref(), &lines);
-        (target, prompt)
+    let db = pool.clone();
+    let prepared = pool
+        .run_db_work(move || {
+            let mut conn = db.get()?;
+            prepare_summary(&mut conn, session_id, job)
+        })
+        .await??;
+    let Some((target, prompt)) = prepared else {
+        manager.forget_ineligible_lane(session_id, job.request);
+        return Ok(());
     };
     if !manager
         .launcher_supports_capability(target.launcher_id, shared::LAUNCHER_CAPABILITY_SUMMARIZE)
@@ -112,11 +150,58 @@ async fn summarize(
             return Ok(());
         }
     };
-    let mut conn = pool.get()?;
-    if store_summary(&mut conn, session_id, &text)? {
-        manager.broadcast_to_user(&target.owner, ServerToClient::WorkingGroupsChanged);
+    let db = pool.clone();
+    let manager = manager.clone();
+    pool.run_db_work(move || -> Result<(), AppError> {
+        let mut conn = db.get()?;
+        if manager.lane_request_is_current(session_id, job.request)
+            && store_summary(&mut conn, session_id, &target, &text)?
+        {
+            manager.broadcast_to_user(&target.owner, ServerToClient::WorkingGroupsChanged);
+        }
+        Ok(())
+    })
+    .await?
+}
+
+fn prepare_summary(
+    conn: &mut PgConnection,
+    session_id: Uuid,
+    job: SummaryJob,
+) -> Result<Option<(Target, String)>, AppError> {
+    let Some(target) = load_target(conn, session_id)? else {
+        return Ok(None);
+    };
+    let lines = recent_activity(conn, session_id, target.owner)?;
+    let mut prompt = summary_prompt(target.previous.as_deref(), &lines);
+    let instruction = match job.phase {
+            Phase::Intent(_) => "The worker has received a new request. State what was requested, without claiming work has started or finished.",
+            Phase::Working => "The turn is in progress. Lead with the current action evidenced by the latest activity, in the context of the request.",
+            Phase::Outcome => "The turn ended. Describe the observed result and any remaining work or blocker.",
+        };
+    prompt.insert_str(0, &format!("{instruction}\n"));
+    if let Some(id) = job.request {
+        if let Some(row) = messages::table
+            .find(id)
+            .filter(messages::session_id.eq(session_id))
+            .first::<crate::models::Message>(conn)
+            .optional()?
+        {
+            let rules = crate::secrets::redaction::snapshot_for_user(conn, target.owner)?;
+            let value =
+                serde_json::from_str(&rules.redact_agent_content(&row.content)).unwrap_or_default();
+            let text = request_text(
+                &value,
+                row.provenance_kind.as_deref() == Some("inter_agent"),
+            )
+            .unwrap_or_default();
+            prompt.push_str(&format!(
+                "\n<worker_request>\n{}\n</worker_request>",
+                text.chars().take(1000).collect::<String>()
+            ));
+        }
     }
-    Ok(())
+    Ok(Some((target, prompt)))
 }
 
 /// The lane to summarize, when `session_id` is a worker in a group with a
@@ -128,6 +213,7 @@ fn load_target(conn: &mut PgConnection, session_id: Uuid) -> Result<Option<Targe
         .filter(lanes::session_id.eq(session_id))
         .filter(lanes::role.eq(LaneRole::Worker.as_str()))
         .select((
+            lanes::id,
             groups::owner_id,
             groups::summarizer_model,
             lanes::summary,
@@ -135,14 +221,17 @@ fn load_target(conn: &mut PgConnection, session_id: Uuid) -> Result<Option<Targe
         ))
         .first(conn)
         .optional()?;
-    Ok(row.and_then(|(owner, model, previous, launcher_id)| {
-        Some(Target {
-            owner,
-            model: model?,
-            previous,
-            launcher_id: launcher_id?,
-        })
-    }))
+    Ok(
+        row.and_then(|(lane_id, owner, model, previous, launcher_id)| {
+            Some(Target {
+                lane_id,
+                owner,
+                model: model?,
+                previous,
+                launcher_id: launcher_id?,
+            })
+        }),
+    )
 }
 
 /// The lane's latest activity as peek lines, oldest first, redacted with the
@@ -206,7 +295,12 @@ fn summary_prompt(previous: Option<&str>, activity: &[PeekMessage]) -> String {
 
 /// Store a new summary on the session's lane, redacted. Returns whether a
 /// lane was updated (it may have left its group meanwhile).
-fn store_summary(conn: &mut PgConnection, session_id: Uuid, text: &str) -> Result<bool, AppError> {
+fn store_summary(
+    conn: &mut PgConnection,
+    session_id: Uuid,
+    target: &Target,
+    text: &str,
+) -> Result<bool, AppError> {
     conn.transaction(|conn| {
         let Some(owner) = lanes::table
             .inner_join(groups::table)
@@ -224,13 +318,24 @@ fn store_summary(conn: &mut PgConnection, session_id: Uuid, text: &str) -> Resul
         else {
             return Ok(false);
         };
-        diesel::update(lanes::table.filter(lanes::session_id.eq(session_id)))
-            .set((
-                lanes::summary.eq(summary),
-                lanes::summary_updated_at.eq(diesel::dsl::now),
-            ))
-            .execute(conn)?;
-        Ok(true)
+        let updated = diesel::update(
+            lanes::table
+                .find(target.lane_id)
+                .filter(lanes::role.eq("worker"))
+                .filter(
+                    lanes::group_id.eq_any(
+                        groups::table
+                            .filter(groups::summarizer_model.eq(&target.model))
+                            .select(groups::id),
+                    ),
+                ),
+        )
+        .set((
+            lanes::summary.eq(summary),
+            lanes::summary_updated_at.eq(diesel::dsl::now),
+        ))
+        .execute(conn)?;
+        Ok(updated > 0)
     })
 }
 
@@ -238,6 +343,30 @@ fn store_summary(conn: &mut PgConnection, session_id: Uuid, text: &str) -> Resul
 mod tests {
     use super::*;
     use crate::test_support::{insert_session, insert_user, shared_pool};
+
+    #[test]
+    fn intent_uses_visible_requests_and_excludes_tool_results_and_reminders() {
+        use serde_json::json;
+        assert_eq!(request_text(&json!({"type":"user","message":{"content":"<system-reminder>noise</system-reminder>Find the regression"}}),false).as_deref(), Some("Find the regression"));
+        assert_eq!(
+            request_text(
+                &json!({"type":"portal","content":[{"type":"text","text":"Check the parser"}]}),
+                true
+            )
+            .as_deref(),
+            Some("Check the parser")
+        );
+        assert!(request_text(
+            &json!({"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}),
+            false
+        )
+        .is_none());
+        assert!(request_text(
+            &json!({"type":"user","content":"<system-reminder>noise</system-reminder>"}),
+            false
+        )
+        .is_none());
+    }
 
     fn line(kind: &str, summary: &str) -> PeekMessage {
         PeekMessage {
@@ -314,7 +443,13 @@ mod tests {
             ("haiku", launcher)
         );
 
-        assert!(store_summary(&mut conn, worker.id, "  Tests green\n\nOpening PR ").unwrap());
+        assert!(store_summary(
+            &mut conn,
+            worker.id,
+            &target,
+            "  Tests green\n\nOpening PR "
+        )
+        .unwrap());
         let stored: Option<String> = lanes::table
             .filter(lanes::session_id.eq(worker.id))
             .select(lanes::summary)
