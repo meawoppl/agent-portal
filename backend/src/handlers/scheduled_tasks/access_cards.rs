@@ -115,7 +115,10 @@ fn review(
                 ))
                 .on_conflict((grants::task_id, grants::session_id))
                 .do_update()
-                .set(grants::can_edit.eq(grants::can_edit.or(edit)))
+                .set(
+                    grants::can_edit
+                        .eq(grants::can_edit.or(diesel::upsert::excluded(grants::can_edit))),
+                )
                 .execute(conn)?;
         }
         diesel::update(requests::table.find(id))
