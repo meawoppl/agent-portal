@@ -467,7 +467,7 @@ async fn grouped_launch_is_atomic_owner_scoped_and_inherits_permission_preset() 
     diesel::update(sessions::table.find(f.parent.id))
         .set((
             sessions::agent_type.eq("claude"),
-            sessions::claude_args.eq(crate::models::JsonVec(vec![
+            sessions::claude_args.eq(crate::models::JsonVec::<String>(vec![
                 "--dangerously-skip-permissions".into(),
             ])),
         ))
