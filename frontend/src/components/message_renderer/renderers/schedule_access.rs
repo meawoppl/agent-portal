@@ -108,17 +108,18 @@ fn owner_card(props: &Props) -> Html {
             });
         })
     };
-    html! {<section class="permission-request" aria-label="Recurring task permission">
+    html! {<section class="permission-prompt" aria-live="polite" aria-label="Recurring task permission">
         <strong>{"Recurring task permission"}</strong>
         if let Some(card)=&*info {
             <p>{if card.access==ScheduleAccess::Edit {"Allow this session to view and edit one recurring task?"}else{"Allow this session to view one recurring task?"}}</p>
             if card.status=="Pending" {
+                <p>{"Access lasts until you revoke it in Schedule settings."}</p>
                 <label>{"Task "} <select onchange={{let selected=selected.clone();Callback::from(move |e:Event|selected.set(e.target_unchecked_into::<HtmlSelectElement>().value().parse().ok()))}}>
                     <option value="">{"Choose a recurring task"}</option>
                     {for tasks.iter().map(|(id,name)|html!{<option value={id.to_string()}>{name}</option>})}
                 </select></label>
-                <button class="sched-btn" disabled={*busy || selected.is_none()} onclick={decide(true)}>{"Allow"}</button>
-                <button class="sched-btn" disabled={*busy} onclick={decide(false)}>{"Deny"}</button>
+                <div class="secret-access-actions"><button class="secret-button secret-button--primary" disabled={*busy || selected.is_none()} onclick={decide(true)}>{"Allow"}</button>
+                <button class="secret-button" disabled={*busy} onclick={decide(false)}>{"Deny"}</button></div>
             } else {<p>{&card.status}</p>}
         }
         if !error.is_empty(){<p role="alert">{&*error}</p>}
