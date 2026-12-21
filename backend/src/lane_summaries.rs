@@ -443,6 +443,36 @@ mod tests {
             ("haiku", launcher)
         );
 
+        let request = diesel::insert_into(messages::table)
+            .values((
+                messages::session_id.eq(worker.id),
+                messages::user_id.eq(user.id),
+                messages::role.eq("user"),
+                messages::agent_type.eq("codex"),
+                messages::content.eq(r#"{"type":"user","content":"Trace the slow query"}"#),
+            ))
+            .returning(messages::id)
+            .get_result::<Uuid>(&mut conn)
+            .unwrap();
+        for (phase, expected) in [
+            (Phase::Intent(request), "received a new request"),
+            (Phase::Working, "turn is in progress"),
+            (Phase::Outcome, "turn ended"),
+        ] {
+            let (_, prompt) = prepare_summary(
+                &mut conn,
+                worker.id,
+                SummaryJob {
+                    phase,
+                    request: Some(request),
+                },
+            )
+            .unwrap()
+            .unwrap();
+            assert!(prompt.contains(expected));
+            assert!(prompt.contains("<worker_request>\nTrace the slow query\n</worker_request>"));
+        }
+
         assert!(store_summary(
             &mut conn,
             worker.id,
@@ -458,5 +488,10 @@ mod tests {
         assert_eq!(stored.as_deref(), Some("Tests green\nOpening PR"));
         let target = load_target(&mut conn, worker.id).unwrap().unwrap();
         assert_eq!(target.previous.as_deref(), Some("Tests green\nOpening PR"));
+        diesel::update(groups::table.find(group))
+            .set(groups::summarizer_model.eq(None::<String>))
+            .execute(&mut conn)
+            .unwrap();
+        assert!(!store_summary(&mut conn, worker.id, &target, "late result").unwrap());
     }
 }
