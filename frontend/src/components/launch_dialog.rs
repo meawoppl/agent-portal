@@ -724,8 +724,8 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
     // Pre-compute directory listing HTML
     let dir_listing_html = if *dir.loading {
         html! { <div class="dir-loading">{ "Loading..." }</div> }
-    } else if let Some(ref err) = *dir.error {
-        html! { <div class="dir-error-msg">{ err }</div> }
+    } else if dir.error.is_some() {
+        Html::default()
     } else if dir.entries.is_empty() {
         html! { <div class="dir-empty">{ "Empty directory" }</div> }
     } else {
@@ -773,182 +773,184 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
         <DismissibleBackdrop class="launch-dialog-backdrop" on_close={props.on_close.clone()}>
             <div
                 ref={dialog_ref}
-                class="launch-dialog"
+                class="launch-dialog launch-session-dialog" role="dialog" aria-modal="true" aria-labelledby="launch-session-title"
             >
-                <h3>{ "Launch Session" }</h3>
+                <h3 id="launch-session-title">{ "Launch Session" }</h3>
+                <div class="launch-session-body">
+                    { launcher_select_html }
 
-                { launcher_select_html }
-
-                if !*show_install {
-                    <div class="launch-source-tabs" role="group" aria-label="Session source">
-                        <button type="button" class="launch-button-cancel" aria-pressed={(!*importing).to_string()} onclick={let importing = importing.clone(); Callback::from(move |_| importing.set(false))}>{"New session"}</button>
-                        <button type="button" class="launch-button-cancel" aria-pressed={importing.to_string()} onclick={let importing = importing.clone(); Callback::from(move |_| importing.set(true))}>{"Import existing"}</button>
-                    </div>
-                }
-
-                if *show_install {
-                    // Install mode: show setup instructions
-                    <ProxyTokenSetup />
-                    <div class="launch-actions">
-                        <button
-                            type="button"
-                            class="launch-button-cancel"
-                            onclick={
-                                let on_close = props.on_close.clone();
-                                Callback::from(move |_| on_close.emit(()))
-                            }
-                        >
-                            { "Close" }
-                        </button>
-                    </div>
-                } else if *importing {
-                    if let Some(launcher_id) = *selected_launcher {
-                        <super::session_import::SessionImport
-                            key={launcher_id.to_string()}
-                            {launcher_id}
-                            supported={launchers.iter().find(|l| l.launcher_id == launcher_id).is_some_and(|l| l.capabilities.iter().any(|c| c == shared::LAUNCHER_CAPABILITY_IMPORT_CODEX))}
-                            on_open={let opened = props.on_launched.clone(); let close = props.on_close.clone(); Callback::from(move |id| { opened.emit(id); close.emit(()); })}
-                        />
-                    }
-                } else {
-                    // Launch mode: agent selector, directory browser, args, actions
-                    <AgentTargetSelect
-                        selected={*agent_type}
-                        installs={(*agent_installs).clone()}
-                        probing={*probing_agents}
-                        on_change={on_agent_type_change}
-                    />
-
-                    // Model picker — catalogs from the claude-codes /
-                    // codex-codes crates; "" means the agent's own default.
-                    <div class="launch-field">
-                        <label>{ "Model" }</label>
-                        <ModelSelect
-                            agent_type={*agent_type}
-                            value={(*model_arg).clone()}
-                            on_change={on_model_change}
-                        />
-                    </div>
-
-                    // Directory browser
-                    <DirectoryTargetSelect
-                        path={(*dir.path).clone()}
-                        {breadcrumbs}
-                        listing={dir_listing_html}
-                        on_path_input={on_path_input}
-                        on_path_keydown={on_path_keydown.clone()}
-                        on_navigate={navigate_to.clone()}
-                    />
-
-                    <PluginSuggestionStrip
-                        plugins={(*plugin_suggestions).clone()}
-                        error={(*plugin_suggestion_error).clone()}
-                        choices={(*plugin_choices).clone()}
-                        on_toggle={{
-                            let plugin_choices = plugin_choices.clone();
-                            Callback::from(move |(name, enabled): (String, bool)| {
-                                let mut choices = (*plugin_choices).clone();
-                                choices.insert(name, enabled);
-                                plugin_choices.set(choices);
-                            })
-                        }}
-                    />
-
-                    // Session name — shown in the dashboard/nav. Also names the
-                    // worktree branch when one is created.
-                    <div class="launch-field">
-                        <label>{ "Session name (optional)" }</label>
-                        <input
-                            type="text"
-                            placeholder="defaults to the folder name"
-                            value={(*session_name).clone()}
-                            oninput={on_session_name_input}
-                        />
-                    </div>
-
-                    // Extra CLI arguments
-                    <div class="launch-field">
-                        <label>{ "Extra CLI Arguments (optional)" }</label>
-                        <input
-                            type="text"
-                            placeholder={args_placeholder(*agent_type)}
-                            value={(*extra_args).clone()}
-                            oninput={on_args_input}
-                        />
-                    </div>
-
-                    // Auto mode (Claude only): the classifier approves routine
-                    // tool calls; the rest still surface as permission cards.
-                    if auto_mode_args(*agent_type).is_some() {
-                        <div class="launch-field launch-checkbox">
-                            <label>
-                                <input
-                                    type="checkbox"
-                                    checked={*auto_mode}
-                                    onchange={on_auto_mode.clone()}
-                                    onkeydown={on_checkbox_enter.clone()}
-                                />
-                                { format!(" {AUTO_MODE_LABEL}") }
-                            </label>
+                    if !*show_install {
+                        <div class="launch-source-tabs" role="group" aria-label="Session source">
+                            <button type="button" class="launch-button-cancel" aria-pressed={(!*importing).to_string()} onclick={let importing = importing.clone(); Callback::from(move |_| importing.set(false))}>{"New session"}</button>
+                            <button type="button" class="launch-button-cancel" aria-pressed={importing.to_string()} onclick={let importing = importing.clone(); Callback::from(move |_| importing.set(true))}>{"Import existing"}</button>
                         </div>
                     }
 
-                    if !skip_permissions_args(*agent_type).is_empty() {
-                        // Permission bypass checkbox (agent-specific)
-                        <div class="launch-field launch-checkbox">
-                            <label>
-                                <input
-                                    type="checkbox"
-                                    checked={*skip_permissions}
-                                    onchange={on_skip_permissions.clone()}
-                                    onkeydown={on_checkbox_enter.clone()}
-                                />
-                                { format!(" {}", skip_permissions_label(*agent_type)) }
-                            </label>
-                        </div>
-                    }
-
-                    // Git worktree: create an isolated worktree for this session
-                    // when the chosen directory lives in a git repository.
-                    <div class="launch-field launch-checkbox">
-                        <label>
-                            <input
-                                type="checkbox"
-                                checked={*create_worktree}
-                                onchange={on_create_worktree.clone()}
-                                onkeydown={on_checkbox_enter.clone()}
+                    if *show_install {
+                        // Install mode: show setup instructions
+                        <ProxyTokenSetup />
+                    } else if *importing {
+                        if let Some(launcher_id) = *selected_launcher {
+                            <super::session_import::SessionImport
+                                key={launcher_id.to_string()}
+                                {launcher_id}
+                                supported={launchers.iter().find(|l| l.launcher_id == launcher_id).is_some_and(|l| l.capabilities.iter().any(|c| c == shared::LAUNCHER_CAPABILITY_IMPORT_CODEX))}
+                                on_open={let opened = props.on_launched.clone(); let close = props.on_close.clone(); Callback::from(move |id| { opened.emit(id); close.emit(()); })}
                             />
-                            { " Create git worktree (requires a git repo)" }
-                        </label>
-                    </div>
-
-                    if *create_worktree {
-                        <div class="launch-note">
-                            {
-                                if !utils::is_non_blank(&session_name) {
-                                    "Worktree branch will be named session-<timestamp> (set a session name above to name it)".to_string()
-                                } else {
-                                    format!("Worktree branch will be named {}", session_name.trim())
-                                }
-                            }
+                        }
+                    } else {
+                        // Launch mode: agent selector, directory browser, args, actions
+                        <div class="launch-session-pickers">
+                            <div>
+                                <AgentTargetSelect
+                                    selected={*agent_type}
+                                    installs={(*agent_installs).clone()}
+                                    probing={*probing_agents}
+                                    on_change={on_agent_type_change}
+                                />
+                            </div>
+                            // Model picker — catalogs from the claude-codes /
+                            // codex-codes crates; "" means the agent's own default.
+                            <div class="launch-field">
+                                <label>{ "Model" }</label>
+                                <ModelSelect
+                                    agent_type={*agent_type}
+                                    value={(*model_arg).clone()}
+                                    on_change={on_model_change}
+                                />
+                            </div>
                         </div>
-                    }
+                        // Directory browser
+                        <DirectoryTargetSelect
+                            path={(*dir.path).clone()}
+                            collapsible_browser=true
+                            {breadcrumbs}
+                            listing={dir_listing_html}
+                            on_path_input={on_path_input}
+                            on_path_keydown={on_path_keydown.clone()}
+                            on_navigate={navigate_to.clone()}
+                        />
 
-                    if let Some(ref err) = *error_msg {
-                        <p class="launch-error">{ err }</p>
-                    }
+                        if let Some(err) = dir.error.as_ref() {
+                            <div class="dir-error-msg" role="alert">{ err }</div>
+                        }
 
-                    <div class="launch-actions">
-                        <button
-                            type="button"
-                            class="launch-button-cancel"
-                            onclick={
-                                let on_close = props.on_close.clone();
-                                Callback::from(move |_| on_close.emit(()))
+                        <PluginSuggestionStrip
+                            plugins={(*plugin_suggestions).clone()}
+                            error={(*plugin_suggestion_error).clone()}
+                            choices={(*plugin_choices).clone()}
+                            on_toggle={{
+                                let plugin_choices = plugin_choices.clone();
+                                Callback::from(move |(name, enabled): (String, bool)| {
+                                    let mut choices = (*plugin_choices).clone();
+                                    choices.insert(name, enabled);
+                                    plugin_choices.set(choices);
+                                })
+                            }}
+                        />
+
+                        <details class="launch-disclosure launch-session-options">
+                            <summary>{"Session name, worktree and CLI arguments"}</summary>
+                            // Session name — shown in the dashboard/nav. Also names the
+                            // worktree branch when one is created.
+                            <div class="launch-field">
+                                <label>{ "Session name (optional)" }</label>
+                                <input
+                                    type="text"
+                                    placeholder="defaults to the folder name"
+                                    value={(*session_name).clone()}
+                                    oninput={on_session_name_input}
+                                />
+                            </div>
+
+                            // Extra CLI arguments
+                            <div class="launch-field">
+                                <label>{ "Extra CLI Arguments (optional)" }</label>
+                                <input
+                                    type="text"
+                                    placeholder={args_placeholder(*agent_type)}
+                                    value={(*extra_args).clone()}
+                                    oninput={on_args_input}
+                                />
+                            </div>
+
+                            // Git worktree: create an isolated worktree for this session
+                            // when the chosen directory lives in a git repository.
+                            <div class="launch-field launch-checkbox">
+                                <label>
+                                    <input
+                                        type="checkbox"
+                                        checked={*create_worktree}
+                                        onchange={on_create_worktree.clone()}
+                                        onkeydown={on_checkbox_enter.clone()}
+                                    />
+                                    { " Create git worktree (requires a git repo)" }
+                                </label>
+                            </div>
+
+                            if *create_worktree {
+                                <div class="launch-note">
+                                    {
+                                        if !utils::is_non_blank(&session_name) {
+                                            "Worktree branch will be named session-<timestamp> (set a session name above to name it)".to_string()
+                                        } else {
+                                            format!("Worktree branch will be named {}", session_name.trim())
+                                        }
+                                    }
+                                </div>
                             }
-                        >
-                            { "Cancel" }
-                        </button>
+
+                        </details>
+                        // Auto mode (Claude only): the classifier approves routine
+                        // tool calls; the rest still surface as permission cards.
+                        if auto_mode_args(*agent_type).is_some() {
+                            <div class="launch-field launch-checkbox">
+                                <label>
+                                    <input
+                                        type="checkbox"
+                                        checked={*auto_mode}
+                                        onchange={on_auto_mode.clone()}
+                                        onkeydown={on_checkbox_enter.clone()}
+                                    />
+                                    { format!(" {AUTO_MODE_LABEL}") }
+                                </label>
+                            </div>
+                        }
+
+                        if !skip_permissions_args(*agent_type).is_empty() {
+                            // Permission bypass checkbox (agent-specific)
+                            <div class="launch-field launch-checkbox">
+                                <label>
+                                    <input
+                                        type="checkbox"
+                                        checked={*skip_permissions}
+                                        onchange={on_skip_permissions.clone()}
+                                        onkeydown={on_checkbox_enter.clone()}
+                                    />
+                                    { format!(" {}", skip_permissions_label(*agent_type)) }
+                                </label>
+                            </div>
+                        }
+
+                    }
+                </div>
+                if !*show_install && !*importing {
+                    if let Some(ref err) = *error_msg {
+                        <p class="launch-error" role="alert">{ err }</p>
+                    }
+                }
+                <div class="launch-actions">
+                    <button
+                        type="button"
+                        class="launch-button-cancel"
+                        onclick={
+                            let on_close = props.on_close.clone();
+                            Callback::from(move |_| on_close.emit(()))
+                        }
+                    >
+                        { if *show_install || *importing { "Close" } else { "Cancel" } }
+                    </button>
+                    if !*show_install && !*importing {
                         <button
                             type="button"
                             class="launch-button"
@@ -960,8 +962,8 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
                         >
                             { if *launching { "Launching..." } else { "Launch" } }
                         </button>
-                    </div>
-                }
+                    }
+                </div>
             </div>
         </DismissibleBackdrop>
     }

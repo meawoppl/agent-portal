@@ -147,22 +147,14 @@ pub struct DirectoryTargetSelectProps {
     pub on_navigate: Callback<String>,
     #[prop_or_default]
     pub browser_class: Classes,
+    #[prop_or_default]
+    pub collapsible_browser: bool,
 }
 
 #[function_component(DirectoryTargetSelect)]
 pub fn directory_target_select(props: &DirectoryTargetSelectProps) -> Html {
-    html! {
-        <div class="launch-field">
-            <label>{ "Directory (home folder only)" }</label>
-            <input
-                type="text"
-                class="dir-path-input"
-                placeholder="~/project"
-                value={props.path.clone()}
-                oninput={props.on_path_input.clone()}
-                onkeydown={props.on_path_keydown.clone()}
-                required=true
-            />
+    let browser = html! {
+        <>
             <div class="dir-breadcrumb">
                 { for props.breadcrumbs.iter().enumerate().map(|(index, (full_path, label))| {
                     let path = full_path.clone();
@@ -181,6 +173,28 @@ pub fn directory_target_select(props: &DirectoryTargetSelectProps) -> Html {
                 }) }
             </div>
             <div class={classes!("dir-browser", props.browser_class.clone())}>{ props.listing.clone() }</div>
+        </>
+    };
+    html! {
+        <div class="launch-field">
+            <label>{ "Directory (home folder only)" }</label>
+            <input
+                type="text"
+                class="dir-path-input"
+                placeholder="~/project"
+                value={props.path.clone()}
+                oninput={props.on_path_input.clone()}
+                onkeydown={props.on_path_keydown.clone()}
+                required=true
+            />
+            if props.collapsible_browser {
+                <details class="launch-disclosure">
+                    <summary>{"Browse folders"}</summary>
+                    { browser }
+                </details>
+            } else {
+                { browser }
+            }
         </div>
     }
 }
