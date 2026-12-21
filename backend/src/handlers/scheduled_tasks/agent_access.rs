@@ -392,7 +392,43 @@ mod tests {
         .is_err());
         assert!(grant(other, task, ScheduleAccess::Edit).await.is_err());
         assert!(grant(session, theirs, ScheduleAccess::Edit).await.is_err());
-        grant(session, task, ScheduleAccess::View).await.unwrap();
+        use crate::handlers::scheduled_tasks::access_cards;
+        let ask = |access| {
+            access_cards::request(
+                State(state.clone()),
+                Path(session),
+                headers.clone(),
+                Json(access),
+            )
+        };
+        let decide = |user, sid, id, task| {
+            access_cards::decide(
+                State(state.clone()),
+                BrowserUserId(user),
+                Path((sid, id)),
+                Json(task),
+            )
+        };
+        let id = ask(ScheduleAccess::View).await.unwrap().0;
+        assert_eq!(ask(ScheduleAccess::View).await.unwrap().0, id);
+        assert!(listing().await.unwrap().0.is_empty());
+        assert!(decide(foreign, session, id, Some(task)).await.is_err());
+        assert!(decide(owner, sibling, id, Some(task)).await.is_err());
+        assert!(decide(owner, session, id, Some(theirs)).await.is_err());
+        assert_eq!(
+            decide(owner, session, id, None).await.unwrap().0.status,
+            "Denied"
+        );
+        assert!(decide(owner, session, id, Some(task)).await.is_err());
+        let id = ask(ScheduleAccess::View).await.unwrap().0;
+        assert_eq!(
+            decide(owner, session, id, Some(task))
+                .await
+                .unwrap()
+                .0
+                .status,
+            "Approved"
+        );
         let visible = listing().await.unwrap().0;
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].task.id, task);
@@ -408,7 +444,16 @@ mod tests {
         assert!(list(State(state.clone()), Path(sibling), headers.clone())
             .await
             .is_err());
-        grant(session, task, ScheduleAccess::Edit).await.unwrap();
+        let id = ask(ScheduleAccess::Edit).await.unwrap().0;
+        assert!(changes(task).await.is_err());
+        assert_eq!(
+            decide(owner, session, id, Some(task))
+                .await
+                .unwrap()
+                .0
+                .status,
+            "Approved"
+        );
         assert!(!changes(task).await.unwrap().0.enabled);
         assert!(changes(hidden).await.is_err());
         grant(session, task, ScheduleAccess::View).await.unwrap();
