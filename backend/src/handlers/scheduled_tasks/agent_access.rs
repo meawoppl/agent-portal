@@ -290,6 +290,37 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(delete_task_handler(
+            State(state.clone()),
+            CurrentUserId(owner),
+            headers.clone(),
+            Path(task)
+        )
+        .await
+        .is_err());
+        assert!(run_task_now(
+            State(state.clone()),
+            CurrentUserId(owner),
+            headers.clone(),
+            Path(task)
+        )
+        .await
+        .is_err());
+        assert!(upcoming_tasks_handler(
+            State(state.clone()),
+            CurrentUserId(owner),
+            headers.clone()
+        )
+        .await
+        .is_err());
+        assert!(list_runs_handler(
+            State(state.clone()),
+            CurrentUserId(owner),
+            headers.clone(),
+            Path(task)
+        )
+        .await
+        .is_err());
         assert!(grant(other, task, ScheduleAccess::Edit).await.is_err());
         assert!(grant(session, theirs, ScheduleAccess::Edit).await.is_err());
         grant(session, task, ScheduleAccess::View).await.unwrap();

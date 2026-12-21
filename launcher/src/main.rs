@@ -166,7 +166,7 @@ enum Command {
         #[arg(long)]
         collapsed: bool,
     },
-    /// Report the outcome of the calling scheduled run.
+    /// View and edit shared recurring tasks, or report this run's outcome.
     Schedule {
         #[command(subcommand)]
         action: scheduled_report::ScheduleCommand,
