@@ -1,90 +1,134 @@
-//! Debounce state for working-group card summaries (see `crate::lane_summaries`).
-//!
-//! A session has an entry only while a summary is scheduled or after one ran
-//! for it; a session found not to need summaries is forgotten, so ungrouped
-//! sessions hold nothing between turns.
-
+//! One background runner per worker. New requests wake a pending timer;
+//! model calls for the same card never race each other.
 use super::SessionManager;
-use std::time::{Duration, Instant};
+use crate::lane_summaries::{Phase, SummaryJob, SUMMARY_DEBOUNCE, SUMMARY_MIN_INTERVAL};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 #[derive(Default)]
 pub(crate) struct LaneSummaryState {
-    scheduled: bool,
+    wake: Option<Arc<Notify>>,
+    pending: Option<(Phase, Instant)>,
+    request: Option<Uuid>,
+    active: bool,
     last_started: Option<Instant>,
 }
 
-impl SessionManager {
-    /// Claim the next summary for `session_id`. Returns how long to wait
-    /// before running it, or `None` when one is already scheduled. The wait
-    /// is at least `debounce`, so a burst of short turns yields one summary,
-    /// and keeps runs at least `min_interval` apart.
-    pub(crate) fn schedule_lane_summary(
-        &self,
-        session_id: Uuid,
-        debounce: Duration,
-        min_interval: Duration,
-    ) -> Option<Duration> {
-        let mut entry = self.lane_summaries.entry(session_id.into()).or_default();
-        if entry.scheduled {
+impl LaneSummaryState {
+    fn schedule(&mut self, phase: Phase, now: Instant) -> Option<Arc<Notify>> {
+        match phase {
+            Phase::Intent(id) => {
+                self.active = true;
+                self.request = Some(id);
+            }
+            Phase::Working if !self.active || self.pending.is_some() => return None,
+            Phase::Outcome => {
+                self.active = false;
+                if matches!(self.pending, Some((Phase::Outcome, _))) {
+                    return None;
+                }
+            }
+            Phase::Working => {}
+        }
+        let due = match phase {
+            Phase::Intent(_) => now,
+            _ => (now + SUMMARY_DEBOUNCE).max(
+                self.last_started
+                    .map_or(now, |at| at + SUMMARY_MIN_INTERVAL),
+            ),
+        };
+        self.pending = Some((phase, due));
+        if let Some(wake) = &self.wake {
+            wake.notify_one();
             return None;
         }
-        entry.scheduled = true;
-        let spacing = entry.last_started.map_or(Duration::ZERO, |at| {
-            min_interval.saturating_sub(at.elapsed())
-        });
-        Some(debounce.max(spacing))
+        let wake = Arc::new(Notify::new());
+        self.wake = Some(wake.clone());
+        Some(wake)
     }
+}
 
-    /// The scheduled summary is starting: a turn that ends from now on
-    /// schedules the next one.
-    pub(crate) fn start_lane_summary(&self, session_id: Uuid) {
-        if let Some(mut entry) = self.lane_summaries.get_mut(&session_id) {
-            entry.scheduled = false;
-            entry.last_started = Some(Instant::now());
+impl SessionManager {
+    pub(crate) fn queue_lane_summary(&self, id: Uuid, phase: Phase) -> Option<Arc<Notify>> {
+        let key = id.into();
+        if phase == Phase::Working {
+            return self
+                .lane_summaries
+                .get_mut(&key)?
+                .schedule(phase, Instant::now());
         }
+        self.lane_summaries
+            .entry(key)
+            .or_default()
+            .schedule(phase, Instant::now())
     }
 
-    /// The session does not need summaries; drop its state.
-    pub(crate) fn forget_lane_summary(&self, session_id: Uuid) {
-        self.lane_summaries.remove(&session_id);
+    pub(crate) fn next_lane_summary(
+        &self,
+        id: Uuid,
+        runner: &Arc<Notify>,
+    ) -> Option<Result<SummaryJob, Duration>> {
+        let mut state = self.lane_summaries.get_mut(&id)?;
+        if !state.wake.as_ref().is_some_and(|w| Arc::ptr_eq(w, runner)) {
+            return None;
+        }
+        let Some((phase, due)) = state.pending else {
+            state.wake = None;
+            return None;
+        };
+        let now = Instant::now();
+        if due > now {
+            return Some(Err(due - now));
+        }
+        state.pending = None;
+        state.last_started = Some(now);
+        Some(Ok(SummaryJob {
+            phase,
+            request: state.request,
+        }))
+    }
+
+    pub(crate) fn forget_ineligible_lane(&self, id: Uuid, request: Option<Uuid>) {
+        self.lane_summaries
+            .remove_if(&id, |_, state| state.request == request);
+    }
+
+    pub(crate) fn lane_request_is_current(&self, id: Uuid, request: Option<Uuid>) -> bool {
+        self.lane_summaries
+            .get(&id)
+            .is_some_and(|state| state.request == request)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const DEBOUNCE: Duration = Duration::from_secs(20);
-    const SPACING: Duration = Duration::from_secs(60);
-
     #[test]
-    fn one_summary_is_scheduled_at_a_time_and_runs_are_spaced() {
-        let manager = SessionManager::new();
+    fn intent_wakes_a_delayed_outcome_and_progress_coalesces() {
+        let now = Instant::now();
+        let mut state = LaneSummaryState::default();
+        assert!(state.schedule(Phase::Working, now).is_none());
+        assert!(state.schedule(Phase::Outcome, now).is_some());
         let id = Uuid::new_v4();
+        assert!(state.schedule(Phase::Intent(id), now).is_none());
+        state.schedule(Phase::Working, now);
+        assert_eq!(state.pending, Some((Phase::Intent(id), now)));
+        state.pending = None;
+        state.last_started = Some(now);
+        state.schedule(Phase::Working, now);
         assert_eq!(
-            manager.schedule_lane_summary(id, DEBOUNCE, SPACING),
-            Some(DEBOUNCE)
+            state.pending,
+            Some((Phase::Working, now + SUMMARY_MIN_INTERVAL))
         );
-        assert_eq!(manager.schedule_lane_summary(id, DEBOUNCE, SPACING), None);
-
-        manager.start_lane_summary(id);
-        let wait = manager
-            .schedule_lane_summary(id, DEBOUNCE, SPACING)
-            .unwrap();
-        assert!(wait > DEBOUNCE && wait <= SPACING, "{wait:?}");
-    }
-
-    #[test]
-    fn a_forgotten_session_starts_fresh() {
-        let manager = SessionManager::new();
-        let id = Uuid::new_v4();
-        manager.schedule_lane_summary(id, DEBOUNCE, SPACING);
-        manager.forget_lane_summary(id);
-        assert!(manager.lane_summaries.is_empty());
+        state.schedule(Phase::Outcome, now);
+        state.schedule(Phase::Working, now);
         assert_eq!(
-            manager.schedule_lane_summary(id, DEBOUNCE, SPACING),
-            Some(DEBOUNCE)
+            state.pending,
+            Some((Phase::Outcome, now + SUMMARY_MIN_INTERVAL))
         );
     }
 }
