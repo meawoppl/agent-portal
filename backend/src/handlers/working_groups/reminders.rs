@@ -56,26 +56,7 @@ pub(crate) fn create_group_aware_fork(
         |conn, group| {
             crate::db::session_lifecycle::create_desired_session(conn, draft)?;
             if let Some(group) = group {
-                if group.lanes.len() >= shared::api::MAX_GROUP_LANES {
-                    return Err(AppError::Conflict(
-                        "Working group is full; remove a worker before forking",
-                    ));
-                }
-                let last = lanes::table
-                    .filter(lanes::group_id.eq(group.id))
-                    .select(diesel::dsl::max(lanes::position))
-                    .first::<Option<i32>>(conn)?;
-                diesel::insert_into(lanes::table)
-                    .values((
-                        lanes::group_id.eq(group.id),
-                        lanes::session_id.eq(child),
-                        lanes::role.eq(LaneRole::Worker.as_str()),
-                        lanes::position.eq(last.unwrap_or(-1) + 1),
-                    ))
-                    .execute(conn)?;
-                diesel::update(groups::table.find(group.id))
-                    .set(groups::updated_at.eq(diesel::dsl::now))
-                    .execute(conn)?;
+                append_worker(conn, group, child)?;
             }
             // The new child has no connection yet. Its initial prompt replays
             // from Postgres along with any roster reminder after registration.
@@ -97,6 +78,86 @@ pub(crate) fn create_group_aware_fork(
                 None,
             )?;
             Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+fn append_worker(
+    conn: &mut PgConnection,
+    group: &WorkingGroupInfo,
+    child: Uuid,
+) -> Result<(), AppError> {
+    if group.lanes.len() >= shared::api::MAX_GROUP_LANES {
+        return Err(AppError::Conflict(
+            "Working group is full; remove a worker before adding a session",
+        ));
+    }
+    let last = lanes::table
+        .filter(lanes::group_id.eq(group.id))
+        .select(diesel::dsl::max(lanes::position))
+        .first::<Option<i32>>(conn)?;
+    diesel::insert_into(lanes::table)
+        .values((
+            lanes::group_id.eq(group.id),
+            lanes::session_id.eq(child),
+            lanes::role.eq(LaneRole::Worker.as_str()),
+            lanes::position.eq(last.unwrap_or(-1) + 1),
+        ))
+        .execute(conn)?;
+    diesel::update(groups::table.find(group.id))
+        .set(groups::updated_at.eq(diesel::dsl::now))
+        .execute(conn)?;
+    Ok(())
+}
+
+/// Create the session, its initial input, worker lane and roster reminders
+/// atomically, using the same owner lock as interactive roster changes.
+pub(crate) fn spawn_group_worker(
+    state: &AppState,
+    owner: Uuid,
+    target: &str,
+    child: Uuid,
+    create: impl FnOnce(&mut PgConnection) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    edit_roster(
+        state,
+        owner,
+        &[],
+        false,
+        |conn| {
+            let owned = groups::table.filter(groups::owner_id.eq(owner));
+            let id = if let Ok(id) = target.parse::<Uuid>() {
+                owned
+                    .filter(groups::id.eq(id))
+                    .select(groups::id)
+                    .first(conn)
+                    .optional()?
+            } else {
+                let ids = owned
+                    .filter(groups::name.eq(target))
+                    .select(groups::id)
+                    .limit(2)
+                    .load::<Uuid>(conn)?;
+                match ids.as_slice() {
+                    [] => None,
+                    [id] => Some(*id),
+                    _ => {
+                        return Err(AppError::BadRequest(
+                            "Group name is ambiguous; use its UUID",
+                        ))
+                    }
+                }
+            };
+            Ok(Some(id.ok_or(AppError::NotFound("working group"))?))
+        },
+        |conn, group| {
+            create(conn)?;
+            append_worker(
+                conn,
+                group.ok_or(AppError::NotFound("working group"))?,
+                child,
+            )
         },
     )?;
     Ok(())

@@ -168,7 +168,7 @@ fn policy(conn: &mut PgConnection, parent: Uuid) -> Result<SpawnPolicyResponse, 
     let approval_mode = match row.approval_mode.as_str() {
         "auto" => SpawnApprovalMode::Auto,
         "off" => SpawnApprovalMode::Off,
-        "first_spawn" => SpawnApprovalMode::FirstSpawn,
+        "first_spawn" => SpawnApprovalMode::Auto,
         _ => {
             return Err(SpawnFailure::new(
                 "invalid_policy",
@@ -195,6 +195,12 @@ fn mode(p: SpawnApprovalMode) -> &'static str {
     }
 }
 fn validate_policy(p: &SpawnPolicy) -> Result<(), SpawnFailure> {
+    if p.approval_mode == SpawnApprovalMode::FirstSpawn {
+        return Err(SpawnFailure::new(
+            "invalid_policy",
+            "First-spawn approval has been retired; choose auto or off",
+        ));
+    }
     if !(1..=32).contains(&p.max_children)
         || !(1..=8).contains(&p.max_depth)
         || !(60..=604800).contains(&p.idle_timeout_seconds)
@@ -310,6 +316,37 @@ pub async fn list_requests(
     }))
 }
 
+fn validate_agent_args(args: &[String]) -> Result<(), SpawnFailure> {
+    match args {
+        [] => Ok(()),
+        [flag, model]
+            if flag == "--model"
+                && !model.is_empty()
+                && !model.starts_with('-')
+                && model
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-._/:@".contains(c)) =>
+        {
+            Ok(())
+        }
+        _ => Err(SpawnFailure::new(
+            "invalid_arguments",
+            "Agent launches accept only a model selection; permissions come from the parent",
+        )),
+    }
+}
+
+// Recognize only the explicit Portal preset (optionally with a model). Unknown
+// flags could override an earlier permission setting, so keep ordinary prompts.
+fn uses_bypass_preset(agent: shared::AgentType, args: &[String]) -> bool {
+    let preset = shared::api::skip_permissions_args(agent);
+    !preset.is_empty()
+        && args.windows(preset.len()).enumerate().any(|(i, part)| {
+            part == preset
+                && validate_agent_args(&[&args[..i], &args[i + preset.len()..]].concat()).is_ok()
+        })
+}
+
 pub async fn start(
     State(state): State<Arc<AppState>>,
     Path(parent_id): Path<Uuid>,
@@ -340,7 +377,7 @@ pub async fn start(
     })?;
     let value = serde_json::to_value(&req).map_err(|e| AppError::Internal(e.to_string()))?;
     let mut conn = state.conn()?;
-    let (row, note) = conn.transaction::<_, SpawnFailure, _>(|conn| {
+    let row = conn.transaction::<_, SpawnFailure, _>(|conn| {
         lock_owner(conn, parent.user_id)?;
         if let Some(existing) = requests::table
             .find(req.request_id)
@@ -357,11 +394,22 @@ pub async fn start(
                     "Request id already belongs to a different request",
                 ));
             }
-            return Ok((existing, None));
+            if existing.state == "pending" {
+                // A retry is an explicit request to launch under the current policy.
+                let parent = owned(conn, parent.user_id, parent_id)?;
+                validate_launch(&state, &parent, launcher, &policy(conn, parent_id)?.policy)?;
+                validate_agent_args(&req.launch.claude_args)?;
+                return Ok(diesel::update(requests::table.find(req.request_id))
+                    .set(requests::state.eq("launching"))
+                    .returning(RequestRow::as_returning())
+                    .get_result(conn)?);
+            }
+            return Ok(existing);
         }
         let parent = owned(conn, parent.user_id, parent_id)?;
         let p = policy(conn, parent_id)?;
         validate_launch(&state, &parent, launcher, &p.policy)?;
+        validate_agent_args(&req.launch.claude_args)?;
         // Lifetime child cap includes pending reservations. Stopping a child
         // cannot recycle its slot and silently evade the owner's approval.
         let count: i64 = requests::table
@@ -387,12 +435,6 @@ pub async fn start(
                 "Maximum 12 spawn requests per user per minute",
             ));
         }
-        let initial =
-            if p.policy.approval_mode == SpawnApprovalMode::FirstSpawn && !p.first_spawn_approved {
-                "pending"
-            } else {
-                "launching"
-            };
         diesel::insert_into(requests::table)
             .values((
                 requests::id.eq(req.request_id),
@@ -400,18 +442,14 @@ pub async fn start(
                 requests::parent_session_id.eq(parent_id),
                 requests::launcher_id.eq(launcher),
                 requests::request.eq(&value),
-                requests::state.eq(initial),
+                requests::state.eq("launching"),
             ))
             .execute(conn)?;
-        let note = if initial == "pending" {
-            Some(persist_notice(conn, &parent, format!("Child session request {} needs approval. Open **Children** in this session's header to review the host, directory, prompt, and launch settings.", req.request_id))?)
-        } else { None };
-        let row = requests::table.find(req.request_id).select(RequestRow::as_select()).first(conn)?;
-        Ok((row, note))
+        Ok(requests::table
+            .find(req.request_id)
+            .select(RequestRow::as_select())
+            .first(conn)?)
     })?;
-    if let Some(note) = note {
-        broadcast_notice(&state, &parent, note)?;
-    }
     tracing::info!(user=%parent.user_id, parent=%parent_id, request=%req.request_id, %launcher, agent=?req.launch.agent_type, directory=%req.launch.working_directory, state=%row.state, "Agent spawn requested");
     drop(conn);
     dispatch(state, row).map(Json)
@@ -516,6 +554,7 @@ pub async fn deny(
 /// Prepared child context passed through the same launch implementation as
 /// the dialog, so worktree names/modes and launcher token handling stay equal.
 pub(crate) struct ChildLaunch {
+    pub group: Option<String>,
     pub request_id: Uuid,
     pub session_id: Uuid,
     pub parent: Session,
@@ -527,6 +566,8 @@ fn dispatch(state: Arc<AppState>, row: RequestRow) -> Result<SpawnRequestInfo, S
     if row.state != "launching" || row.child_session_id.is_some() {
         return row.info();
     }
+    let info = row.info()?;
+    validate_agent_args(&info.request.launch.claude_args)?;
     let mut conn = state.conn()?;
     // Claim once; retries observe the reserved child rather than dispatching it twice.
     let (child_id, parent, p) = conn.transaction::<_, SpawnFailure, _>(|conn| {
@@ -559,9 +600,20 @@ fn dispatch(state: Arc<AppState>, row: RequestRow) -> Result<SpawnRequestInfo, S
             .execute(conn)?;
         Ok((child_id, parent, p))
     })?;
-    let info = row.info()?;
+    let mut launch = info.request.launch;
+    if parent
+        .agent_type
+        .parse()
+        .is_ok_and(|agent| uses_bypass_preset(agent, &parent.claude_args.0))
+    {
+        launch.claude_args.extend(
+            shared::api::skip_permissions_args(launch.agent_type)
+                .iter()
+                .map(|s| s.to_string()),
+        );
+    }
     let request = LaunchRequest {
-        launch: info.request.launch,
+        launch,
         launcher_id: Some(row.launcher_id),
         name: None,
         create_worktree: false,
@@ -573,17 +625,26 @@ fn dispatch(state: Arc<AppState>, row: RequestRow) -> Result<SpawnRequestInfo, S
         parent,
         policy: p,
         prompt: info.request.prompt,
+        group: info.request.group,
         plugins: info.request.plugins,
     };
     drop(conn);
     if let Err(e) =
         super::launchers::launch_owned_session(&state, row.user_id, request, Some(child))
     {
+        let code = match &e {
+            AppError::NotFound("working group") => "group_not_found",
+            AppError::Conflict(
+                "Working group is full; remove a worker before adding a session",
+            ) => "group_full",
+            AppError::BadRequest("Group name is ambiguous; use its UUID") => "ambiguous_group",
+            _ => "launch_failed",
+        };
         let mut conn = state.conn()?;
         diesel::update(requests::table.find(row.id))
             .set((
                 requests::state.eq("failed"),
-                requests::error_code.eq("launch_failed"),
+                requests::error_code.eq(code),
                 requests::updated_at.eq(diesel::dsl::now),
             ))
             .execute(&mut conn)?;

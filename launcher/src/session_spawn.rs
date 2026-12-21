@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Subcommand)]
 pub enum Action {
-    /// Request a child. First spawn needs the owner's Children approval.
+    /// Launch a session with the parent’s permission preset.
     Start(Box<Start>),
     /// List only this session's direct children.
     List {
@@ -39,6 +39,9 @@ pub struct Start {
     model: Option<String>,
     #[arg(long)]
     name: Option<String>,
+    /// Add the new session as a worker in this working group (UUID or exact name).
+    #[arg(long)]
+    group: Option<String>,
     #[arg(long, default_value = "none")]
     worktree: String,
     #[arg(
@@ -244,6 +247,7 @@ async fn run_inner(action: Action) -> Result<()> {
             let request = SpawnSessionRequest {
                 request_id: args.request_id.unwrap_or_else(Uuid::new_v4),
                 launcher_id,
+                group: args.group,
                 prompt,
                 plugins: plugins(args.plugins.as_deref())?,
                 launch: LaunchSpec {
@@ -273,7 +277,7 @@ async fn run_inner(action: Action) -> Result<()> {
             if matches!(info.state, SpawnRequestState::Pending) {
                 return Err(Failure(SpawnErrorResponse {
                     code: "approval_required".into(),
-                    message: "Open Children in the parent session to approve this request".into(),
+                    message: "This server requires owner approval for the request".into(),
                     request_id: Some(info.request_id),
                 })
                 .into());

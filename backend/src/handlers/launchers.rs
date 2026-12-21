@@ -140,8 +140,8 @@ pub(crate) fn launch_owned_session(
 
     let request_id = child.as_ref().map_or_else(Uuid::new_v4, |c| c.request_id);
     let session_id = child.as_ref().map_or_else(Uuid::new_v4, |c| c.session_id);
-    let mut conn = app_state.conn()?;
-    let child_notice = conn.transaction::<_, AppError, _>(|conn| {
+    let mut child_notice = None;
+    let persist = |conn: &mut diesel::PgConnection| {
         create_desired_session(
             conn,
             DesiredSessionDraft {
@@ -162,12 +162,19 @@ pub(crate) fn launch_owned_session(
                 fork_create_worktree: false,
             },
         )?;
-        child
+        child_notice = child
             .as_ref()
             .map(|child| super::session_spawn::persist_child(conn, child))
-            .transpose()
-    })?;
-    drop(conn);
+            .transpose()?;
+        Ok(())
+    };
+    if let Some(group) = child.as_ref().and_then(|c| c.group.as_deref()) {
+        super::working_groups::spawn_group_worker(app_state, user_id, group, session_id, persist)?;
+    } else {
+        app_state
+            .conn()?
+            .transaction::<_, AppError, _>(|conn| persist(conn))?;
+    }
     if let (Some(child), Some(note)) = (&child, child_notice) {
         if let Err(e) = super::session_spawn::broadcast_notice(app_state, &child.parent, note) {
             tracing::warn!(
