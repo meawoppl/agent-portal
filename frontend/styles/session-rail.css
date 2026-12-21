@@ -277,16 +277,17 @@
 
 /* Give each member its usual logo size until the row runs out of width. */
 .group-watermark {
-    container-type: inline-size;
+    container-type: size;
     position: absolute;
     inset: 0;
     pointer-events: none;
     display: flex;
-    align-items: center;
+    flex-direction: column;
+    justify-content: center;
     z-index: 0;
 }
 
-.group-watermark > .pill-watermark {
+.group-watermark-row > .pill-watermark {
     position: static;
     transform: none;
     flex: 0 1 auto;
@@ -295,9 +296,23 @@
     aspect-ratio: 1;
 }
 
+.group-watermark-row {
+    display: flex;
+    align-items: center;
+    min-height: 0;
+}
+
+.group-watermark.two-rows .group-watermark-row {
+    flex: 1;
+}
+
+.group-watermark.two-rows .pill-watermark {
+    max-width: 50cqh;
+}
+
 /* Shingle the marks by at most a fifth of each member's share of the
    available width, so a crowded rail still exposes every member. */
-.group-watermark > .pill-watermark + .pill-watermark {
+.group-watermark-row > .pill-watermark + .pill-watermark {
     margin-inline-start: max(-13px, calc(-20cqi / var(--member-count)));
 }
 

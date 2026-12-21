@@ -115,10 +115,17 @@ pub(super) struct SessionPillProps {
 
 /// Keep one background mark per session, in roster order.
 pub(super) fn group_watermark(agents: impl ExactSizeIterator<Item = shared::AgentType>) -> Html {
+    const MARKS_PER_ROW: usize = 8;
+    let agents: Vec<_> = agents.collect();
     html! {
-        <span class="group-watermark" style={format!("--member-count: {}", agents.len().max(1))} aria-hidden="true">
-            { for agents.map(|agent| html! {
-                <span class={classes!("pill-watermark", agent.as_str())} />
+        <span class={classes!("group-watermark", (agents.len() > MARKS_PER_ROW).then_some("two-rows"))}
+            aria-hidden="true">
+            { for agents.chunks(MARKS_PER_ROW).map(|row| html! {
+                <span class="group-watermark-row" style={format!("--member-count: {}", row.len())}>
+                    { for row.iter().map(|agent| html! {
+                        <span class={classes!("pill-watermark", agent.as_str())} />
+                    }) }
+                </span>
             }) }
         </span>
     }

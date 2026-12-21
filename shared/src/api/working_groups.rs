@@ -19,7 +19,7 @@ pub const MAX_GROUP_GOAL_LEN: usize = 2000;
 pub const MAX_GROUP_STATUS_LEN: usize = 80;
 
 /// Most lanes one group may hold.
-pub const MAX_GROUP_LANES: usize = 8;
+pub const MAX_GROUP_LANES: usize = 16;
 
 /// Model the summarizer uses unless the group names another.
 pub const DEFAULT_SUMMARIZER_MODEL: &str = "haiku";
@@ -287,6 +287,7 @@ mod tests {
         let many: Vec<_> = (0..=MAX_GROUP_LANES)
             .map(|_| lane(LaneRole::Worker))
             .collect();
+        assert!(validate_lanes(&many[..16]).is_ok());
         assert!(validate_lanes(&many).is_err());
     }
 
