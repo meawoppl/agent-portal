@@ -97,14 +97,14 @@ fn probe_antigravity() -> ProbeResult {
         };
     };
 
-    let version = match Command::new(&path).arg("--version").output() {
-        Ok(output) if output.status.success() => {
-            let raw = String::from_utf8_lossy(&output.stdout);
-            let trimmed = raw.trim();
-            is_non_blank(trimmed).then(|| trimmed.to_string())
+    let version = antigravity_wheel_version(&path).or_else(|| {
+        let output = Command::new(&path).arg("--version").output().ok()?;
+        if !output.status.success() {
+            return None;
         }
-        Ok(_) | Err(_) => None,
-    };
+        let text = String::from_utf8_lossy(&output.stdout);
+        is_non_blank(text.trim()).then(|| text.trim().to_owned())
+    });
 
     ProbeResult {
         installed: true,
@@ -115,6 +115,39 @@ fn probe_antigravity() -> ProbeResult {
             shared::AgentLoginStatus::LoggedIn { .. }
         )),
     }
+}
+
+/// Resolve the wheel containing this exact executable, including symlinked
+/// Portal installs. A different Python environment may have a different version.
+fn antigravity_wheel_version(path: &std::path::Path) -> Option<String> {
+    let binary = path.canonicalize().ok()?;
+    if !binary.ends_with("google/antigravity/bin/localharness") {
+        return None;
+    }
+    let root = binary.ancestors().nth(4)?;
+    let mut versions = std::fs::read_dir(root).ok()?.flatten().filter_map(|entry| {
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        if !name.starts_with("google_antigravity-") || !name.ends_with(".dist-info") {
+            return None;
+        }
+        let metadata = std::fs::read_to_string(entry.path().join("METADATA")).ok()?;
+        let mut headers = metadata.lines().take_while(|line| !line.is_empty());
+        if !headers
+            .clone()
+            .any(|line| line == "Name: google-antigravity")
+        {
+            return None;
+        }
+        headers.find_map(|line| {
+            line.strip_prefix("Version: ")
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        })
+    });
+    let version = versions.next()?;
+    versions.next().is_none().then_some(version)
 }
 
 /// Muse executes tools inside an OS sandbox. Without it, runs still

@@ -46,6 +46,8 @@ async def main():
         capabilities=["launcher.restart"],
     )
 
+    hosts = [host, dict(host, launcher_id=LEGACY, hostname="zzz-legacy-host")]
+
     async def api(route):
         path = urlparse(route.request.url).path
         if path.startswith("/api/launchers") or path == "/api/launch":
@@ -92,7 +94,7 @@ async def main():
             if op == "list_launchers":
                 data = dict(
                     operation="launchers",
-                    data=[host, dict(host, launcher_id=LEGACY, hostname="legacy-host")],
+                    data=list(reversed(hosts)),
                 )
             elif op == "probe_agents":
                 if msg["request"]["args"]["launcher_id"] == LEGACY:
@@ -116,6 +118,8 @@ async def main():
                         for a, v in zip(agents, versions)
                     ]
                 data = dict(operation="agents", data=dict(agents=installs))
+            elif op == "restart_launcher" and operations.count(op) > 1:
+                data = dict(operation="complete")
             elif op == "restart_launcher":
                 route.send(
                     json.dumps(
@@ -162,7 +166,7 @@ async def main():
                 has=page.get_by_text("rpc-host", exact=True)
             )
             legacy = page.locator("tr").filter(
-                has=page.get_by_text("legacy-host", exact=True)
+                has=page.get_by_text("zzz-legacy-host", exact=True)
             )
             await expect(current.locator(".agents-version")).to_have_text(versions)
             await expect(legacy.locator(".agents-version")).to_have_text(
@@ -178,6 +182,31 @@ async def main():
                 page.get_by_text("Fixture denied restart", exact=False)
             ).to_be_visible()
             assert operations.count("restart_launcher") == 1
+            async def geometry():
+                return await page.locator(".computers-table").evaluate("""table => {
+                    const top = table.getBoundingClientRect().top;
+                    return [...table.querySelectorAll("tr.token-row")].map(row => [
+                        row.querySelector(".agents-host-name").textContent,
+                        row.getBoundingClientRect().top - top,
+                        row.getBoundingClientRect().height,
+                        row.querySelector(".launcher-restart-button").getBoundingClientRect().width
+                    ]);
+                }""")
+
+            before = await geometry()
+            await current.get_by_role("button", name="Restart", exact=True).click()
+            assert await geometry() == before
+            await current.get_by_role("button", name="Confirm Restart").click()
+            await expect(current.get_by_text("Working...", exact=True)).to_be_visible()
+            hosts.remove(host)
+            sockets[0].send(json.dumps(dict(type="LaunchersChanged")))
+            await expect(page.get_by_text("Restarting — waiting", exact=False)).to_be_visible()
+            await expect(current.locator(".agents-version")).to_have_text(versions)
+            assert await geometry() == before
+            hosts.append(host)
+            sockets[0].send(json.dumps(dict(type="LaunchersChanged")))
+            await expect(page.get_by_text("Back online", exact=False)).to_be_visible()
+            assert await geometry() == before
             versions[1] = "codex-cli 0.170.0"
             host["version"] = "99.0.1"
             await sockets[0].close(code=1001, reason="fixture disconnect")
@@ -185,7 +214,7 @@ async def main():
             await expect(page.get_by_text("rpc-host", exact=True)).to_be_visible()
             await expect(current.locator(".agents-version")).to_have_text(versions)
             assert (
-                operations.count("restart_launcher") == 1
+                operations.count("restart_launcher") == 2
             ), "reconnect must not replay restart"
             assert not forbidden, forbidden
             assert not errors, errors

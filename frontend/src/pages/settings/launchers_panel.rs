@@ -72,11 +72,11 @@ enum UpdatePhase {
 /// from the connected list (mid-restart).
 #[derive(Clone, PartialEq)]
 struct UpdateEntry {
-    launcher_name: String,
-    hostname: String,
+    launcher: LauncherInfo,
+    probe: Option<ProbeState>,
     /// The version the launcher reported *before* the update — the baseline the
     /// reconnect is compared against.
-    prev_version: String,
+
     /// Whether this row is tracking an update-and-restart or a bare restart.
     mode: LifecycleMode,
     phase: UpdatePhase,
@@ -157,11 +157,11 @@ fn reconcile(
             // out a lifecycle that never even takes the launcher down.
             (UpdatePhase::Requested { since_ms }, Some(v)) => {
                 if entry.mode == LifecycleMode::Update
-                    && is_successful_return(entry.mode, &entry.prev_version, v, server_version)
+                    && is_successful_return(entry.mode, &entry.launcher.version, v, server_version)
                 {
                     Some(classify_return(
                         entry.mode,
-                        &entry.prev_version,
+                        &entry.launcher.version,
                         v,
                         server_version,
                         now_ms,
@@ -179,7 +179,7 @@ fn reconcile(
             // Back after a restart → classify per mode.
             (UpdatePhase::Restarting { .. }, Some(v)) => Some(classify_return(
                 entry.mode,
-                &entry.prev_version,
+                &entry.launcher.version,
                 v,
                 server_version,
                 now_ms,
@@ -204,7 +204,7 @@ fn reconcile(
             // a reappearing launcher must never stay wedged.
             (UpdatePhase::TimedOut, Some(v)) => Some(classify_return(
                 entry.mode,
-                &entry.prev_version,
+                &entry.launcher.version,
                 v,
                 server_version,
                 now_ms,
@@ -229,6 +229,7 @@ fn elapsed_secs(now_ms: f64, since_ms: f64) -> u64 {
 #[derive(Properties, PartialEq)]
 struct LauncherRowProps {
     launcher: LauncherInfo,
+    elapsed_seconds: u64,
     on_update: Callback<Uuid>,
     on_restart: Callback<Uuid>,
     /// Whether the launcher advertises `LAUNCHER_CAPABILITY_RESTART`. When
@@ -264,10 +265,11 @@ fn launcher_row(props: &LauncherRowProps) -> Html {
     let launcher_id = l.launcher_id;
 
     // A lifecycle in progress (Requested/Restarting) locks BOTH buttons.
-    let in_progress = matches!(
-        props.phase,
-        Some(UpdatePhase::Requested { .. }) | Some(UpdatePhase::Restarting { .. })
-    );
+    let in_progress = !l.connected
+        || matches!(
+            props.phase,
+            Some(UpdatePhase::Requested { .. }) | Some(UpdatePhase::Restarting { .. })
+        );
 
     // Inline two-step confirm instead of a browser `confirm()` popup, which
     // doesn't render well on mobile. A single armed slot tracks which action is
@@ -377,45 +379,36 @@ fn launcher_row(props: &LauncherRowProps) -> Html {
 
     // Optional status line beneath the row for terminal/transient phases that
     // apply to a launcher that IS present (came back online, or same version).
-    let status = match &props.phase {
-        Some(UpdatePhase::Succeeded { new_version, .. }) => Some(html! {
-            <tr class="launcher-update-status">
-                <td colspan="7">
-                    <div class="launcher-status launcher-status--success">
-                        { format!("Back online — v{new_version}") }
-                    </div>
-                </td>
-            </tr>
-        }),
-        Some(UpdatePhase::SameVersion { version }) => Some(html! {
-            <tr class="launcher-update-status">
-                <td colspan="7">
-                    <div class="launcher-status launcher-status--warning">
-                        { format!(
-                            "Came back on the same version (v{version}) — update may have failed."
-                        ) }
-                    </div>
-                </td>
-            </tr>
-        }),
-        Some(UpdatePhase::Requested { .. }) => {
-            let msg = if is_restart_mode {
-                "Restart requested — waiting for the launcher to restart…"
+    let (status_class, status) = match &props.phase {
+        Some(UpdatePhase::Succeeded { new_version, .. }) => (
+            "launcher-status--success",
+            format!("Back online — v{new_version}"),
+        ),
+        Some(UpdatePhase::SameVersion { version }) => (
+            "launcher-status--warning",
+            format!("Came back on the same version (v{version}) — update may have failed."),
+        ),
+        Some(UpdatePhase::TimedOut) => (
+            "launcher-status--failed",
+            "Launcher did not reconnect — check the machine's service status or logs.".into(),
+        ),
+        Some(UpdatePhase::Restarting { .. }) => (
+            "launcher-status--waiting",
+            format!(
+                "Restarting — waiting for launcher to come back… ({}s)",
+                props.elapsed_seconds
+            ),
+        ),
+        Some(UpdatePhase::Requested { .. }) => (
+            "launcher-status--waiting",
+            if is_restart_mode {
+                "Restart requested — waiting for launcher to restart…"
             } else {
-                "Update requested — waiting for the launcher to restart…"
-            };
-            Some(html! {
-                <tr class="launcher-update-status">
-                    <td colspan="7">
-                        <div class="launcher-status launcher-status--waiting">
-                            <span class="spinner-small"></span>
-                            { msg }
-                        </div>
-                    </td>
-                </tr>
-            })
-        }
-        _ => None,
+                "Update requested — waiting for launcher to restart…"
+            }
+            .into(),
+        ),
+        None => ("", String::new()),
     };
 
     html! {
@@ -437,8 +430,8 @@ fn launcher_row(props: &LauncherRowProps) -> Html {
                 }
                 </td>
                 <td class="launcher-sessions" title="Running sessions, and how many are mid-turn (busy or rate-limited)">
-                    { l.running_sessions }
-                    <span class="launcher-active-count">{ format!("{} active", l.active_sessions) }</span>
+                    { if l.connected { l.running_sessions.to_string() } else { "—".into() } }
+                    <span class="launcher-active-count">{ if l.connected { format!("{} active", l.active_sessions) } else { "offline".into() } }</span>
                 </td>
                 <td class="token-actions">
                     <div class="launcher-update-actions">
@@ -482,80 +475,7 @@ fn launcher_row(props: &LauncherRowProps) -> Html {
                     )
                 }) }
             </tr>
-            { status.unwrap_or_default() }
-        </>
-    }
-}
-
-#[derive(Properties, PartialEq)]
-struct PhantomLauncherRowProps {
-    entry: UpdateEntry,
-    /// Current wall clock (ms) for the elapsed-time readout.
-    now_ms: f64,
-}
-
-/// Renders a launcher that is mid-update and therefore absent from the connected
-/// list. Keeps the machine visible (rather than vanishing) while it restarts,
-/// and shows either a live "waiting…" indicator or the timeout message.
-#[function_component(PhantomLauncherRow)]
-fn phantom_launcher_row(props: &PhantomLauncherRowProps) -> Html {
-    let e = &props.entry;
-
-    let (badge, status_class, status_body) = match &e.phase {
-        UpdatePhase::TimedOut => (
-            "offline",
-            "launcher-status--failed",
-            html! {
-                { "Launcher did not reconnect — check the machine \
-                   (agent-portal service status / logs)." }
-            },
-        ),
-        // Requested/Restarting/SameVersion while absent are all "waiting to come
-        // back" from the user's point of view (the non-Restarting ones are brief
-        // transitional states before the next reconcile tick).
-        phase => {
-            let since = match phase {
-                UpdatePhase::Restarting { since_ms }
-                | UpdatePhase::Requested { since_ms }
-                | UpdatePhase::Succeeded { since_ms, .. } => *since_ms,
-                _ => props.now_ms,
-            };
-            let secs = elapsed_secs(props.now_ms, since);
-            (
-                "restarting",
-                "launcher-status--waiting",
-                html! {
-                    <>
-                        <span class="spinner-small"></span>
-                        { format!("Restarting — waiting for launcher to come back… ({secs}s)") }
-                    </>
-                },
-            )
-        }
-    };
-
-    html! {
-        <>
-            <tr class="token-row launcher-row--phantom">
-                <td class="token-name">
-                    <span class="agents-host-name">{ &e.hostname }</span>
-                    if e.launcher_name != e.hostname {
-                        <span class="agents-host-alias">{ format!("({})", e.launcher_name) }</span>
-                    }
-                    <span class="launcher-host-version">{ format!("v{}", e.prev_version) }</span>
-                    <span class="launcher-phantom-badge">{ badge }</span>
-                </td>
-                <td>{ "—" }</td>
-                <td class="token-actions">{ "—" }</td>
-                { for AGENTS.iter().map(|_| html! { <td class="agents-cell unreachable">{ "offline" }</td> }) }
-            </tr>
-            <tr class="launcher-update-status">
-                <td colspan="7">
-                    <div class={classes!("launcher-status", status_class)}>
-                        { status_body }
-                    </div>
-                </td>
-            </tr>
+            <tr class="launcher-update-status"><td colspan="7"><div class={classes!("launcher-status",status_class)} role="status">{ status }</div></td></tr>
         </>
     }
 }
@@ -728,6 +648,7 @@ pub fn launchers_panel() -> Html {
         use_effect_with((list, *tick, server), move |(list, _tick, server)| {
             let present: HashMap<Uuid, String> = list
                 .iter()
+                .filter(|l| l.connected)
                 .map(|l| (l.launcher_id, l.version.clone()))
                 .collect();
             let now = js_sys::Date::now();
@@ -747,6 +668,7 @@ pub fn launchers_panel() -> Html {
         let request_error = request_error.clone();
         let update_states = update_states.clone();
         let launchers = launchers.clone();
+        let probes = probes.clone();
         move |launcher_id: Uuid, mode: LifecycleMode| {
             // Snapshot the pre-lifecycle metadata now — we need name/host/version
             // to render the phantom row once the launcher drops off the list.
@@ -762,9 +684,8 @@ pub fn launchers_panel() -> Html {
             states.insert(
                 launcher_id,
                 UpdateEntry {
-                    launcher_name: l.launcher_name.clone(),
-                    hostname: l.hostname.clone(),
-                    prev_version: l.version.clone(),
+                    launcher: l,
+                    probe: probes.get(&launcher_id).cloned(),
                     mode,
                     phase: UpdatePhase::Requested {
                         since_ms: js_sys::Date::now(),
@@ -813,18 +734,24 @@ pub fn launchers_panel() -> Html {
         Callback::from(move |launcher_id: Uuid| begin(launcher_id, LifecycleMode::Restart))
     };
 
-    // Union of connected launchers and any tracked-but-absent (restarting)
-    // launchers, so a machine mid-update stays visible.
-    let present_ids: HashSet<Uuid> = launchers.iter().map(|l| l.launcher_id).collect();
-    let mut phantom: Vec<(Uuid, UpdateEntry)> = update_states
-        .iter()
-        .filter(|(id, _)| !present_ids.contains(id))
-        .map(|(id, e)| (*id, e.clone()))
-        .collect();
-    phantom.sort_by(|a, b| a.1.launcher_name.cmp(&b.1.launcher_name));
-
-    let now_ms = js_sys::Date::now();
-    let has_rows = !launchers.is_empty() || !phantom.is_empty();
+    // Keep a single keyed row for the entire lifecycle, including the gap in discovery.
+    let mut rows = (*launchers).clone();
+    let present: HashSet<_> = rows.iter().map(|l| l.launcher_id).collect();
+    for (id, entry) in update_states.iter() {
+        if !present.contains(id) {
+            let mut last = entry.launcher.clone();
+            last.connected = false;
+            rows.push(last);
+        }
+    }
+    rows.sort_by_cached_key(|l| {
+        (
+            l.hostname.to_lowercase(),
+            l.launcher_name.to_lowercase(),
+            l.launcher_id,
+        )
+    });
+    let has_rows = !rows.is_empty();
 
     html! {
         <section class="section-stack tokens-section">
@@ -874,9 +801,15 @@ pub fn launchers_panel() -> Html {
                             </tr>
                         </thead>
                         <tbody>
-                            { for launchers.iter().map(|l| {
+                            { for rows.iter().map(|l| {
                                 let entry = update_states.get(&l.launcher_id);
                                 let phase = entry.map(|e| e.phase.clone());
+                                let elapsed_seconds = match &phase {Some(UpdatePhase::Restarting {since_ms}) => elapsed_secs(js_sys::Date::now(), *since_ms), _=>0};
+                                let previous_probe=entry.and_then(|e|e.probe.as_ref());
+                                let probe=match probes.get(&l.launcher_id) {
+                                    Some(probe @ ProbeState::Loaded(_)) => Some(probe),
+                                    current => previous_probe.or(current),
+                                };
                                 let mode = entry.map(|e| e.mode);
                                 let restart_supported = l
                                     .capabilities
@@ -885,25 +818,16 @@ pub fn launchers_panel() -> Html {
                                 html! {
                                     <LauncherRow
                                         key={l.launcher_id.to_string()}
-                                        launcher={l.clone()}
+                                        launcher={l.clone()} {elapsed_seconds}
                                         on_update={on_update.clone()}
                                         on_restart={on_restart.clone()}
                                         restart_supported={restart_supported}
                                         phase={phase}
                                         mode={mode}
-                                        probe={probes.get(&l.launcher_id).cloned()}
+                                        probe={probe.cloned()}
                                         on_sign_in={on_sign_in.clone()}
                                         on_install={on_install.clone()}
                                         server_version={(*server_version).clone()}
-                                    />
-                                }
-                            }) }
-                            { for phantom.iter().map(|(id, e)| {
-                                html! {
-                                    <PhantomLauncherRow
-                                        key={format!("phantom-{id}")}
-                                        entry={e.clone()}
-                                        now_ms={now_ms}
                                     />
                                 }
                             }) }
@@ -967,9 +891,18 @@ mod tests {
 
     fn entry_mode(mode: LifecycleMode, prev: &str, phase: UpdatePhase) -> UpdateEntry {
         UpdateEntry {
-            launcher_name: "box".into(),
-            hostname: "host".into(),
-            prev_version: prev.into(),
+            launcher: LauncherInfo {
+                launcher_id: Uuid::nil(),
+                launcher_name: "box".into(),
+                hostname: "host".into(),
+                connected: true,
+                running_sessions: 0,
+                active_sessions: 0,
+                working_directory: None,
+                version: prev.into(),
+                capabilities: vec![],
+            },
+            probe: None,
             mode,
             phase,
         }

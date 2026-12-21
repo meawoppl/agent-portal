@@ -551,9 +551,8 @@
 /* Computer lifecycle actions share the agent install button treatment. */
 .launcher-update-actions {
     display: grid;
-    grid-template-columns: max-content;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.5rem;
-    justify-content: start;
     align-items: center;
 }
 
@@ -586,7 +585,7 @@
 }
 
 .launcher-update-secondary.is-placeholder {
-    display: none;
+    visibility: hidden;
 }
 
 /* Per-launcher update lifecycle feedback (#710 follow-up) */
@@ -601,6 +600,7 @@
 }
 
 .launcher-status {
+    min-height: 1.4em;
     display: flex;
     align-items: center;
     gap: 0.5rem;
