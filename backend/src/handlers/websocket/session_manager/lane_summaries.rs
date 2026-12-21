@@ -72,7 +72,7 @@ impl SessionManager {
         id: Uuid,
         runner: &Arc<Notify>,
     ) -> Option<Result<SummaryJob, Duration>> {
-        let mut state = self.lane_summaries.get_mut(&id.into())?;
+        let mut state = self.lane_summaries.get_mut(&id)?;
         if !state.wake.as_ref().is_some_and(|w| Arc::ptr_eq(w, runner)) {
             return None;
         }
@@ -94,12 +94,12 @@ impl SessionManager {
 
     pub(crate) fn forget_ineligible_lane(&self, id: Uuid, request: Option<Uuid>) {
         self.lane_summaries
-            .remove_if(&id.into(), |_, state| state.request == request);
+            .remove_if(&id, |_, state| state.request == request);
     }
 
     pub(crate) fn lane_request_is_current(&self, id: Uuid, request: Option<Uuid>) -> bool {
         self.lane_summaries
-            .get(&id.into())
+            .get(&id)
             .is_some_and(|state| state.request == request)
     }
 }
