@@ -117,6 +117,12 @@ pub(crate) fn enqueue(
 }
 
 pub(crate) fn stop(conn: &mut PgConnection, session: Uuid) -> QueryResult<usize> {
+    super::shared_dispatch_schedules::finish_session(
+        conn,
+        session,
+        shared::api::ScheduledRunOutcome::Cancelled,
+        None,
+    )?;
     diesel::sql_query("UPDATE proxy_auth_tokens SET revoked=true WHERE id=(SELECT token_id FROM shared_host_sessions WHERE session_id=$1 FOR UPDATE)").bind::<SqlUuid,_>(session).execute(conn)?;
     diesel::sql_query("UPDATE shared_host_sessions SET desired_running=false,generation=generation+1,token_id=NULL WHERE session_id=$1 AND desired_running").bind::<SqlUuid,_>(session).execute(conn)
 }
@@ -171,6 +177,14 @@ struct WorkerRow {
 }
 const WORKERS:&str="SELECT w.session_id,w.generation,w.desired_running,w.resume,w.token_id,s.user_id,s.agent_type,s.session_name FROM shared_host_sessions w JOIN sessions s ON s.id=w.session_id WHERE w.host_id=$1";
 
+fn authenticate(conn: &mut PgConnection, host: Uuid, headers: &HeaderMap) -> Result<(), AppError> {
+    let bearer = crate::auth::bearer_token(headers).ok_or(AppError::Unauthorized)?;
+    if super::shared_hosts::authenticate_machine(conn, bearer)? != host {
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
+}
+
 pub async fn reconcile(
     State(state): State<Arc<AppState>>,
     Path(host): Path<Uuid>,
@@ -180,8 +194,10 @@ pub async fn reconcile(
     state
         .with_db(move |conn| {
             conn.transaction(|conn| {
-                let machine = super::shared_hosts::authenticate_controller(conn, host, &headers)?;
+                authenticate(conn, host, &headers)?;
+                let machine = super::shared_hosts::record_machine_heartbeat(conn, host)?;
                 let _ = report;
+                super::shared_dispatch_schedules::reconcile(conn, host)?;
                 let workers = diesel::sql_query(WORKERS)
                     .bind::<SqlUuid, _>(host)
                     .load::<WorkerRow>(conn)?
@@ -230,15 +246,20 @@ pub async fn claim(
     headers: HeaderMap,
     Json(req): Json<SharedWorkerClaim>,
 ) -> Result<Json<SharedWorkerCredential>, AppError> {
-    state
+    let (credential, replaced) = state
         .with_db(move |conn| {
             conn.transaction(|conn| {
-                super::shared_hosts::authenticate_controller(conn, host, &headers)?;
+                authenticate(conn, host, &headers)?;
                 let w = locked(conn, host, session, req.generation)?;
                 if !w.desired_running {
                     return Err(AppError::Forbidden);
                 }
-                super::shared_hosts::authorize_launch(conn, w.user_id, host)?;
+                super::shared_hosts::authorize_worker_user(conn, w.user_id, host).map_err(|e| {
+                    match e {
+                        AppError::NotFound(_) => AppError::Forbidden,
+                        other => other,
+                    }
+                })?;
                 if let Some(prior) = w.token_id {
                     use crate::schema::proxy_auth_tokens as t;
                     diesel::update(t::table.find(prior))
@@ -253,12 +274,19 @@ pub async fn claim(
                 .bind::<SqlUuid, _>(session)
                 .bind::<SqlUuid, _>(token.row_id)
                 .execute(conn)?;
-                Ok(Json(SharedWorkerCredential {
-                    auth_token: token.token,
-                }))
+                Ok((
+                    SharedWorkerCredential {
+                        auth_token: token.token,
+                    },
+                    w.token_id.is_some(),
+                ))
             })
         })
-        .await
+        .await?;
+    if replaced {
+        state.session_manager.disconnect_session(session);
+    }
+    Ok(Json(credential))
 }
 
 pub async fn status(
@@ -270,13 +298,25 @@ pub async fn status(
     state
         .with_db(move |conn| {
             conn.transaction(|conn| {
-                super::shared_hosts::authenticate_controller(conn, host, &headers)?;
+                authenticate(conn, host, &headers)?;
                 let w = locked(conn, host, session, req.generation)?;
                 if matches!(
                     req.status,
                     SharedWorkerPhase::Stopped | SharedWorkerPhase::Failed
                 ) && w.desired_running
                 {
+                    super::shared_dispatch_schedules::finish_session(
+                        conn,
+                        session,
+                        if matches!(req.status, SharedWorkerPhase::Failed)
+                            || req.exit_code.is_some_and(|c| c != 0)
+                        {
+                            shared::api::ScheduledRunOutcome::Crashed
+                        } else {
+                            shared::api::ScheduledRunOutcome::Finished
+                        },
+                        req.exit_code,
+                    )?;
                     crate::db::session_lifecycle::pause(conn, session)?;
                 }
                 Ok(super::responses::EmptyResponse::NO_CONTENT)
