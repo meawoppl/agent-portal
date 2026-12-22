@@ -64,3 +64,35 @@ pub(crate) fn verify_worker(
         .map_err(|_| AppError::ServiceUnavailable("worker verification unavailable"))?
         .ok_or(AppError::Unauthorized)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{insert_session, insert_user, shared_pool, test_app_state};
+
+    #[test]
+    fn worker_is_bound_to_one_session_and_never_authenticates_as_an_account() {
+        let Some(pool) = shared_pool() else {
+            return;
+        };
+        let state = test_app_state(pool.clone());
+        let mut conn = pool.get().unwrap();
+        let owner = insert_user(&mut conn, "cluster-worker");
+        let other = insert_user(&mut conn, "cluster-tenant");
+        let worker = insert_session(&mut conn, owner.id, "running");
+        let sibling = insert_session(&mut conn, owner.id, "private");
+        assert!(issue_shared_worker_token(&mut conn, other.id, worker.id).is_err());
+        let issued = issue_shared_worker_token(&mut conn, owner.id, worker.id).unwrap();
+        assert_eq!(
+            verify_worker(&mut conn, &issued.token, worker.id).unwrap(),
+            owner.id
+        );
+        assert!(verify_worker(&mut conn, &issued.token, sibling.id).is_err());
+        assert!(verify_and_get_user_with_token(&state, &mut conn, &issued.token).is_err());
+        diesel::update(proxy_auth_tokens::table.find(issued.row_id))
+            .set(proxy_auth_tokens::revoked.eq(true))
+            .execute(&mut conn)
+            .unwrap();
+        assert!(verify_worker(&mut conn, &issued.token, worker.id).is_err());
+    }
+}
