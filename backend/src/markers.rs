@@ -356,6 +356,8 @@ mod tests {
             include_str!("push/dispatcher.rs"),
             include_str!("handlers/websocket/session_manager/input_queue.rs"),
             include_str!("handlers/media_archive.rs"),
+            include_str!("handlers/shared_host_deletion.rs"),
+            include_str!("handlers/shared_dispatch.rs"),
             include_str!("handlers/websocket/launcher_socket.rs"),
             include_str!("handlers/plugins.rs"),
             include_str!("handlers/secrets/deposits.rs"),
