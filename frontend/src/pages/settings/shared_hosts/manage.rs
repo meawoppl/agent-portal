@@ -64,11 +64,32 @@ struct RevokeChoiceProps {
     busy: bool,
     on_choose: Callback<RunningSessions>,
     on_cancel: Callback<()>,
+    /// Removing a direct grant from someone the organization audience still
+    /// covers changes nothing they can do; say so instead of asking.
+    #[prop_or(false)]
+    keeps_access: bool,
 }
 
 #[function_component(RevokeChoice)]
 fn revoke_choice(props: &RevokeChoiceProps) -> Html {
     let choose = |mode| props.on_choose.reform(move |_: MouseEvent| mode);
+    if props.keeps_access {
+        return html! {
+            <div class="shared-host-revoke" role="group" aria-label="Running sessions">
+                <p>{ "They keep access through the organization, so their sessions keep running \
+                      and they can still launch." }</p>
+                <div class="shared-host-actions">
+                    <button class="update-button stage-0" disabled={props.busy}
+                        onclick={choose(RunningSessions::KeepRunning)}>
+                        { "Remove direct grant" }
+                    </button>
+                    <button class="link-button" disabled={props.busy} onclick={props.on_cancel.reform(|_: MouseEvent| ())}>
+                        { "Cancel" }
+                    </button>
+                </div>
+            </div>
+        };
+    }
     html! {
         <div class="shared-host-revoke" role="group" aria-label="Running sessions">
             <p>{ match props.running {
@@ -321,6 +342,14 @@ pub fn manage_host_dialog(props: &ManageHostDialogProps) -> Html {
     };
 
     let organization_owner = matches!(host.owner, HostOwner::Organization { .. });
+    // Whether the organization audience covers `user` without a direct grant.
+    let org_member = |user: Uuid| {
+        host.audience == HostAudience::Organization
+            && props
+                .organization
+                .as_ref()
+                .is_some_and(|org| org.members.iter().any(|m| m.principal.id == user))
+    };
     // Everyone with access, direct or inherited: the possible new owners.
     let people: Vec<HostPrincipal> = view
         .grants
@@ -425,6 +454,12 @@ pub fn manage_host_dialog(props: &ManageHostDialogProps) -> Html {
                         }
 
                         <h3>{ "People" }</h3>
+                        if host.audience == HostAudience::Private && !view.grants.is_empty() {
+                            <p class="shared-host-lost" role="note">
+                                { "This computer is private, so the people below can't launch on it. \
+                                   Choose “Selected people” to let them." }
+                            </p>
+                        }
                         if view.grants.is_empty() {
                             <p class="shared-host-hint">{ "No one has been given access directly." }</p>
                         } else {
@@ -453,6 +488,7 @@ pub fn manage_host_dialog(props: &ManageHostDialogProps) -> Html {
                                             <button class="link-button" disabled={disabled} onclick={start_revoke}>{ "Remove" }</button>
                                             if is_revoking {
                                                 <RevokeChoice running={grant.running_sessions} busy={disabled}
+                                                    keeps_access={org_member(user)}
                                                     on_choose={confirm_revoke.clone()} on_cancel={cancel_revoke.clone()} />
                                             }
                                         </li>

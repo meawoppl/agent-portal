@@ -169,6 +169,8 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         .as_ref()
         .map(|s| s.agent_type)
         .unwrap_or_default();
+    // A session on a shared computer names that computer by launcher id.
+    let session_launcher = props.session.as_ref().and_then(|s| s.launcher_id);
 
     let folder = utils::extract_folder(&working_directory).to_string();
 
@@ -196,6 +198,9 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                         .iter()
                         .find(|launcher| !hostname.is_empty() && launcher.hostname == hostname)
                         .map(|launcher| launcher.launcher_id)
+                        .or_else(|| {
+                            session_launcher.filter(|id| shared.iter().any(|host| host.id == *id))
+                        })
                         .or_else(|| {
                             load_last_launcher().filter(|id| {
                                 data.iter().any(|launcher| launcher.launcher_id == *id)
@@ -1143,10 +1148,11 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                                 </div>
                             }
                         }) }
-                        <button class="sched-btn sched-btn-primary sched-new-btn" onclick={open_create} disabled={launchers.is_empty()}>
+                        <button class="sched-btn sched-btn-primary sched-new-btn" onclick={open_create}
+                            disabled={launchers.is_empty() && shared_hosts.is_empty()}>
                             { "+ New scheduled task" }
                         </button>
-                        if launchers.is_empty() {
+                        if launchers.is_empty() && shared_hosts.is_empty() {
                             <p class="sched-hint">{ "Connect a launcher before creating a scheduled task." }</p>
                         }
                     </div>
