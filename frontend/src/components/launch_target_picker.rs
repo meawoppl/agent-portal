@@ -159,9 +159,9 @@ pub fn launcher_target_select(props: &LauncherTargetSelectProps) -> Html {
                 if let Some(reason) = unavailable_reason(host) {
                     <div class="launch-note launch-note-warn">
                         { if props.schedule {
-                            format!("This computer is {reason} now. Each run starts only if it can take a session when it fires.")
+                            format!("Unavailable right now ({reason}). Each run starts only if this computer can take a session when it fires.")
                         } else {
-                            format!("This computer can't take a new session now: {reason}.")
+                            format!("This computer can't take a new session right now ({reason}).")
                         } }
                     </div>
                 }

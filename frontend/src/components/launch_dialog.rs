@@ -18,8 +18,8 @@ use web_sys::HtmlInputElement;
 use yew::prelude::*;
 
 use super::launch_target_picker::{
-    first_launchable, selected_shared, AgentTargetSelect, DirectoryTargetSelect,
-    LauncherTargetSelect, CONNECT_NEW, SHARED_AGENTS, SHARED_WORKSPACE,
+    first_launchable, selected_shared, unavailable_reason, AgentTargetSelect,
+    DirectoryTargetSelect, LauncherTargetSelect, CONNECT_NEW, SHARED_AGENTS, SHARED_WORKSPACE,
 };
 use shared::api::shared_hosts::SharedHostInfo;
 
@@ -425,6 +425,12 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
     }
 
     let on_shared = selected_shared(&shared_hosts, *selected_launcher).is_some();
+    // A shared computer the latest list reports as unable to take a session
+    // can't be launched on; the picker says why. A block the list hasn't
+    // caught up with is still refused by the server, keeping the draft.
+    let shared_blocked = selected_shared(&shared_hosts, *selected_launcher)
+        .and_then(unavailable_reason)
+        .is_some();
     {
         let target = (*selected_launcher, (*dir.path).clone(), on_shared);
         let plugin_suggestions = plugin_suggestions.clone();
@@ -673,6 +679,9 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
         let on_close = props.on_close.clone();
         let on_launched = props.on_launched.clone();
         Callback::from(move |_: ()| {
+            if shared_blocked {
+                return;
+            }
             // A shared computer takes its managed defaults: the fixed
             // workspace and no CLI arguments. The personal draft stays as it
             // was, for switching back.
@@ -1063,7 +1072,7 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
                                 let launch = launch.clone();
                                 Callback::from(move |_: MouseEvent| launch.emit(()))
                             }
-                            disabled={*launching}
+                            disabled={*launching || shared_blocked}
                         >
                             { if *launching { "Launching..." } else { "Launch" } }
                         </button>

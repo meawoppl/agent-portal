@@ -13,7 +13,7 @@ use crate::portal_client::{PortalClient, SessionKey};
 use crate::utils;
 use gloo::timers::future::TimeoutFuture;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 use wasm_bindgen_futures::spawn_local;
 use yew::prelude::*;
@@ -106,6 +106,25 @@ pub(super) fn use_session_close(
         use_effect_with((), move |_| {
             *mounted.borrow_mut() = true;
             move || *mounted.borrow_mut() = false
+        });
+    }
+
+    // The acknowledgement usually reaches the session list (via its live
+    // refresh) before the next retry; drop the notice as soon as it does.
+    {
+        let dispatch = state.dispatcher();
+        let closing: BTreeSet<SessionKey> = state
+            .0
+            .iter()
+            .filter(|(_, pending)| !matches!(pending.status, CloseStatus::Failed(_)))
+            .map(|(key, _)| *key)
+            .collect();
+        let present: BTreeSet<SessionKey> = sessions.iter().map(|s| s.key).collect();
+        use_effect_with((closing, present), move |(closing, present)| {
+            for key in closing.difference(present) {
+                dispatch.dispatch(CloseAction::Clear(*key));
+            }
+            || ()
         });
     }
 
