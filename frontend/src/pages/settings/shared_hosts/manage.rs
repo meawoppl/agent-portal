@@ -64,20 +64,37 @@ struct RevokeChoiceProps {
     busy: bool,
     on_choose: Callback<RunningSessions>,
     on_cancel: Callback<()>,
-    /// Removing a direct grant from someone the organization audience still
-    /// covers changes nothing they can do; say so instead of asking.
-    #[prop_or(false)]
-    keeps_access: bool,
+    /// Access the server says survives removing the grant. When some remains,
+    /// nothing is stopped, so the choice is not offered.
+    #[prop_or_default]
+    remaining: Option<HostAccessSource>,
+}
+
+/// Why access survives removing a direct grant, as the revoke prompt says it.
+fn remaining_access_text(source: HostAccessSource) -> &'static str {
+    match source {
+        HostAccessSource::OrganizationAudience => {
+            "They keep access through the organization, so their sessions keep running and \
+             they can still launch."
+        }
+        HostAccessSource::OrganizationAdmin => {
+            "They keep access as an organization admin, so their sessions keep running and \
+             they can still launch."
+        }
+        HostAccessSource::Owner | HostAccessSource::DirectGrant => {
+            "They keep access another way, so their sessions keep running and they can still \
+             launch."
+        }
+    }
 }
 
 #[function_component(RevokeChoice)]
 fn revoke_choice(props: &RevokeChoiceProps) -> Html {
     let choose = |mode| props.on_choose.reform(move |_: MouseEvent| mode);
-    if props.keeps_access {
+    if let Some(source) = props.remaining {
         return html! {
             <div class="shared-host-revoke" role="group" aria-label="Running sessions">
-                <p>{ "They keep access through the organization, so their sessions keep running \
-                      and they can still launch." }</p>
+                <p>{ remaining_access_text(source) }</p>
                 <div class="shared-host-actions">
                     <button class="update-button stage-0" disabled={props.busy}
                         onclick={choose(RunningSessions::KeepRunning)}>
@@ -342,14 +359,6 @@ pub fn manage_host_dialog(props: &ManageHostDialogProps) -> Html {
     };
 
     let organization_owner = matches!(host.owner, HostOwner::Organization { .. });
-    // Whether the organization audience covers `user` without a direct grant.
-    let org_member = |user: Uuid| {
-        host.audience == HostAudience::Organization
-            && props
-                .organization
-                .as_ref()
-                .is_some_and(|org| org.members.iter().any(|m| m.principal.id == user))
-    };
     // Everyone with access, direct or inherited: the possible new owners.
     let people: Vec<HostPrincipal> = view
         .grants
@@ -488,7 +497,7 @@ pub fn manage_host_dialog(props: &ManageHostDialogProps) -> Html {
                                             <button class="link-button" disabled={disabled} onclick={start_revoke}>{ "Remove" }</button>
                                             if is_revoking {
                                                 <RevokeChoice running={grant.running_sessions} busy={disabled}
-                                                    keeps_access={org_member(user)}
+                                                    remaining={grant.remaining_access_source}
                                                     on_choose={confirm_revoke.clone()} on_cancel={cancel_revoke.clone()} />
                                             }
                                         </li>
