@@ -1,7 +1,7 @@
 //! A cluster worker can act only as the proxy for its assigned session.
 //! Its opaque bearer is intentionally incompatible with legacy account JWTs.
 use super::*;
-use crate::schema::{sessions, users};
+use crate::schema::{sessions, shared_host_sessions as workers, users};
 
 pub(crate) const WORKER_PREFIX: &str = "ap_worker_";
 const SCOPE: &str = "shared_worker";
@@ -52,6 +52,12 @@ pub(crate) fn verify_worker(
     }
     proxy_auth_tokens::table
         .inner_join(users::table)
+        .filter(diesel::dsl::exists(
+            workers::table
+                .filter(workers::session_id.eq(session))
+                .filter(workers::desired_running.eq(true))
+                .filter(workers::token_id.eq(proxy_auth_tokens::id.nullable())),
+        ))
         .filter(proxy_auth_tokens::token_hash.eq(hash_token(bearer)))
         .filter(proxy_auth_tokens::scope.eq(SCOPE))
         .filter(proxy_auth_tokens::session_id.eq(session))
@@ -83,6 +89,20 @@ mod tests {
         let sibling = insert_session(&mut conn, owner.id, "private");
         assert!(issue_shared_worker_token(&mut conn, other.id, worker.id).is_err());
         let issued = issue_shared_worker_token(&mut conn, owner.id, worker.id).unwrap();
+        // A minted credential is useless until dispatch commits it as the
+        // active credential for this generation.
+        assert!(verify_worker(&mut conn, &issued.token, worker.id).is_err());
+        let host = Uuid::new_v4();
+        diesel::sql_query("INSERT INTO shared_hosts(id,name,owner_user_id,max_sessions) VALUES ($1,'Worker fixture',$2,2)")
+            .bind::<diesel::sql_types::Uuid,_>(host).bind::<diesel::sql_types::Uuid,_>(owner.id).execute(&mut conn).unwrap();
+        diesel::insert_into(workers::table)
+            .values((
+                workers::session_id.eq(worker.id),
+                workers::host_id.eq(host),
+                workers::token_id.eq(issued.row_id),
+            ))
+            .execute(&mut conn)
+            .unwrap();
         assert_eq!(
             verify_worker(&mut conn, &issued.token, worker.id).unwrap(),
             owner.id
