@@ -1479,6 +1479,10 @@ pub(crate) fn load_desired_sessions(
 
     sessions::table
         .filter(sessions::user_id.eq(user_id))
+        .filter(diesel::dsl::not(diesel::dsl::exists(
+            crate::schema::shared_host_sessions::table
+                .filter(crate::schema::shared_host_sessions::session_id.eq(sessions::id)),
+        )))
         .filter(sessions::launcher_id.eq(launcher_id))
         .filter(sessions::paused.eq(false))
         .filter(sessions::scheduled_task_id.is_null())

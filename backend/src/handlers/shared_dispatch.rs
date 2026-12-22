@@ -23,6 +23,14 @@ struct Host {
     id: Uuid,
 }
 
+pub(super) fn is_shared_host(conn: &mut PgConnection, host: Uuid) -> QueryResult<bool> {
+    diesel::sql_query("SELECT id FROM shared_hosts WHERE id=$1")
+        .bind::<SqlUuid, _>(host)
+        .get_result::<Host>(conn)
+        .optional()
+        .map(|row| row.is_some())
+}
+
 fn admit(conn: &mut PgConnection, user: Uuid, host: Uuid) -> Result<(), AppError> {
     let admission = super::shared_hosts::authorize_launch(conn, user, host)?;
     let count = diesel::sql_query(
@@ -44,8 +52,21 @@ pub(super) fn launch(
     req: &LaunchRequest,
     child: Option<&super::session_spawn::ChildLaunch>,
 ) -> Result<LaunchResponse, AppError> {
-    if child.is_some()
-        || req.launch.working_directory != "/workspace"
+    if child.is_some() {
+        return Err(AppError::BadRequest(
+            "Child launches on a shared computer require an explicit worker admission",
+        ));
+    }
+    let mut conn = state.conn()?;
+    enqueue(&mut conn, user, host, req)
+}
+pub(crate) fn enqueue(
+    conn: &mut PgConnection,
+    user: Uuid,
+    host: Uuid,
+    req: &LaunchRequest,
+) -> Result<LaunchResponse, AppError> {
+    if req.launch.working_directory != "/workspace"
         || !req.launch.claude_args.is_empty()
         || req.create_worktree
         || !matches!(req.launch.worktree, shared::WorktreeMode::None)
@@ -63,7 +84,6 @@ pub(super) fn launch(
         .and_then(shared::strings::trimmed_non_blank)
         .unwrap_or("Workspace")
         .to_owned();
-    let mut conn = state.conn()?;
     conn.transaction::<_, AppError, _>(|conn| {
         admit(conn, user, host)?;
         create_desired_session(
@@ -97,7 +117,8 @@ pub(super) fn launch(
 }
 
 pub(crate) fn stop(conn: &mut PgConnection, session: Uuid) -> QueryResult<usize> {
-    diesel::sql_query("UPDATE shared_host_sessions SET desired_running=false,generation=generation+1 WHERE session_id=$1 AND desired_running").bind::<SqlUuid,_>(session).execute(conn)
+    diesel::sql_query("UPDATE proxy_auth_tokens SET revoked=true WHERE id=(SELECT token_id FROM shared_host_sessions WHERE session_id=$1 FOR UPDATE)").bind::<SqlUuid,_>(session).execute(conn)?;
+    diesel::sql_query("UPDATE shared_host_sessions SET desired_running=false,generation=generation+1,token_id=NULL WHERE session_id=$1 AND desired_running").bind::<SqlUuid,_>(session).execute(conn)
 }
 
 pub(super) fn resume(
@@ -209,7 +230,6 @@ pub async fn claim(
     headers: HeaderMap,
     Json(req): Json<SharedWorkerClaim>,
 ) -> Result<Json<SharedWorkerCredential>, AppError> {
-    let signer = state.clone();
     state
         .with_db(move |conn| {
             conn.transaction(|conn| {
@@ -225,12 +245,8 @@ pub async fn claim(
                         .set(t::revoked.eq(true))
                         .execute(conn)?;
                 }
-                let token = super::proxy_tokens::issue_shared_worker_token(
-                    conn,
-                    signer.jwt_secret.as_bytes(),
-                    w.user_id,
-                    session,
-                )?;
+                let token =
+                    super::proxy_tokens::issue_shared_worker_token(conn, w.user_id, session)?;
                 diesel::sql_query(
                     "UPDATE shared_host_sessions SET token_id=$2 WHERE session_id=$1",
                 )

@@ -96,11 +96,7 @@ pub(crate) fn launch_owned_session(
     child: Option<super::session_spawn::ChildLaunch>,
 ) -> Result<LaunchResponse, AppError> {
     if let Some(host) = req.launcher_id {
-        if app_state
-            .session_manager
-            .launcher_host_version(host)
-            .is_none()
-        {
+        if super::shared_dispatch::is_shared_host(&mut *app_state.conn()?, host)? {
             return super::shared_dispatch::launch(app_state, user_id, host, &req, child.as_ref());
         }
     }
