@@ -179,6 +179,9 @@ pub struct UpcomingScheduledTasksResponse {
     pub starts_at: String,
     pub ends_at: String,
     pub occurrences: Vec<ScheduledTaskOccurrence>,
+    /// Cron expression and timezone, keyed by task to avoid repeating them on every firing.
+    #[serde(default)]
+    pub schedules: std::collections::BTreeMap<uuid::Uuid, (String, String)>,
     /// True when the safety ceiling was reached. The UI must disclose this.
     pub truncated: bool,
 }

@@ -139,8 +139,24 @@ fn calendar(props: &CalendarProps) -> Html {
         });
     }
 
+    let visible = use_state(HashSet::<uuid::Uuid>::new);
+    let frequent: HashSet<_> = data
+        .schedules
+        .iter()
+        .filter(|(_, (expr, _))| crate::components::cron_describe::hourly_or_more(expr))
+        .map(|(id, _)| *id)
+        .collect();
+    let mut series = BTreeMap::new();
     let mut slots: BTreeMap<_, Vec<&ScheduledTaskOccurrence>> = BTreeMap::new();
     for occurrence in &data.occurrences {
+        if frequent.contains(&occurrence.task_id) {
+            series
+                .entry((&occurrence.task_name, occurrence.task_id))
+                .or_insert(occurrence);
+            if !visible.contains(&occurrence.task_id) {
+                continue;
+            }
+        }
         let date = local_date(&occurrence.scheduled_for);
         slots
             .entry((day_key(&date), date.get_hours()))
@@ -149,6 +165,30 @@ fn calendar(props: &CalendarProps) -> Html {
     }
 
     html! {
+        <>
+        if !series.is_empty() {
+            <details class="schedule-frequent">
+                <summary>{format!("Hourly or more often ({})", series.len())}</summary>
+                <p>{"These tasks repeat throughout their scheduled hours. Select a task to show its runs on the calendar."}</p>
+                {for series.into_iter().map(|((name, id), first)| {
+                    let (expr, zone) = &data.schedules[&id];
+                    let description = crate::components::cron_describe::describe(expr).unwrap_or_else(|| expr.clone());
+                    let visible = visible.clone();
+                    let checked = visible.contains(&id);
+                    let onchange = Callback::from(move |_| {
+                        let mut updated = (*visible).clone();
+                        if !updated.remove(&id) { updated.insert(id); }
+                        visible.set(updated);
+                    });
+                    html! {
+                        <label key={id.to_string()}>
+                            <input type="checkbox" {checked} {onchange}/>
+                            <span><strong>{name}</strong>{" · "}{&first.hostname}<br/>{description}{" · "}{zone}</span>
+                        </label>
+                    }
+                })}
+            </details>
+        }
         <div class="schedule-calendar" ref={viewport} tabindex="0" role="region" aria-label="Upcoming schedule">
             <table class="schedule-time-grid" aria-label="Scheduled task firings for the next 72 hours">
                 <thead ref={heading}>
@@ -191,6 +231,7 @@ fn calendar(props: &CalendarProps) -> Html {
                 </tbody>
             </table>
         </div>
+        </>
     }
 }
 

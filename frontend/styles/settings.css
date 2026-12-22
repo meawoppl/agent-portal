@@ -1614,6 +1614,25 @@
 }
 
 /* Settings ▸ Schedule */
+.schedule-frequent {
+    padding: 0.75rem;
+    margin-bottom: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+
+.schedule-frequent summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.schedule-frequent label {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    padding: 0.4rem 0;
+    overflow-wrap: anywhere;
+}
 .schedule-calendar {
     position: relative;
     max-height: min(65vh, 40rem);
