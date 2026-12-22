@@ -293,12 +293,17 @@ fn locked(
     Ok(w)
 }
 
+type WorkerClaimResponse = (
+    [(axum::http::HeaderName, &'static str); 1],
+    Json<SharedWorkerCredential>,
+);
+
 pub async fn claim(
     State(state): State<Arc<AppState>>,
     Path((host, session)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
     Json(req): Json<SharedWorkerClaim>,
-) -> Result<Json<SharedWorkerCredential>, AppError> {
+) -> Result<WorkerClaimResponse, AppError> {
     use crate::schema::proxy_auth_tokens as t;
     state
         .with_db(move |conn| {
@@ -344,10 +349,13 @@ pub async fn claim(
                     .bind::<SqlUuid, _>(session)
                     .bind::<SqlUuid, _>(issued.row_id)
                     .execute(conn)?;
-                };
-                Ok(Json(SharedWorkerCredential {
-                    auth_token: req.auth_token,
-                }))
+                }
+                Ok((
+                    [(axum::http::header::CACHE_CONTROL, "no-store")],
+                    Json(SharedWorkerCredential {
+                        auth_token: req.auth_token,
+                    }),
+                ))
             })
         })
         .await
@@ -504,7 +512,7 @@ mod tests {
         )
         .await
         .is_err());
-        let token = claim(
+        let (cache_headers, Json(credential)) = claim(
             State(state.clone()),
             Path((h, id)),
             headers.clone(),
@@ -514,10 +522,10 @@ mod tests {
             }),
         )
         .await
-        .unwrap()
-        .0
-        .auth_token;
-        let duplicate = claim(
+        .unwrap();
+        assert_eq!(cache_headers[0].1, "no-store");
+        let token = credential.auth_token;
+        let (_, Json(duplicate)) = claim(
             State(state.clone()),
             Path((h, id)),
             headers.clone(),
@@ -527,9 +535,8 @@ mod tests {
             }),
         )
         .await
-        .unwrap()
-        .0;
-        assert!(duplicate.auth_token == token);
+        .unwrap();
+        assert_eq!(duplicate.auth_token, token);
         assert!(claim(
             State(state.clone()),
             Path((h, id)),
