@@ -128,3 +128,65 @@ pub(crate) async fn tick(state: Arc<AppState>) {
         warn!(?err, "Shared schedule tick failed");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn receipt_and_edits_prevent_replaying_a_due_slot() {
+        let at = |minute, second| {
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 22)
+                .unwrap()
+                .and_hms_opt(17, minute, second)
+                .unwrap()
+                .and_utc()
+        };
+        let mut task = super::super::tests::task("0 9 * * *", "America/Los_Angeles");
+        task.updated_at = (at(0, 0) - Duration::hours(2)).naive_utc();
+        assert!(due(&task, at(0, 5)));
+        assert!(!due(&task, at(1, 5)));
+        task.last_run_at = Some(at(0, 5).naive_utc());
+        assert!(!due(&task, at(0, 25)));
+        task.last_run_at = None;
+        task.updated_at = at(0, 1).naive_utc();
+        assert!(!due(&task, at(0, 25)));
+    }
+
+    #[tokio::test]
+    async fn missing_shared_host_rolls_back_run_and_seed() {
+        use crate::test_support::{insert_user, shared_pool, test_app_state};
+        let Some(pool) = shared_pool() else { return };
+        let state = test_app_state(pool.clone());
+        let mut conn = pool.get().unwrap();
+        let owner = insert_user(&mut conn, "shared-schedule").id;
+        let task = diesel::insert_into(scheduled_tasks::table)
+            .values((
+                scheduled_tasks::user_id.eq(owner),
+                scheduled_tasks::name.eq("Test"),
+                scheduled_tasks::cron_expression.eq("* * * * *"),
+                scheduled_tasks::hostname.eq(format!("shared/{}", Uuid::new_v4())),
+                scheduled_tasks::working_directory.eq("/workspace"),
+                scheduled_tasks::prompt.eq("hello"),
+            ))
+            .returning(scheduled_tasks::id)
+            .get_result(&mut conn)
+            .unwrap();
+        assert!(fire(&mut conn, &state, owner, task, false).is_err());
+        assert_eq!(
+            scheduled_tasks::table
+                .find(task)
+                .select(scheduled_tasks::last_run_at)
+                .first::<Option<NaiveDateTime>>(&mut conn)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            sessions::table
+                .filter(sessions::user_id.eq(owner))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            0
+        );
+    }
+}

@@ -654,7 +654,7 @@ fn session_run_info(s: &Session, awaiting_permission: bool) -> ScheduledTaskRun 
 mod tests {
     use super::*;
 
-    fn task(cron_expression: &str, timezone: &str) -> ScheduledTask {
+    pub(super) fn task(cron_expression: &str, timezone: &str) -> ScheduledTask {
         let now = Utc::now().naive_utc();
         ScheduledTask {
             id: Uuid::nil(),
