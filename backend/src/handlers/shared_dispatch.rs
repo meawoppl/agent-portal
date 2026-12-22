@@ -122,8 +122,39 @@ pub(crate) fn enqueue(
     })
 }
 
+fn lock_host_for_session(conn: &mut PgConnection, session: Uuid) -> QueryResult<bool> {
+    diesel::sql_query("SELECT h.id FROM shared_hosts h JOIN shared_host_sessions w ON h.id=w.host_id WHERE w.session_id=$1 FOR UPDATE OF h")
+        .bind::<SqlUuid, _>(session).get_result::<Host>(conn).optional().map(|host|host.is_some())
+}
+
+/// Capture the connection being stopped while holding admission/dispatch locks.
+/// A delayed notification cannot terminate a replacement worker.
+pub(crate) fn pause_connected_shared_worker(
+    conn: &mut PgConnection,
+    manager: &crate::handlers::websocket::SessionManager,
+    session: Uuid,
+) -> QueryResult<bool> {
+    let captured = conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        if !lock_host_for_session(conn, session)? {
+            return Ok(None);
+        }
+        let generation = manager.current_connection_gen(&session);
+        crate::db::session_lifecycle::pause(conn, session)?;
+        Ok(Some(generation))
+    })?;
+    if let Some(Some(generation)) = captured {
+        manager.terminate_shared_proxy(session, generation);
+    }
+    Ok(captured.is_some())
+}
+
 pub(crate) fn stop(conn: &mut PgConnection, session: Uuid) -> QueryResult<usize> {
     use crate::schema::{proxy_auth_tokens as tokens, shared_host_sessions as workers};
+    // Stop, resume, and claim serialize on the same host, assignment, session,
+    // then credential. Personal sessions take no row locks on this query.
+    if !lock_host_for_session(conn, session)? {
+        return Ok(0);
+    }
     let worker = workers::table
         .find(session)
         .filter(workers::desired_running.eq(true))
@@ -134,6 +165,12 @@ pub(crate) fn stop(conn: &mut PgConnection, session: Uuid) -> QueryResult<usize>
     let Some(prior) = worker else {
         return Ok(0);
     };
+    use crate::schema::sessions;
+    sessions::table
+        .find(session)
+        .select(sessions::id)
+        .for_update()
+        .first::<Uuid>(conn)?;
     super::shared_dispatch_schedules::finish_session(
         conn,
         session,
@@ -258,8 +295,11 @@ pub async fn reconcile(
                     &report.controller_version,
                     report.running,
                 )?;
-                let stopped = super::shared_host_deletion::fence_disabled(conn, &manager, host)?;
-                super::shared_dispatch_schedules::reconcile(conn, host)?;
+                let mut stopped =
+                    super::shared_host_deletion::fence_disabled(conn, &manager, host)?;
+                stopped.extend(super::shared_dispatch_schedules::reconcile(
+                    conn, host, &manager,
+                )?);
                 let workers = diesel::sql_query(format!(
                     "{WORKERS} AND (w.desired_running OR w.phase='stopping')"
                 ))
@@ -341,6 +381,12 @@ pub async fn claim(
                         other => other,
                     }
                 })?;
+                use crate::schema::sessions;
+                sessions::table
+                    .find(session)
+                    .select(sessions::id)
+                    .for_update()
+                    .first::<Uuid>(conn)?;
                 if let Some(prior) = w.token_id {
                     t::table
                         .find(prior)
@@ -389,7 +435,8 @@ pub async fn status(
     headers: HeaderMap,
     Json(req): Json<SharedWorkerStatus>,
 ) -> Result<super::responses::EmptyResponse, AppError> {
-    state
+    let app = state.clone();
+    let stopped = state
         .with_db(move |conn| {
             conn.transaction(|conn| {
                 super::shared_hosts::authenticate_controller(conn, host, &headers)?;
@@ -403,6 +450,7 @@ pub async fn status(
                 if !w.desired_running && matches!(req.status,SharedWorkerPhase::Running|SharedWorkerPhase::Pending) {
                     return Err(AppError::Conflict("Worker stop has been requested"));
                 }
+                let mut stopped = None;
                 if matches!(
                     req.status,
                     SharedWorkerPhase::Stopped | SharedWorkerPhase::Failed
@@ -420,6 +468,7 @@ pub async fn status(
                         },
                         req.exit_code,
                     )?;
+                    stopped = app.session_manager.current_connection_gen(&session);
                     crate::db::session_lifecycle::pause(conn, session)?;
                 }
                 // Persist only a bounded operational category; provider output can contain credentials.
@@ -432,10 +481,16 @@ pub async fn status(
                 });
                 diesel::sql_query("UPDATE shared_host_sessions SET phase=$2,failure_reason=$3 WHERE session_id=$1")
                     .bind::<SqlUuid,_>(session).bind::<Text,_>(phase).bind::<Nullable<Text>,_>(reason).execute(conn)?;
-                Ok(super::responses::EmptyResponse::NO_CONTENT)
+                Ok(stopped)
             })
         })
-        .await
+        .await?;
+    if let Some(generation) = stopped {
+        state
+            .session_manager
+            .terminate_shared_proxy(session, generation);
+    }
+    Ok(super::responses::EmptyResponse::NO_CONTENT)
 }
 
 #[cfg(test)]
@@ -460,7 +515,7 @@ mod tests {
     }
 
     fn host(conn: &mut PgConnection, owner: Uuid, token: &str) -> Uuid {
-        diesel::sql_query("INSERT INTO shared_hosts (owner_user_id,name,max_sessions,machine_token_hash) VALUES ($1,'Test workspace',1,$2) RETURNING id")
+        diesel::sql_query("INSERT INTO shared_hosts (owner_user_id,name,max_sessions,machine_token_hash,last_seen_at) VALUES ($1,'Test workspace',1,$2,now()) RETURNING id")
         .bind::<SqlUuid,_>(owner).bind::<Text,_>(crate::jwt::hash_token(token)).get_result::<Host>(conn).unwrap().id
     }
 
@@ -582,7 +637,26 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        crate::db::session_lifecycle::pause(&mut conn, id).unwrap();
+        // Race a resume of the active session with a stop. Neither ordering can
+        // reauthorize the claimed worker before its stop acknowledgement.
+        let ready = std::sync::Barrier::new(2);
+        std::thread::scope(|threads| {
+            let stop = threads.spawn(|| {
+                let mut db = pool.get().unwrap();
+                ready.wait();
+                crate::db::session_lifecycle::pause(&mut db, id).unwrap();
+            });
+            let active_session = crate::schema::sessions::table
+                .find(id)
+                .first::<Session>(&mut conn)
+                .unwrap();
+            ready.wait();
+            assert!(matches!(
+                resume(&mut conn, &active_session, owner),
+                Ok(true) | Err(AppError::Conflict(_))
+            ));
+            stop.join().unwrap();
+        });
         assert!(super::super::proxy_tokens::verify_worker(&mut conn, &token, id).is_err());
         let stopped_session = crate::schema::sessions::table
             .find(id)
@@ -617,6 +691,19 @@ mod tests {
             .0;
         assert_eq!(snap.workers[0].generation, 3);
         assert!(snap.workers[0].resume);
+        assert!(matches!(
+            claim(
+                State(state.clone()),
+                Path((h, id)),
+                headers.clone(),
+                Json(SharedWorkerClaim {
+                    generation: 3,
+                    auth_token: token
+                })
+            )
+            .await,
+            Err(AppError::Conflict(_))
+        ));
         assert!(status(
             State(state.clone()),
             Path((h, id)),
@@ -630,5 +717,69 @@ mod tests {
         )
         .await
         .is_err());
+    }
+    #[tokio::test]
+    async fn timed_out_schedule_only_terminates_the_generation_seen_before_commit() {
+        use crate::handlers::websocket::conn_channel;
+        use crate::schema::{scheduled_task_runs, scheduled_tasks};
+        use tokio_util::sync::CancellationToken;
+        let Some(pool) = shared_pool() else { return };
+        let state = test_app_state(pool.clone());
+        let mut conn = pool.get().unwrap();
+        let user = insert_user(&mut conn, "timed-workspace").id;
+        let h = host(&mut conn, user, &Uuid::new_v4().to_string());
+        let session = enqueue(&mut conn, user, h, &request(h)).unwrap().session_id;
+        let task = diesel::insert_into(scheduled_tasks::table)
+            .values((
+                scheduled_tasks::user_id.eq(user),
+                scheduled_tasks::name.eq("Timeout"),
+                scheduled_tasks::cron_expression.eq("* * * * *"),
+                scheduled_tasks::hostname.eq(format!("shared/{h}")),
+                scheduled_tasks::working_directory.eq("/workspace"),
+                scheduled_tasks::prompt.eq("check"),
+                scheduled_tasks::max_runtime_minutes.eq(1),
+            ))
+            .returning(scheduled_tasks::id)
+            .get_result::<Uuid>(&mut conn)
+            .unwrap();
+        let start = chrono::Utc::now().naive_utc() - chrono::Duration::minutes(2);
+        let run = diesel::insert_into(scheduled_task_runs::table)
+            .values((
+                scheduled_task_runs::task_id.eq(task),
+                scheduled_task_runs::user_id.eq(user),
+                scheduled_task_runs::session_id.eq(session),
+                scheduled_task_runs::started_at.eq(start),
+            ))
+            .returning(scheduled_task_runs::id)
+            .get_result::<Uuid>(&mut conn)
+            .unwrap();
+        let manager = &state.session_manager;
+        let (tx, _rx) = conn_channel(8);
+        let old = manager.register_session(session.into(), tx, CancellationToken::new());
+        let stopped = conn
+            .transaction::<_, diesel::result::Error, _>(|conn| {
+                assert!(lock_host_for_session(conn, session)?);
+                super::super::shared_dispatch_schedules::reconcile(conn, h, manager)
+            })
+            .unwrap();
+        assert_eq!(stopped, vec![(session, old)]);
+        assert_eq!(
+            scheduled_task_runs::table
+                .find(run)
+                .select(scheduled_task_runs::outcome)
+                .first::<Option<String>>(&mut conn)
+                .unwrap()
+                .as_deref(),
+            Some(shared::api::ScheduledRunOutcome::TimedOut.as_str())
+        );
+        let (next_tx, mut next_rx) = conn_channel(8);
+        manager.register_session(session.into(), next_tx, CancellationToken::new());
+        for (id, generation) in stopped {
+            manager.terminate_shared_proxy(id, generation);
+        }
+        assert!(
+            next_rx.try_recv().is_err(),
+            "a delayed timeout cannot terminate the replacement"
+        );
     }
 }
