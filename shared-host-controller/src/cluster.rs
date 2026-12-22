@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Pod, Secret};
-use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
 use kube::api::{DeleteParams, ListParams, Patch, PatchParams, PostParams};
 use kube::{Api, Client};
 use tracing::{info, warn};
@@ -144,17 +144,12 @@ impl Cluster {
     /// Tie a credential Secret's lifetime to its pod, so deleting the pod
     /// deletes the credential. Idempotent.
     async fn own_credential(&self, name: &str, pod_uid: &str) -> Result<()> {
-        let owner = OwnerReference {
-            api_version: "v1".into(),
-            kind: "Pod".into(),
-            name: name.to_owned(),
-            uid: pod_uid.to_owned(),
-            controller: Some(true),
-            block_owner_deletion: None,
-        };
-        let patch = serde_json::json!({"metadata": {"ownerReferences": [owner]}});
         self.secrets
-            .patch(name, &PatchParams::default(), &Patch::Merge(&patch))
+            .patch(
+                name,
+                &PatchParams::default(),
+                &Patch::Merge(&owner_patch(name, pod_uid)),
+            )
             .await
             .with_context(|| format!("owning worker credential {name}"))?;
         Ok(())
@@ -217,6 +212,25 @@ impl Cluster {
             }
         }
         Ok(())
+    }
+}
+
+/// The merge patch that makes pod `name` the owner of its credential Secret.
+/// Only metadata is set: an immutable Secret's data can't change.
+fn owner_patch(name: &str, pod_uid: &str) -> Secret {
+    Secret {
+        metadata: ObjectMeta {
+            owner_references: Some(vec![OwnerReference {
+                api_version: "v1".into(),
+                kind: "Pod".into(),
+                name: name.to_owned(),
+                uid: pod_uid.to_owned(),
+                controller: Some(true),
+                block_owner_deletion: None,
+            }]),
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 
@@ -386,5 +400,26 @@ mod tests {
     fn unlabelled_pods_are_ignored() {
         let foreign: Pod = serde_json::from_value(json!({"metadata": {"name": "other"}})).unwrap();
         assert!(observe_pod(&foreign).is_none());
+    }
+
+    /// The ownership patch touches only metadata.ownerReferences: no data,
+    /// type or immutable field that would conflict with the immutable Secret.
+    #[test]
+    fn owner_patch_sets_only_the_owner_reference() {
+        let patch = serde_json::to_value(owner_patch("pw-x-g3", "uid-1")).unwrap();
+        assert_eq!(
+            patch,
+            json!({
+                "apiVersion": "v1",
+                "kind": "Secret",
+                "metadata": {"ownerReferences": [{
+                    "apiVersion": "v1",
+                    "kind": "Pod",
+                    "name": "pw-x-g3",
+                    "uid": "uid-1",
+                    "controller": true,
+                }]},
+            })
+        );
     }
 }

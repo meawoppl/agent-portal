@@ -9,9 +9,15 @@
 
 use std::collections::BTreeMap;
 
-use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Pod, Secret};
+use k8s_openapi::api::core::v1::{
+    Affinity, Capabilities, Container, EmptyDirVolumeSource, EnvVar, PersistentVolumeClaim,
+    PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod, PodAffinity,
+    PodAffinityTerm, PodSecurityContext, PodSpec, ResourceRequirements, SeccompProfile, Secret,
+    SecretVolumeSource, SecurityContext, Volume, VolumeMount, VolumeResourceRequirements,
+};
+use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::ByteString;
-use serde_json::json;
 use uuid::Uuid;
 
 use crate::api::SharedWorkerSpec;
@@ -118,7 +124,7 @@ pub fn secret_token(secret: &Secret) -> Option<String> {
 /// claim, then owned by the pod, so it is deleted with the pod.
 pub fn token_secret(spec: &SharedWorkerSpec, token: &str) -> Secret {
     Secret {
-        metadata: k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta {
+        metadata: ObjectMeta {
             name: Some(pod_name(spec.session_id, spec.generation)),
             labels: Some(labels(spec)),
             ..Default::default()
@@ -136,24 +142,66 @@ pub fn token_secret(spec: &SharedWorkerSpec, token: &str) -> Secret {
 }
 
 pub fn workspace_claim(template: &WorkerTemplate, user_id: Uuid) -> PersistentVolumeClaim {
-    let mut claim = json!({
-        "metadata": {
-            "name": workspace_name(user_id),
-            "labels": {
-                LABEL_MANAGED_BY: MANAGED_BY,
-                LABEL_COMPONENT: "workspace",
-                LABEL_USER: user_id.to_string(),
-            },
+    PersistentVolumeClaim {
+        metadata: ObjectMeta {
+            name: Some(workspace_name(user_id)),
+            labels: Some(BTreeMap::from([
+                (LABEL_MANAGED_BY.to_owned(), MANAGED_BY.to_owned()),
+                (LABEL_COMPONENT.to_owned(), "workspace".to_owned()),
+                (LABEL_USER.to_owned(), user_id.to_string()),
+            ])),
+            ..Default::default()
         },
-        "spec": {
-            "accessModes": [template.workspace_access_mode],
-            "resources": {"requests": {"storage": template.workspace_size}},
-        },
-    });
-    if let Some(class) = &template.workspace_storage_class {
-        claim["spec"]["storageClassName"] = json!(class);
+        spec: Some(PersistentVolumeClaimSpec {
+            access_modes: Some(vec![template.workspace_access_mode.clone()]),
+            resources: Some(VolumeResourceRequirements {
+                requests: Some(quantities([("storage", &template.workspace_size)])),
+                ..Default::default()
+            }),
+            storage_class_name: template.workspace_storage_class.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
     }
-    serde_json::from_value(claim).expect("static PVC shape")
+}
+
+fn quantities<const N: usize>(entries: [(&str, &String); N]) -> BTreeMap<String, Quantity> {
+    entries
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), Quantity(value.clone())))
+        .collect()
+}
+
+fn mount(name: &str, path: &str, read_only: bool) -> VolumeMount {
+    VolumeMount {
+        name: name.to_owned(),
+        mount_path: path.to_owned(),
+        read_only: read_only.then_some(true),
+        ..Default::default()
+    }
+}
+
+fn env(name: &str, value: &str) -> EnvVar {
+    EnvVar {
+        name: name.to_owned(),
+        value: Some(value.to_owned()),
+        ..Default::default()
+    }
+}
+
+/// A Secret mounted group-readable: the files are root-owned and the pod's
+/// fsGroup grants the worker read access.
+fn secret_volume(name: &str, secret_name: String, optional: bool) -> Volume {
+    Volume {
+        name: name.to_owned(),
+        secret: Some(SecretVolumeSource {
+            secret_name: Some(secret_name),
+            optional: optional.then_some(true),
+            default_mode: Some(0o440),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }
 
 /// The worker pod, or `None` for an agent shared hosts don't run.
@@ -172,84 +220,122 @@ pub fn worker_pod(template: &WorkerTemplate, spec: &SharedWorkerSpec) -> Option<
     if spec.resume {
         args.push("--resume".to_owned());
     }
-    let mut pod = json!({
-        "metadata": {"name": name, "labels": labels(spec)},
-        "spec": {
-            "restartPolicy": "Never",
-            "serviceAccountName": WORKER_SERVICE_ACCOUNT,
-            "automountServiceAccountToken": false,
-            "enableServiceLinks": false,
-            "terminationGracePeriodSeconds": 30,
-            "securityContext": {
-                "runAsNonRoot": true,
-                "runAsUser": 1001,
-                "runAsGroup": 1001,
-                "fsGroup": 1001,
-                "fsGroupChangePolicy": "OnRootMismatch",
-                "seccompProfile": {"type": "RuntimeDefault"},
-            },
-            "containers": [{
-                "name": "worker",
-                "image": template.image,
-                "imagePullPolicy": template.image_pull_policy,
-                "args": args,
-                "env": [
-                    {"name": "HOME", "value": "/workspace"},
-                    {"name": "PORTAL_BACKEND_URL", "value": template.backend_url},
-                ],
-                "resources": {
-                    "requests": {"cpu": template.cpu_request, "memory": template.memory_request},
-                    "limits": {
-                        "cpu": template.cpu_limit,
-                        "memory": template.memory_limit,
-                        "ephemeral-storage": template.ephemeral_storage_limit,
-                    },
-                },
-                "securityContext": {
-                    "allowPrivilegeEscalation": false,
-                    "readOnlyRootFilesystem": true,
-                    "capabilities": {"drop": ["ALL"]},
-                },
-                "terminationMessagePath": "/dev/termination-log",
-                "terminationMessagePolicy": "File",
-                "volumeMounts": [
-                    {"name": "workspace", "mountPath": "/workspace"},
-                    {"name": "credential", "mountPath": "/var/run/portal", "readOnly": true},
-                    {"name": "provider", "mountPath": "/var/run/portal-provider", "readOnly": true},
-                    {"name": "tmp", "mountPath": "/tmp"},
-                ],
-            }],
-            "volumes": [
-                {"name": "workspace", "persistentVolumeClaim": {"claimName": workspace_name(spec.user_id)}},
-                {"name": "credential", "secret": {"secretName": name, "defaultMode": 0o440}},
-                {"name": "provider", "secret": {
-                    "secretName": provider_secret_name(spec.user_id),
-                    "optional": true,
-                    "defaultMode": 0o440,
-                }},
-                {"name": "tmp", "emptyDir": {"sizeLimit": template.ephemeral_storage_limit}},
-            ],
+    let container = Container {
+        name: "worker".to_owned(),
+        image: Some(template.image.clone()),
+        image_pull_policy: Some(template.image_pull_policy.clone()),
+        args: Some(args),
+        env: Some(vec![
+            env("HOME", "/workspace"),
+            env("PORTAL_BACKEND_URL", &template.backend_url),
+        ]),
+        resources: Some(ResourceRequirements {
+            requests: Some(quantities([
+                ("cpu", &template.cpu_request),
+                ("memory", &template.memory_request),
+            ])),
+            limits: Some(quantities([
+                ("cpu", &template.cpu_limit),
+                ("memory", &template.memory_limit),
+                ("ephemeral-storage", &template.ephemeral_storage_limit),
+            ])),
+            ..Default::default()
+        }),
+        security_context: Some(SecurityContext {
+            allow_privilege_escalation: Some(false),
+            read_only_root_filesystem: Some(true),
+            capabilities: Some(Capabilities {
+                drop: Some(vec!["ALL".to_owned()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        termination_message_path: Some("/dev/termination-log".to_owned()),
+        termination_message_policy: Some("File".to_owned()),
+        volume_mounts: Some(vec![
+            mount("workspace", "/workspace", false),
+            mount("credential", "/var/run/portal", true),
+            mount("provider", "/var/run/portal-provider", true),
+            mount("tmp", "/tmp", false),
+        ]),
+        ..Default::default()
+    };
+    let volumes = vec![
+        Volume {
+            name: "workspace".to_owned(),
+            persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                claim_name: workspace_name(spec.user_id),
+                ..Default::default()
+            }),
+            ..Default::default()
         },
+        secret_volume("credential", name.clone(), false),
+        secret_volume("provider", provider_secret_name(spec.user_id), true),
+        Volume {
+            name: "tmp".to_owned(),
+            empty_dir: Some(EmptyDirVolumeSource {
+                size_limit: Some(Quantity(template.ephemeral_storage_limit.clone())),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    ];
+    // A ReadWriteOnce volume attaches to one node: keep the user's workers
+    // together. A pod matching its own term may be the first.
+    let affinity = (template.workspace_access_mode == "ReadWriteOnce").then(|| Affinity {
+        pod_affinity: Some(PodAffinity {
+            required_during_scheduling_ignored_during_execution: Some(vec![PodAffinityTerm {
+                label_selector: Some(LabelSelector {
+                    match_labels: Some(BTreeMap::from([
+                        (LABEL_USER.to_owned(), spec.user_id.to_string()),
+                        (LABEL_COMPONENT.to_owned(), "worker".to_owned()),
+                    ])),
+                    ..Default::default()
+                }),
+                topology_key: "kubernetes.io/hostname".to_owned(),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }),
+        ..Default::default()
     });
-    if template.workspace_access_mode == "ReadWriteOnce" {
-        // A ReadWriteOnce volume attaches to one node: keep the user's
-        // workers together. A pod matching its own term may be the first.
-        pod["spec"]["affinity"] = json!({"podAffinity": {
-            "requiredDuringSchedulingIgnoredDuringExecution": [{
-                "labelSelector": {"matchLabels": {
-                    LABEL_USER: spec.user_id.to_string(),
-                    LABEL_COMPONENT: "worker",
-                }},
-                "topologyKey": "kubernetes.io/hostname",
-            }],
-        }});
-    }
-    Some(serde_json::from_value(pod).expect("static pod shape"))
+    Some(Pod {
+        metadata: ObjectMeta {
+            name: Some(name),
+            labels: Some(labels(spec)),
+            ..Default::default()
+        },
+        spec: Some(PodSpec {
+            restart_policy: Some("Never".to_owned()),
+            service_account_name: Some(WORKER_SERVICE_ACCOUNT.to_owned()),
+            automount_service_account_token: Some(false),
+            enable_service_links: Some(false),
+            termination_grace_period_seconds: Some(30),
+            security_context: Some(PodSecurityContext {
+                run_as_non_root: Some(true),
+                run_as_user: Some(1001),
+                run_as_group: Some(1001),
+                fs_group: Some(1001),
+                fs_group_change_policy: Some("OnRootMismatch".to_owned()),
+                seccomp_profile: Some(SeccompProfile {
+                    type_: "RuntimeDefault".to_owned(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            containers: vec![container],
+            volumes: Some(volumes),
+            affinity,
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn template(access: &str) -> WorkerTemplate {
         WorkerTemplate {
