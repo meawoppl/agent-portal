@@ -44,6 +44,21 @@ pub(crate) fn resolve_user(
     crate::auth::extract_user_id(app_state, Some(headers), cookies)
 }
 
+/// Only same-session presentation endpoints accept the isolated worker credential.
+fn session_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+    cookies: &Cookies,
+    session: Uuid,
+) -> Result<Uuid, AppError> {
+    use crate::handlers::proxy_tokens::{verify_worker, WORKER_PREFIX};
+    if let Some(token) = crate::auth::bearer_token(headers).filter(|t| t.starts_with(WORKER_PREFIX))
+    {
+        return verify_worker(&mut *state.conn()?, token, session);
+    }
+    resolve_user(state, headers, cookies)
+}
+
 /// Raw rows a peek reads before condensing thinking bursts. The request counts
 /// condensed entries, and one burst can be hundreds of markers, so the read is
 /// a fixed budget rather than a multiple of the limit: a tool call followed by
@@ -530,7 +545,7 @@ pub async fn show_media(
     cookies: Cookies,
     body: Bytes,
 ) -> Result<Json<ShowMediaResponse>, AppError> {
-    let user_id = resolve_user(&app_state, &headers, &cookies)?;
+    let user_id = session_caller(&app_state, &headers, &cookies, target_id)?;
 
     // Declared content type, minus any `; charset=` suffix.
     let content_type = request_content_type(&headers)?.to_string();
@@ -708,7 +723,7 @@ pub async fn show_document(
     cookies: Cookies,
     Json(request): Json<ShowDocumentRequest>,
 ) -> Result<Json<ShowDocumentResponse>, AppError> {
-    let user_id = resolve_user(&app_state, &headers, &cookies)?;
+    let user_id = session_caller(&app_state, &headers, &cookies, target_id)?;
     if request.markdown.trim().is_empty() {
         return Err(AppError::BadRequest("empty document"));
     }
@@ -756,11 +771,15 @@ pub async fn post_scheduled_report(
 ) -> Result<StatusCode, AppError> {
     let bearer = crate::auth::bearer_token(&headers).ok_or(AppError::Unauthorized)?;
     let mut conn = app_state.conn()?;
-    let verified = crate::handlers::proxy_tokens::verify_and_get_user_with_token(
-        &app_state, &mut conn, bearer,
-    )?;
-    if verified.token.session_id != Some(session_id) {
-        return Err(AppError::Forbidden);
+    if bearer.starts_with(crate::handlers::proxy_tokens::WORKER_PREFIX) {
+        crate::handlers::proxy_tokens::verify_worker(&mut conn, bearer, session_id)?;
+    } else {
+        let verified = crate::handlers::proxy_tokens::verify_and_get_user_with_token(
+            &app_state, &mut conn, bearer,
+        )?;
+        if verified.token.session_id != Some(session_id) {
+            return Err(AppError::Forbidden);
+        }
     }
     if req
         .summary
@@ -799,7 +818,7 @@ pub async fn post_agent_progress(
     cookies: Cookies,
     Json(req): Json<AgentProgressRequest>,
 ) -> Result<StatusCode, AppError> {
-    let user_id = resolve_user(&app_state, &headers, &cookies)?;
+    let user_id = session_caller(&app_state, &headers, &cookies, target_id)?;
 
     let id = shared::strings::trimmed_non_blank(Some(&req.id))
         .ok_or(AppError::BadRequest("progress id must not be blank"))?
@@ -853,7 +872,7 @@ pub async fn post_group_status(
     cookies: Cookies,
     Json(req): Json<shared::api::GroupStatusRequest>,
 ) -> Result<StatusCode, AppError> {
-    let user_id = resolve_user(&app_state, &headers, &cookies)?;
+    let user_id = session_caller(&app_state, &headers, &cookies, target_id)?;
     let mut conn = app_state.conn()?;
     crate::handlers::session_access::verify_session_mutator(&mut conn, target_id, user_id)?;
     let owner = crate::handlers::working_groups::set_status_line(

@@ -4,6 +4,7 @@
 
 pub mod access_cards;
 pub mod agent_access;
+pub(crate) mod shared_host;
 
 use axum::{
     extract::{Path, State},
@@ -168,6 +169,7 @@ fn load_enabled_tasks(app_state: &AppState, user_id: Uuid) -> Option<Vec<Schedul
             scheduled_tasks::table
                 .filter(scheduled_tasks::user_id.eq(user_id))
                 .filter(scheduled_tasks::enabled.eq(true))
+                .filter(scheduled_tasks::hostname.not_like("shared/%"))
                 .load(&mut conn)
                 .unwrap_or_default(),
         ),
@@ -353,9 +355,13 @@ pub async fn create_task_handler(
         session_mode: req.fields.session_mode.as_str().to_string(),
     };
 
-    let saved: ScheduledTask = diesel::insert_into(scheduled_tasks::table)
-        .values(&new_task)
-        .get_result(&mut conn)?;
+    let saved = conn.transaction::<_, AppError, _>(|conn| {
+        let saved: ScheduledTask = diesel::insert_into(scheduled_tasks::table)
+            .values(&new_task)
+            .get_result(conn)?;
+        shared_host::validate(&saved)?;
+        Ok(saved)
+    })?;
 
     info!("Created scheduled task '{}' ({})", saved.name, saved.id);
 
@@ -424,16 +430,20 @@ fn update_task(
             .map(|name| shared::strings::owned_non_blank(&name)),
     };
 
-    let updated: ScheduledTask = diesel::update(
-        scheduled_tasks::table
-            .filter(scheduled_tasks::id.eq(task_id))
-            .filter(scheduled_tasks::user_id.eq(user_id)),
-    )
-    .set((&changeset, scheduled_tasks::updated_at.eq(diesel::dsl::now)))
-    .get_result(conn)
-    .optional()?
-    .ok_or(AppError::NotFound("scheduled task"))?;
+    let updated = conn.transaction::<_, AppError, _>(|conn| {
+        let updated: ScheduledTask = diesel::update(
+            scheduled_tasks::table
+                .filter(scheduled_tasks::id.eq(task_id))
+                .filter(scheduled_tasks::user_id.eq(user_id)),
+        )
+        .set((&changeset, scheduled_tasks::updated_at.eq(diesel::dsl::now)))
+        .get_result(conn)
+        .optional()?
+        .ok_or(AppError::NotFound("scheduled task"))?;
 
+        shared_host::validate(&updated)?;
+        Ok(updated)
+    })?;
     info!("Updated scheduled task '{}' ({})", updated.name, updated.id);
     Ok(updated)
 }
@@ -490,6 +500,13 @@ pub async fn run_task_now(
         return Err(AppError::Conflict("Enable this task before running it"));
     }
 
+    if shared_host::target(&task.hostname)?.is_some() {
+        let state = app_state.clone();
+        app_state
+            .with_db(move |conn| shared_host::fire(conn, &state, user_id, task_id, false))
+            .await?;
+        return Ok(EmptyResponse::NO_CONTENT);
+    }
     let launcher = app_state
         .session_manager
         .get_launchers_for_user(&user_id)
@@ -637,7 +654,7 @@ fn session_run_info(s: &Session, awaiting_permission: bool) -> ScheduledTaskRun 
 mod tests {
     use super::*;
 
-    fn task(cron_expression: &str, timezone: &str) -> ScheduledTask {
+    pub(super) fn task(cron_expression: &str, timezone: &str) -> ScheduledTask {
         let now = Utc::now().naive_utc();
         ScheduledTask {
             id: Uuid::nil(),
