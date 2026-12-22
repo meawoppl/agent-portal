@@ -144,6 +144,30 @@ owner's own Claude or Codex login, provided in one of two ways:
 The Portal user id is the opaque UUID shown in the shared computer's
 roster; it is the only mapping from Portal user to Secret and workspace.
 
+## Known limitation: Codex shell commands
+
+Codex runs each shell command inside its own sandbox, built on bubblewrap
+(bundled with Codex). That sandbox needs to create user namespaces, which the
+worker pod's restricted security context (runtime-default seccomp and
+AppArmor, no capabilities, no privilege escalation) does not allow. On a
+Kubernetes shared computer, every Codex command that would run sandboxed
+therefore fails with:
+
+```
+bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces.
+```
+
+The failure is shown in the session. Codex can still read and discuss code,
+but it can't run commands or edit files through its sandbox. Claude sessions
+are not affected. Installing a distribution bubblewrap package doesn't help;
+it only silences Codex's "could not find bubblewrap on PATH" warning.
+
+Do not work around this by relaxing the worker pod's security context
+(unconfined seccomp or AppArmor, added capabilities, privileged pods): those
+settings protect the node and other users' sessions. Whether Codex may run
+commands with the pod itself as the only sandbox is pending a product
+decision.
+
 ## Workspaces
 
 Each user gets one PersistentVolumeClaim, `portal-ws-<portal-user-id>`, which
@@ -253,6 +277,7 @@ the controller Deployment and worker pods, or back up the PVCs first.
 | Failed "Could not pull worker image" | `WORKER_IMAGE` tag exists and the cluster can pull from ghcr.io (with `WORKER_IMAGE_PULL_POLICY=Never`, that it is preloaded on every node) |
 | Pending "start_retrying" / failed "Worker could not be started" | Controller logs for the failing cluster or Portal call |
 | Agent cannot resolve or reach anything | The NetworkPolicy DNS rule matches your cluster DNS (see Install) |
+| Codex commands fail with "bwrap: No permissions to create new namespace" | Expected; see Known limitation: Codex shell commands |
 | Session starts but the agent cannot authenticate | The user's login in their workspace, or `portal-provider-<user-id>` |
 
 Pod state: `kubectl -n agent-portal-workers get pods -L agent-portal.dev/session-id,agent-portal.dev/user-id`.
