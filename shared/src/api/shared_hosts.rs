@@ -68,6 +68,8 @@ pub struct SharedHostInfo {
     pub access_source: HostAccessSource,
     pub online: bool,
     pub running: u32,
+    pub observed_running: Option<u32>,
+    pub controller_version: Option<String>,
     pub max_sessions: u32,
     pub draining: bool,
     pub can_launch: bool,
@@ -93,6 +95,7 @@ pub struct HostGrantInfo {
 pub struct SharedHostAccess {
     pub host: SharedHostInfo,
     pub grants: Vec<HostGrantInfo>,
+    pub inherited: Vec<HostInheritedAccess>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -191,4 +194,30 @@ pub struct SharedHostOrganization {
     pub role: Option<HostOrganizationRole>,
     pub can_manage_members: bool,
     pub members: Vec<HostOrganizationMember>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostInheritedAccess {
+    pub principal: HostPrincipal,
+    pub source: HostAccessSource,
+    pub running_sessions: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedHostSessionInfo {
+    pub session_id: Uuid,
+    pub started_by: HostPrincipal,
+    pub started_at: chrono::NaiveDateTime,
+    pub agent_type: crate::AgentType,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SetHostOrganizationMember {
+    pub role: HostOrganizationRole,
+    pub on_revoke: RunningSessions,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct AcknowledgeHostRestart {
+    pub generation: i64,
 }
