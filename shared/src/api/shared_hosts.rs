@@ -145,6 +145,21 @@ pub struct TransferSharedHost {
     pub on_revoke: RunningSessions,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedHostTransferOffer {
+    pub offer_id: Uuid,
+    pub host_id: Uuid,
+    pub host_name: String,
+    pub from: HostOwner,
+    pub to: HostOwner,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct AcceptSharedHostTransfer {
+    pub offer_id: Uuid,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SetHostCapacity {
     pub max_sessions: u32,
