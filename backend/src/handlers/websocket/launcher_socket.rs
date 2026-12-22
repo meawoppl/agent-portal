@@ -139,6 +139,9 @@ pub async fn handle_launcher_socket(socket: WebSocket, app_state: Arc<AppState>)
                             let Ok(mut conn) = state.db_pool.get() else {
                                 return LauncherAuth::DatabaseError;
                             };
+                            if token.starts_with(crate::handlers::proxy_tokens::WORKER_PREFIX) {
+                                return LauncherAuth::SessionCredential;
+                            }
                             match verify_and_get_user_with_token(&state, &mut conn, &token) {
                                 Ok(verified)
                                     if verified.token.session_id.is_some()

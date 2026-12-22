@@ -400,6 +400,17 @@ fn get_user_id_from_token(
     replaces: Option<Uuid>,
 ) -> TokenAuth {
     if let Some(token) = auth_token {
+        use crate::handlers::proxy_tokens::{verify_worker, WORKER_PREFIX};
+        if token.starts_with(WORKER_PREFIX) {
+            if replaces.is_some() {
+                return TokenAuth::Rejected;
+            }
+            return match verify_worker(conn, token, session_id) {
+                Ok(owner) => TokenAuth::User(owner, Some(session_id)),
+                Err(crate::errors::AppError::ServiceUnavailable(_)) => TokenAuth::Unavailable,
+                Err(_) => TokenAuth::Rejected,
+            };
+        }
         match super::super::proxy_tokens::verify_and_get_user_with_token(app_state, conn, token) {
             Ok(verified) => {
                 if let Some(bound) = verified.token.session_id {

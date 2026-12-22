@@ -1,0 +1,75 @@
+name: Shared launcher images
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/shared-launcher-images.yml"
+      - ".dockerignore"
+      - "deploy/kubernetes/**"
+      - "shared-host-controller/**"
+      - "Cargo.lock"
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: shared-launcher-images
+          protoc: "true"
+      - name: Build controller, worker and in-session CLI
+        run: |
+          cargo build --release --locked -p shared-host-controller -p agent-portal -p claude-portal
+          mkdir -p build-output
+          cp target/release/{agent-portal-controller,agent-portal,claude-portal} build-output/
+      - name: Prepare image references
+        id: refs
+        shell: bash
+        run: |
+          prefix="ghcr.io/${GITHUB_REPOSITORY,,}"
+          series="$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\..*/\1/p' Cargo.toml | head -1)"
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+          echo "version=$series.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v4
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/kubernetes/controller.Dockerfile
+          platforms: linux/amd64
+          push: ${{ github.event_name == 'push' }}
+          tags: |
+            ${{ steps.refs.outputs.prefix }}-controller:${{ steps.refs.outputs.version }}
+            ${{ steps.refs.outputs.prefix }}-controller:${{ github.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=shared-controller
+          cache-to: type=gha,scope=shared-controller,mode=max
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/kubernetes/worker.Dockerfile
+          platforms: linux/amd64
+          push: ${{ github.event_name == 'push' }}
+          tags: |
+            ${{ steps.refs.outputs.prefix }}-worker:${{ steps.refs.outputs.version }}
+            ${{ steps.refs.outputs.prefix }}-worker:${{ github.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=shared-worker
+          cache-to: type=gha,scope=shared-worker,mode=max
