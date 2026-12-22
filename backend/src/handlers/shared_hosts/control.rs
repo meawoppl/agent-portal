@@ -1,7 +1,9 @@
 use super::{machine, *};
 use crate::auth::BrowserUserId;
 use crate::handlers::websocket::SessionManager;
-use crate::schema::{sessions, shared_host_sessions as workers};
+use crate::schema::{
+    sessions, shared_host_sessions as workers, shared_host_transfer_offers as offers,
+};
 use crate::AppState;
 use axum::{
     extract::{Path, Query, State},
@@ -16,6 +18,10 @@ use std::sync::Arc;
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/shared-hosts", get(list).post(create))
+        .route(
+            "/api/shared-hosts/{host}/enrollment/revoke",
+            post(emergency_revoke),
+        )
         .route("/api/shared-hosts/enroll", post(machine::enroll))
         .route("/api/shared-hosts/organization", get(organization))
         .route(
@@ -33,7 +39,12 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             "/api/shared-hosts/{host}/grants/{user}",
             put(grant_user).delete(revoke_grant),
         )
+        .route("/api/shared-hosts/transfers", get(transfers))
         .route("/api/shared-hosts/{host}/transfer", post(transfer))
+        .route(
+            "/api/shared-hosts/{host}/transfer/accept",
+            post(accept_transfer),
+        )
         .route("/api/shared-hosts/{host}/capacity", put(capacity))
         .route("/api/shared-hosts/{host}/drain", put(drain))
         .route(
@@ -127,6 +138,45 @@ fn stop_worker(
         updates.proxies.push((session, generation));
     }
     Ok(())
+}
+
+pub(super) async fn emergency_revoke(
+    State(state): State<Arc<AppState>>,
+    BrowserUserId(actor): BrowserUserId,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    let manager = state.session_manager.clone();
+    let updates = state
+        .with_db(move |conn| {
+            conn.transaction::<_, AppError, _>(|conn| {
+                let host = owned(conn, id, actor)?;
+                diesel::update(hosts::table.find(id))
+                    .set(hosts::draining.eq(true))
+                    .execute(conn)?;
+                let needs_recovery = machine::enrolled(conn, id)? || host.recovery_required;
+                machine::clear_enrollment(conn, id)?;
+                diesel::update(hosts::table.find(id))
+                    .set(hosts::recovery_required.eq(needs_recovery))
+                    .execute(conn)?;
+                let mut updates = Updates {
+                    users: roster(conn, &host)?.into_keys().collect(),
+                    ..Updates::default()
+                };
+                let sessions = workers::table
+                    .filter(workers::host_id.eq(id))
+                    .filter(workers::desired_running.eq(true))
+                    .order(workers::session_id)
+                    .select(workers::session_id)
+                    .load::<Uuid>(conn)?;
+                for session in sessions {
+                    stop_worker(conn, &manager, session, &mut updates)?;
+                }
+                Ok(updates)
+            })
+        })
+        .await?;
+    updates.notify(&state.session_manager);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn access_change(
@@ -520,27 +570,167 @@ async fn revoke_grant(
     .await
 }
 
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = offers)]
+struct TransferOffer {
+    host_id: Uuid,
+    offer_id: Uuid,
+    requested_by: Uuid,
+    recipient_user_id: Option<Uuid>,
+    recipient_org_id: Option<Uuid>,
+    expires_at: DateTime<Utc>,
+}
+
+impl TransferOffer {
+    fn recipient(&self) -> Result<HostOwner, AppError> {
+        match (self.recipient_user_id, self.recipient_org_id) {
+            (Some(id), None) => Ok(HostOwner::User { id }),
+            (None, Some(id)) => Ok(HostOwner::Organization { id }),
+            _ => Err(AppError::Internal("Invalid transfer recipient".into())),
+        }
+    }
+}
+
+pub(super) fn offer_transfer(
+    conn: &mut PgConnection,
+    host: &Host,
+    actor: Uuid,
+    recipient: HostOwner,
+) -> Result<Uuid, AppError> {
+    if host.owner()? == recipient {
+        return Err(AppError::Conflict(
+            "Recipient already owns this shared host",
+        ));
+    }
+    match recipient {
+        HostOwner::User { id } if active_user(conn, id)? => (),
+        HostOwner::Organization { id }
+            if org::table
+                .find(id)
+                .select(org::id)
+                .first::<Uuid>(conn)
+                .optional()?
+                .is_some() =>
+        {
+            ()
+        }
+        _ => return Err(AppError::NotFound("Transfer recipient not found")),
+    }
+    let (user, organization) = owner_columns(recipient);
+    let offer = Uuid::new_v4();
+    let values = (
+        offers::offer_id.eq(offer),
+        offers::requested_by.eq(actor),
+        offers::recipient_user_id.eq(user),
+        offers::recipient_org_id.eq(organization),
+        offers::expires_at.eq(Utc::now() + Duration::hours(24)),
+    );
+    diesel::insert_into(offers::table)
+        .values((offers::host_id.eq(host.id), values))
+        .on_conflict(offers::host_id)
+        .do_update()
+        .set(values)
+        .execute(conn)?;
+    Ok(offer)
+}
+
 async fn transfer(
     State(state): State<Arc<AppState>>,
     BrowserUserId(actor): BrowserUserId,
     Path(id): Path<Uuid>,
     Json(request): Json<TransferSharedHost>,
 ) -> Result<StatusCode, AppError> {
-    manage(&state, actor, id, request.on_revoke, move |conn, host| {
-        transfer_owner(conn, host, actor, request.to)
-    })
-    .await
+    let updates = state
+        .with_db(move |conn| {
+            conn.transaction::<_, AppError, _>(|conn| {
+                let host = owned(conn, id, actor)?;
+                offer_transfer(conn, &host, actor, request.to)?;
+                let users = match request.to {
+                    HostOwner::User { id } => BTreeSet::from([id]),
+                    HostOwner::Organization { id } => org_members::table
+                        .filter(org_members::organization_id.eq(id))
+                        .filter(org_members::role.eq("admin"))
+                        .select(org_members::user_id)
+                        .load::<Uuid>(conn)?
+                        .into_iter()
+                        .collect(),
+                };
+                Ok(Updates {
+                    users,
+                    ..Updates::default()
+                })
+            })
+        })
+        .await?;
+    updates.notify(&state.session_manager);
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn transfers(
+    State(state): State<Arc<AppState>>,
+    BrowserUserId(actor): BrowserUserId,
+) -> Result<Json<Vec<SharedHostTransferOffer>>, AppError> {
+    state
+        .with_db(move |conn| {
+            if !active_user(conn, actor)? {
+                return Err(AppError::Forbidden);
+            }
+            let organizations = org_members::table
+                .filter(org_members::user_id.eq(actor))
+                .filter(org_members::role.eq("admin"))
+                .select(org_members::organization_id.nullable());
+            let rows = offers::table
+                .filter(offers::expires_at.gt(Utc::now()))
+                .filter(
+                    offers::recipient_user_id
+                        .eq(actor)
+                        .or(offers::recipient_org_id.eq_any(organizations)),
+                )
+                .select(TransferOffer::as_select())
+                .load::<TransferOffer>(conn)?;
+            let mut result = Vec::with_capacity(rows.len());
+            for offer in rows {
+                let host = hosts::table
+                    .find(offer.host_id)
+                    .select(Host::as_select())
+                    .first(conn)
+                    .optional()?;
+                if let Some(host) = host {
+                    result.push(SharedHostTransferOffer {
+                        offer_id: offer.offer_id,
+                        host_id: host.id,
+                        from: host.owner()?,
+                        host_name: host.name,
+                        to: offer.recipient()?,
+                        expires_at: offer.expires_at,
+                    });
+                }
+            }
+            Ok(Json(result))
+        })
+        .await
 }
 
 pub(super) fn transfer_owner(
     conn: &mut PgConnection,
     host: &Host,
     actor: Uuid,
-    recipient: HostOwner,
+    offer_id: Uuid,
 ) -> Result<(), AppError> {
-    authorize_destination(conn, actor, recipient, false)?;
-    if recipient == host.owner()? {
-        return Ok(());
+    let offer = offers::table
+        .find(host.id)
+        .filter(offers::offer_id.eq(offer_id))
+        .filter(offers::expires_at.gt(Utc::now()))
+        .select(TransferOffer::as_select())
+        .first(conn)
+        .optional()?
+        .ok_or(AppError::NotFound("Transfer offer not found"))?;
+    let recipient = offer.recipient()?;
+    authorize_destination(conn, actor, recipient, true)?;
+    if !active_user(conn, actor)?
+        || require_access(conn, host, offer.requested_by)?.role != HostRole::Owner
+    {
+        return Err(AppError::Forbidden);
     }
     if !host.draining {
         return Err(AppError::Conflict(
@@ -549,33 +739,55 @@ pub(super) fn transfer_owner(
     }
     machine::ready_to_retire(conn, host)?;
     let (user, organization) = owner_columns(recipient);
-    let audience = if host.audience() == HostAudience::Organization {
-        HostAudience::Selected
-    } else {
-        host.audience()
-    };
     machine::clear_enrollment(conn, host.id)?;
+    diesel::delete(grants::table.filter(grants::host_id.eq(host.id))).execute(conn)?;
     diesel::update(hosts::table.find(host.id))
         .set((
             hosts::owner_user_id.eq(user),
             hosts::organization_id.eq(organization),
-            hosts::audience.eq(audience_name(audience)),
+            hosts::audience.eq(audience_name(HostAudience::Private)),
         ))
         .execute(conn)?;
+    diesel::delete(offers::table.find(host.id)).execute(conn)?;
     Ok(())
+}
+
+async fn accept_transfer(
+    State(state): State<Arc<AppState>>,
+    BrowserUserId(actor): BrowserUserId,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AcceptSharedHostTransfer>,
+) -> Result<StatusCode, AppError> {
+    let updates = state
+        .with_db(move |conn| {
+            conn.transaction::<_, AppError, _>(|conn| {
+                let host = locked_host(conn, id)?;
+                let old = roster(conn, &host)?;
+                transfer_owner(conn, &host, actor, request.offer_id)?;
+                let updated = locked_host(conn, id)?;
+                let new = roster(conn, &updated)?;
+                Ok(Updates {
+                    users: old.into_keys().chain(new.into_keys()).collect(),
+                    ..Updates::default()
+                })
+            })
+        })
+        .await?;
+    updates.notify(&state.session_manager);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn control(
     state: &Arc<AppState>,
     actor: Uuid,
     id: Uuid,
-    change: impl FnOnce(&mut PgConnection) -> QueryResult<usize> + Send + 'static,
+    change: impl FnOnce(&mut PgConnection, &Host) -> Result<(), AppError> + Send + 'static,
 ) -> Result<(), AppError> {
     let users = state
         .with_db(move |conn| {
             conn.transaction(|conn| {
                 let host = controlled(conn, id, actor)?;
-                change(conn)?;
+                change(conn, &host)?;
                 Ok(roster(conn, &host)?.into_keys().collect())
             })
         })
@@ -595,10 +807,11 @@ async fn capacity(
     Json(request): Json<SetHostCapacity>,
 ) -> Result<StatusCode, AppError> {
     let value = capacity_value(request.max_sessions)?;
-    control(&state, actor, id, move |conn| {
+    control(&state, actor, id, move |conn, _| {
         diesel::update(hosts::table.find(id))
             .set(hosts::max_sessions.eq(value))
-            .execute(conn)
+            .execute(conn)?;
+        Ok(())
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -610,10 +823,17 @@ async fn drain(
     Path(id): Path<Uuid>,
     Json(request): Json<SetHostDrain>,
 ) -> Result<StatusCode, AppError> {
-    control(&state, actor, id, move |conn| {
+    control(&state, actor, id, move |conn, host| {
+        if !request.draining && host.recovery_required {
+            machine::ready_to_retire(conn, host)?;
+        }
         diesel::update(hosts::table.find(id))
-            .set(hosts::draining.eq(request.draining))
-            .execute(conn)
+            .set((
+                hosts::draining.eq(request.draining),
+                hosts::recovery_required.eq(host.recovery_required && request.draining),
+            ))
+            .execute(conn)?;
+        Ok(())
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -624,10 +844,11 @@ async fn restart(
     BrowserUserId(actor): BrowserUserId,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AppError> {
-    control(&state, actor, id, move |conn| {
+    control(&state, actor, id, move |conn, _| {
         diesel::update(hosts::table.find(id))
             .set(hosts::restart_generation.eq(hosts::restart_generation + 1_i64))
-            .execute(conn)
+            .execute(conn)?;
+        Ok(())
     })
     .await?;
     Ok(StatusCode::ACCEPTED)
