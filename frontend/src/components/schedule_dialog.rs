@@ -99,7 +99,7 @@ use super::launch_dialog::{
     load_last_launcher, parent_path, probe_agents_for, DirBrowser,
 };
 use super::launch_target_picker::{
-    launchable, shared_host_id, shared_hostname, AgentTargetSelect, DirectoryTargetSelect,
+    first_launchable, shared_host_id, shared_hostname, AgentTargetSelect, DirectoryTargetSelect,
     LauncherTargetSelect, SHARED_AGENTS, SHARED_WORKSPACE,
 };
 use shared::api::shared_hosts::SharedHostInfo;
@@ -188,9 +188,10 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         use_effect_with((), move |_| {
             spawn_local(async move {
                 if let Ok(data) = utils::fetch_launchers().await {
-                    shared_hosts.set(launchable(
-                        crate::shared_hosts_api::list().await.unwrap_or_default(),
-                    ));
+                    // Every accessible shared computer, available now or not:
+                    // a schedule targets future runs, and each run is admitted
+                    // when it fires.
+                    let shared = crate::shared_hosts_api::list().await.unwrap_or_default();
                     let chosen = data
                         .iter()
                         .find(|launcher| !hostname.is_empty() && launcher.hostname == hostname)
@@ -198,10 +199,18 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                         .or_else(|| {
                             load_last_launcher().filter(|id| {
                                 data.iter().any(|launcher| launcher.launcher_id == *id)
+                                    || shared.iter().any(|host| host.id == *id)
                             })
                         })
-                        .or_else(|| data.first().map(|launcher| launcher.launcher_id));
-                    if let Some(launcher_id) = chosen {
+                        .or_else(|| data.first().map(|launcher| launcher.launcher_id))
+                        .or_else(|| first_launchable(&shared))
+                        .or_else(|| shared.first().map(|host| host.id));
+                    let chosen_shared =
+                        chosen.is_some_and(|id| shared.iter().any(|host| host.id == id));
+                    shared_hosts.set(shared);
+                    if chosen_shared {
+                        selected_launcher.set(chosen);
+                    } else if let Some(launcher_id) = chosen {
                         selected_launcher.set(Some(launcher_id));
                         dir_owner.set(Some(launcher_id));
                         let initial_dir = utils::owned_non_blank(&working_directory)
@@ -224,7 +233,10 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         .and_then(|id| launchers.iter().find(|launcher| launcher.launcher_id == id));
     // A shared computer runs its managed defaults: the fixed workspace, no
     // CLI arguments and a fresh session each run. The server dispatches it.
-    let on_shared = selected_launcher.is_some_and(|id| shared_hosts.iter().any(|h| h.id == id));
+    // An open form naming `shared/<id>` stays managed even if that computer is
+    // missing from the list; the server decides whether it may be saved.
+    let on_shared = shared_host_id(&form.hostname).is_some()
+        || selected_launcher.is_some_and(|id| shared_hosts.iter().any(|h| h.id == id));
     let can_schedule = on_shared
         || selected_launcher_info.is_some_and(|launcher| version_sufficient(&launcher.version));
 
@@ -347,7 +359,6 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         let dir = dir.clone();
         let agent_installs = agent_installs.clone();
         let probing_agents = probing_agents.clone();
-        let shared_hosts = shared_hosts.clone();
         let dir_owner = dir_owner.clone();
         Callback::from(move |task_id: Uuid| {
             if let Some(task) = tasks.iter().find(|t| t.id == task_id) {
@@ -366,8 +377,9 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                 let live_launcher = launchers
                     .iter()
                     .find(|launcher| launcher.hostname == task.hostname);
-                let shared = shared_host_id(&task.hostname)
-                    .filter(|id| shared_hosts.iter().any(|h| h.id == *id));
+                // A shared computer stays selected while it is busy or
+                // offline; editing must not fall back to personal controls.
+                let shared = shared_host_id(&task.hostname);
                 selected_launcher.set(
                     live_launcher
                         .map(|launcher| launcher.launcher_id)
@@ -937,6 +949,7 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                                     on_change={on_launcher_change}
                                     show_hostname={true}
                                     show_version={true}
+                                    schedule={true}
                                     offline_hostname={utils::owned_non_blank(&form.hostname)}
                                 />
                                 if on_shared {
