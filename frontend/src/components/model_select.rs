@@ -363,13 +363,14 @@ mod tests {
 
     #[test]
     fn round_trips_what_model_cli_args_emits() {
-        let claude = a_known_claude_model();
-        let (found, rest) = extract_model_arg(
-            &model_cli_args(AgentType::Claude, &claude),
-            AgentType::Claude,
-        );
-        assert_eq!(found.as_deref(), Some(claude.as_str()));
-        assert!(rest.is_empty());
+        // Cover new concrete model IDs as well as aliases when the SDK catalog grows.
+        for model in ClaudeModel::known() {
+            let value = model.cli_arg();
+            let args = model_cli_args(AgentType::Claude, value);
+            let (found, rest) = extract_model_arg(&args, AgentType::Claude);
+            assert_eq!(found.as_deref(), Some(value));
+            assert!(rest.is_empty());
+        }
 
         let muse = a_known_muse_model();
         let (found, rest) =
