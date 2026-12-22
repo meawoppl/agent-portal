@@ -359,7 +359,7 @@ pub async fn create_task_handler(
         let saved: ScheduledTask = diesel::insert_into(scheduled_tasks::table)
             .values(&new_task)
             .get_result(conn)?;
-        shared_host::validate(&saved)?;
+        shared_host::validate_configuration(conn, &saved)?;
         Ok(saved)
     })?;
 
@@ -441,7 +441,7 @@ fn update_task(
         .optional()?
         .ok_or(AppError::NotFound("scheduled task"))?;
 
-        shared_host::validate(&updated)?;
+        shared_host::validate_configuration(conn, &updated)?;
         Ok(updated)
     })?;
     info!("Updated scheduled task '{}' ({})", updated.name, updated.id);
