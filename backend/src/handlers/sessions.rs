@@ -364,6 +364,13 @@ pub async fn pause_session(
         current_user_id,
     )?;
 
+    if super::shared_dispatch::pause_connected_shared_worker(
+        &mut conn,
+        &app_state.session_manager,
+        session_id,
+    )? {
+        return Ok(EmptyResponse::ACCEPTED);
+    }
     crate::db::session_lifecycle::pause(&mut conn, session_id)?;
 
     app_state.session_manager.disconnect_session(session_id);
