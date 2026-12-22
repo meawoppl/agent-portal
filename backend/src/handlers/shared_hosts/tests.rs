@@ -659,3 +659,111 @@ async fn archive_failure_reports_durable_shared_close_as_accepted() {
         .execute(&mut conn)
         .unwrap();
 }
+
+#[tokio::test]
+async fn only_current_organization_admin_can_accept_an_organization_offer() {
+    use crate::schema::shared_host_transfer_offers as offers;
+    use axum::{
+        body::Body,
+        http::{header, Request, StatusCode},
+    };
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let Some(pool) = shared_pool() else { return };
+    let mut conn = pool.get().unwrap();
+    let owner = insert_user(&mut conn, "organization offer owner");
+    let recipient = insert_user(&mut conn, "organization offer recipient");
+    let org_id = org::table.select(org::id).first::<Uuid>(&mut conn).unwrap();
+    diesel::insert_into(org_members::table)
+        .values((
+            org_members::organization_id.eq(org_id),
+            org_members::user_id.eq(recipient.id),
+            org_members::role.eq("member"),
+        ))
+        .execute(&mut conn)
+        .unwrap();
+    let host = create_host(
+        &mut conn,
+        HostOwner::User { id: owner.id },
+        HostAudience::Private,
+    );
+    diesel::update(hosts::table.find(host))
+        .set(hosts::draining.eq(true))
+        .execute(&mut conn)
+        .unwrap();
+
+    let state = Arc::new(test_app_state(pool.clone()));
+    let app = crate::routes::build_router(state.clone()).unwrap();
+    let call = |actor, path: &str, body: Vec<u8>| {
+        let jar = tower_cookies::Cookies::default();
+        jar.signed(&state.cookie_key)
+            .add(crate::auth::web_session::cookie(actor, true));
+        let cookie = jar.get(shared::protocol::SESSION_COOKIE_NAME).unwrap();
+        let request = Request::post(format!("/api/shared-hosts/{host}/{path}"))
+            .header(
+                header::COOKIE,
+                format!("{}={}", cookie.name(), cookie.value()),
+            )
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        app.clone().oneshot(request)
+    };
+    let offer = serde_json::to_vec(&TransferSharedHost {
+        to: HostOwner::Organization { id: org_id },
+        on_revoke: RunningSessions::KeepRunning,
+    })
+    .unwrap();
+    assert_eq!(
+        call(owner.id, "transfer", offer).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    let offer_id = offers::table
+        .find(host)
+        .select(offers::offer_id)
+        .first::<Uuid>(&mut conn)
+        .unwrap();
+    let acceptance = serde_json::to_vec(&AcceptSharedHostTransfer { offer_id }).unwrap();
+    assert_eq!(
+        call(recipient.id, "transfer/accept", acceptance.clone())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        locked_host(&mut conn, host).unwrap().owner().unwrap(),
+        HostOwner::User { id: owner.id }
+    );
+    diesel::update(org_members::table.find((org_id, recipient.id)))
+        .set(org_members::role.eq("admin"))
+        .execute(&mut conn)
+        .unwrap();
+    assert_eq!(
+        call(recipient.id, "transfer/accept", acceptance.clone())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(recipient.id, "transfer/accept", acceptance)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        locked_host(&mut conn, host).unwrap().owner().unwrap(),
+        HostOwner::Organization { id: org_id }
+    );
+    assert!(machine::issue_enrollment(&mut conn, host, owner.id).is_err());
+    assert!(machine::issue_enrollment(&mut conn, host, recipient.id).is_ok());
+    diesel::delete(hosts::table.find(host))
+        .execute(&mut conn)
+        .unwrap();
+    diesel::delete(users::table.filter(users::id.eq_any([owner.id, recipient.id])))
+        .execute(&mut conn)
+        .unwrap();
+}
