@@ -13,6 +13,7 @@ mod page_bootstrap;
 mod page_focus;
 mod page_state;
 mod permission_dialog;
+mod session_close;
 mod session_order;
 pub(crate) mod session_rail;
 mod session_view;

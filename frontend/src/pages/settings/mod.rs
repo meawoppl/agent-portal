@@ -13,6 +13,7 @@ mod profile_panel;
 mod schedule_panel;
 mod session_forward;
 mod sessions_panel;
+mod shared_hosts;
 mod tokens_panel;
 
 use crate::utils;
@@ -222,6 +223,7 @@ pub fn settings_page(props: &SettingsPageProps) -> Html {
                 }
                 if active_tab == SettingsTab::Computers {
                     <LaunchersPanel />
+                    <shared_hosts::SharedHostsPanel />
                 }
                 if active_tab == SettingsTab::Plugins {
                     <PluginsPanel />

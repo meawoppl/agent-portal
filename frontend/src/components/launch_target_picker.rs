@@ -2,11 +2,42 @@
 //! launches. Keeping the controls in one component prevents the scheduler from
 //! drifting back to free-form host/path fields when launcher behavior changes.
 
+use shared::api::shared_hosts::SharedHostInfo;
 use shared::{AgentInstall, AgentType, LauncherInfo};
 use uuid::Uuid;
 use yew::prelude::*;
 
 pub const CONNECT_NEW: &str = "__install__";
+
+/// The directory every session on a shared computer runs in.
+pub const SHARED_WORKSPACE: &str = "/workspace";
+
+/// The shared computers a picker offers: only those that can take a launch
+/// now. The server re-checks access and capacity on launch.
+pub fn launchable(hosts: Vec<SharedHostInfo>) -> Vec<SharedHostInfo> {
+    hosts.into_iter().filter(|host| host.can_launch).collect()
+}
+
+/// Schedules name their target by hostname; a shared computer is named
+/// `shared/<host id>`, which the server dispatches centrally.
+const SHARED_HOSTNAME_PREFIX: &str = "shared/";
+
+pub fn shared_hostname(id: Uuid) -> String {
+    format!("{SHARED_HOSTNAME_PREFIX}{id}")
+}
+
+/// The shared computer a schedule hostname names, if it names one.
+pub fn shared_host_id(hostname: &str) -> Option<Uuid> {
+    hostname.strip_prefix(SHARED_HOSTNAME_PREFIX)?.parse().ok()
+}
+
+/// The shared computer `selected` names, if it is one.
+pub fn selected_shared(
+    hosts: &[SharedHostInfo],
+    selected: Option<Uuid>,
+) -> Option<&SharedHostInfo> {
+    selected.and_then(|id| hosts.iter().find(|host| host.id == id))
+}
 
 fn agent_installed(installs: &[AgentInstall], agent_type: AgentType) -> Option<bool> {
     installs
@@ -18,6 +49,10 @@ fn agent_installed(installs: &[AgentInstall], agent_type: AgentType) -> Option<b
 #[derive(Properties, PartialEq)]
 pub struct LauncherTargetSelectProps {
     pub launchers: Vec<LauncherInfo>,
+    /// Shared computers to offer after the personal launchers; pass only
+    /// [`launchable`] ones.
+    #[prop_or_default]
+    pub shared_hosts: Vec<SharedHostInfo>,
     pub selected: Option<Uuid>,
     pub on_change: Callback<Event>,
     #[prop_or(false)]
@@ -62,14 +97,30 @@ pub fn launcher_target_select(props: &LauncherTargetSelectProps) -> Html {
                         </option>
                     }
                 }) }
-                if props.include_connect_new && !props.launchers.is_empty() {
+                if !props.shared_hosts.is_empty() {
+                    <optgroup label="Shared computers">
+                        { for props.shared_hosts.iter().map(|host| html! {
+                            <option value={host.id.to_string()} selected={props.selected == Some(host.id)}>
+                                { &host.name }
+                            </option>
+                        }) }
+                    </optgroup>
+                }
+                if props.include_connect_new && !(props.launchers.is_empty() && props.shared_hosts.is_empty()) {
                     <option disabled=true value="">{ "──────────────" }</option>
                 }
                 if props.include_connect_new {
                     <option value={CONNECT_NEW} selected={props.connect_new_selected}>{ "+ Connect New Host" }</option>
                 }
             </select>
-            if let Some(info) = selected_info {
+            if let Some(host) = selected_shared(&props.shared_hosts, props.selected) {
+                <span class="launcher-subtitle">
+                    { format!(
+                        "Shared by {} · {}/{} running · runs in {SHARED_WORKSPACE}",
+                        host.owner_display, host.running, host.max_sessions
+                    ) }
+                </span>
+            } else if let Some(info) = selected_info {
                 <span class="launcher-subtitle">
                     { format!(
                         "{} running{}",
@@ -92,16 +143,23 @@ pub struct AgentTargetSelectProps {
     pub installs: Vec<AgentInstall>,
     pub probing: bool,
     pub on_change: Callback<Event>,
+    /// The agents to offer.
+    #[prop_or(&ALL_AGENTS)]
+    pub agents: &'static [AgentType],
 }
+
+const ALL_AGENTS: [AgentType; 4] = [
+    AgentType::Claude,
+    AgentType::Codex,
+    AgentType::Muse,
+    AgentType::Antigravity,
+];
+
+/// The agents bundled on shared computers.
+pub const SHARED_AGENTS: [AgentType; 2] = [AgentType::Claude, AgentType::Codex];
 
 #[function_component(AgentTargetSelect)]
 pub fn agent_target_select(props: &AgentTargetSelectProps) -> Html {
-    const AGENTS: [AgentType; 4] = [
-        AgentType::Claude,
-        AgentType::Codex,
-        AgentType::Muse,
-        AgentType::Antigravity,
-    ];
     let label = |agent: AgentType| match agent_installed(&props.installs, agent) {
         Some(false) => format!("{} (not installed)", agent.display_name()),
         _ => agent.display_name().to_string(),
@@ -113,7 +171,7 @@ pub fn agent_target_select(props: &AgentTargetSelectProps) -> Html {
             <div class="launch-field">
                 <label>{ "Agent" }</label>
                 <select class="launcher-select" onchange={props.on_change.clone()}>
-                    { for AGENTS.iter().map(|agent| html! {
+                    { for props.agents.iter().map(|agent| html! {
                         <option value={agent.as_str()} selected={props.selected == *agent}>{ label(*agent) }</option>
                     }) }
                 </select>
