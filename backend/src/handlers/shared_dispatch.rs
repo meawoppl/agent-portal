@@ -84,13 +84,11 @@ pub(crate) fn enqueue(
         ));
     }
     let id = Uuid::new_v4();
-    let name = req
-        .name
-        .as_deref()
-        .or(req.launch.session_name.as_deref())
-        .and_then(shared::strings::trimmed_non_blank)
-        .unwrap_or("Workspace")
-        .to_owned();
+    let name = shared::strings::trimmed_non_blank(
+        req.name.as_deref().or(req.launch.session_name.as_deref()),
+    )
+    .unwrap_or("Workspace")
+    .to_owned();
     conn.transaction::<_, AppError, _>(|conn| {
         let admission = super::shared_hosts::authorize_launch(conn, user, host)?;
         ensure_capacity(conn, host, admission.max_sessions)?;
@@ -178,11 +176,14 @@ pub(super) fn resume(
             return Err(AppError::Forbidden);
         }
         let admission = super::shared_hosts::authorize_launch(conn, actor, host.id)?;
-        let active = workers::table
+        let (active, phase) = workers::table
             .find(session.id)
-            .select(workers::desired_running)
+            .select((workers::desired_running, workers::phase))
             .for_update()
-            .first::<bool>(conn)?;
+            .first::<(bool, String)>(conn)?;
+        if phase == "stopping" {
+            return Err(AppError::Conflict("The previous worker is still stopping"));
+        }
         if active {
             return Ok(true);
         }
@@ -295,12 +296,17 @@ fn locked(
     Ok(w)
 }
 
+type WorkerClaimResponse = (
+    [(axum::http::HeaderName, &'static str); 1],
+    Json<SharedWorkerCredential>,
+);
+
 pub async fn claim(
     State(state): State<Arc<AppState>>,
     Path((host, session)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
     Json(req): Json<SharedWorkerClaim>,
-) -> Result<Json<SharedWorkerCredential>, AppError> {
+) -> Result<WorkerClaimResponse, AppError> {
     use crate::schema::proxy_auth_tokens as t;
     state
         .with_db(move |conn| {
@@ -346,10 +352,13 @@ pub async fn claim(
                     .bind::<SqlUuid, _>(session)
                     .bind::<SqlUuid, _>(issued.row_id)
                     .execute(conn)?;
-                };
-                Ok(Json(SharedWorkerCredential {
-                    auth_token: req.auth_token,
-                }))
+                }
+                Ok((
+                    [(axum::http::header::CACHE_CONTROL, "no-store")],
+                    Json(SharedWorkerCredential {
+                        auth_token: req.auth_token,
+                    }),
+                ))
             })
         })
         .await
@@ -506,7 +515,7 @@ mod tests {
         )
         .await
         .is_err());
-        let token = claim(
+        let (cache_headers, Json(credential)) = claim(
             State(state.clone()),
             Path((h, id)),
             headers.clone(),
@@ -516,10 +525,10 @@ mod tests {
             }),
         )
         .await
-        .unwrap()
-        .0
-        .auth_token;
-        let duplicate = claim(
+        .unwrap();
+        assert_eq!(cache_headers[0].1, "no-store");
+        let token = credential.auth_token;
+        let (_, Json(duplicate)) = claim(
             State(state.clone()),
             Path((h, id)),
             headers.clone(),
@@ -529,9 +538,8 @@ mod tests {
             }),
         )
         .await
-        .unwrap()
-        .0;
-        assert!(duplicate.auth_token == token);
+        .unwrap();
+        assert_eq!(duplicate.auth_token, token);
         assert!(claim(
             State(state.clone()),
             Path((h, id)),
@@ -557,6 +565,14 @@ mod tests {
         );
         crate::db::session_lifecycle::pause(&mut conn, id).unwrap();
         assert!(super::super::proxy_tokens::verify_worker(&mut conn, &token, id).is_err());
+        let stopped_session = crate::schema::sessions::table
+            .find(id)
+            .first::<Session>(&mut conn)
+            .unwrap();
+        assert!(matches!(
+            resume(&mut conn, &stopped_session, owner),
+            Err(AppError::Conflict(_))
+        ));
         status(
             State(state.clone()),
             Path((h, id)),
