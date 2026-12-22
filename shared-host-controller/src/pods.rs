@@ -32,6 +32,8 @@ pub const WORKER_SERVICE_ACCOUNT: &str = "agent-portal-worker";
 pub struct WorkerTemplate {
     pub image: String,
     pub image_pull_policy: String,
+    /// Portal's WebSocket base (`ws(s)://host[/prefix]`) the worker's proxy
+    /// dials; see [`worker_backend_url`].
     pub backend_url: String,
     pub cpu_request: String,
     pub cpu_limit: String,
@@ -42,6 +44,21 @@ pub struct WorkerTemplate {
     /// `ReadWriteOnce` co-locates a user's workers on one node so they can
     /// share the volume; `ReadWriteMany` lets them spread out.
     pub workspace_access_mode: String,
+}
+
+/// The worker's backend URL for the controller's Portal URL. The controller
+/// speaks HTTP(S) to Portal; the worker's proxy needs the matching
+/// `ws(s)://` base, to which it appends its own `/ws/...` endpoint path.
+pub fn worker_backend_url(portal_url: &str) -> anyhow::Result<String> {
+    let url = reqwest::Url::parse(portal_url)
+        .map_err(|error| anyhow::anyhow!("invalid Portal URL {portal_url:?}: {error}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        anyhow::bail!("Portal URL {portal_url:?} must be http:// or https://");
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        anyhow::bail!("Portal URL {portal_url:?} must not have a query or fragment");
+    }
+    Ok(shared::urls::http_to_ws(url.as_str().trim_end_matches('/')))
 }
 
 pub fn pod_name(session_id: Uuid, generation: i64) -> String {
@@ -228,7 +245,7 @@ mod tests {
         WorkerTemplate {
             image: "ghcr.io/meawoppl/agent-portal-worker:test".into(),
             image_pull_policy: "IfNotPresent".into(),
-            backend_url: "https://portal.example".into(),
+            backend_url: "wss://portal.example".into(),
             cpu_request: "250m".into(),
             cpu_limit: "2".into(),
             memory_request: "512Mi".into(),
@@ -236,6 +253,27 @@ mod tests {
             workspace_size: "20Gi".into(),
             workspace_storage_class: None,
             workspace_access_mode: access.into(),
+        }
+    }
+
+    #[test]
+    fn worker_backend_url_is_the_websocket_base() {
+        for (portal, worker) in [
+            ("https://portal.example", "wss://portal.example"),
+            ("https://portal.example/", "wss://portal.example"),
+            ("HTTPS://Portal.Example:8443/", "wss://portal.example:8443"),
+            ("http://portal.local:3000", "ws://portal.local:3000"),
+            ("https://example.com/portal/", "wss://example.com/portal"),
+        ] {
+            assert_eq!(worker_backend_url(portal).unwrap(), worker, "{portal}");
+        }
+        for bad in [
+            "portal.example",
+            "wss://portal.example",
+            "ftp://portal.example",
+            "https://portal.example/?x=1",
+        ] {
+            assert!(worker_backend_url(bad).is_err(), "{bad}");
         }
     }
 

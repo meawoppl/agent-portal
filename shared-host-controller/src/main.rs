@@ -150,7 +150,7 @@ async fn run(args: RunArgs) -> Result<()> {
     let template = WorkerTemplate {
         image: args.worker_image.clone(),
         image_pull_policy: args.worker_image_pull_policy.clone(),
-        backend_url: args.backend_url.clone(),
+        backend_url: pods::worker_backend_url(&args.backend_url)?,
         cpu_request: args.worker_cpu_request.clone(),
         cpu_limit: args.worker_cpu_limit.clone(),
         memory_request: args.worker_memory_request.clone(),
