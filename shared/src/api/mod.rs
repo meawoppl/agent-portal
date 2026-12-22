@@ -702,3 +702,5 @@ mod tests {
         assert_eq!(parsed, info);
     }
 }
+pub mod shared_worker;
+pub use shared_worker::*;

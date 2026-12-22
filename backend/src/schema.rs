@@ -803,6 +803,17 @@ diesel::table! {
 }
 
 diesel::table! {
+    shared_host_sessions (session_id) {
+        session_id -> Uuid,
+        host_id -> Uuid,
+        generation -> Int8,
+        desired_running -> Bool,
+        resume -> Bool,
+        token_id -> Nullable<Uuid>,
+    }
+}
+
+diesel::table! {
     turn_metrics (id) {
         id -> Uuid,
         session_id -> Nullable<Uuid>,
@@ -984,6 +995,8 @@ diesel::joinable!(session_members -> users (user_id));
 diesel::joinable!(session_retention_queue -> sessions (session_id));
 diesel::joinable!(session_spawn_policies -> sessions (session_id));
 diesel::joinable!(sessions -> users (user_id));
+diesel::joinable!(shared_host_sessions -> proxy_auth_tokens (token_id));
+diesel::joinable!(shared_host_sessions -> sessions (session_id));
 diesel::joinable!(turn_metrics -> messages (user_message_id));
 diesel::joinable!(turn_metrics -> sessions (session_id));
 diesel::joinable!(turn_metrics -> users (user_id));
@@ -1049,6 +1062,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     session_spawn_policies,
     session_spawn_requests,
     sessions,
+    shared_host_sessions,
     turn_metrics,
     user_identities,
     users,

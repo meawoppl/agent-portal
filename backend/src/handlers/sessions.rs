@@ -392,6 +392,9 @@ pub async fn resume_session(
         return Err(AppError::Conflict("Session has been replaced"));
     }
 
+    if super::shared_dispatch::resume(&mut conn, &session, current_user_id)? {
+        return Ok(EmptyResponse::ACCEPTED);
+    }
     let launcher_id = resolve_resume_launcher(&app_state, &session)
         .ok_or(AppError::NotFound("Launcher not connected"))?;
 
