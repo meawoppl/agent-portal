@@ -19,6 +19,25 @@ pub(crate) fn phase_label(phase: &str) -> String {
     }
 }
 
+/// What Stop can do for a worker in `phase`.
+#[derive(Debug, PartialEq)]
+enum StopControl {
+    /// Pending or running: it can be stopped.
+    Available,
+    /// Already asked to stop and waiting on the machine.
+    InProgress,
+    /// Stopped or failed: nothing left to stop.
+    None,
+}
+
+fn stop_control(phase: &str) -> StopControl {
+    match phase {
+        "stopping" => StopControl::InProgress,
+        "stopped" | "failed" => StopControl::None,
+        _ => StopControl::Available,
+    }
+}
+
 #[derive(Properties, PartialEq)]
 pub struct HostSessionsProps {
     pub host_id: Uuid,
@@ -93,9 +112,17 @@ pub fn host_sessions(props: &HostSessionsProps) -> Html {
                                 if let Some(reason) = &s.failure_reason {
                                     <span class="shared-host-failure">{ reason.clone() }</span>
                                 }
-                                <button class="link-button" disabled={stopping.is_some()} onclick={stop(s.session_id)}>
-                                    { if *stopping == Some(s.session_id) { "Stopping…" } else { "Stop" } }
-                                </button>
+                                { match stop_control(&s.phase) {
+                                    StopControl::Available => html! {
+                                        <button class="link-button" disabled={stopping.is_some()} onclick={stop(s.session_id)}>
+                                            { if *stopping == Some(s.session_id) { "Stopping…" } else { "Stop" } }
+                                        </button>
+                                    },
+                                    StopControl::InProgress => html! {
+                                        <button class="link-button" disabled=true>{ "Stopping…" }</button>
+                                    },
+                                    StopControl::None => html! {},
+                                } }
                             </li>
                         }) }
                     </ul>
@@ -107,7 +134,16 @@ pub fn host_sessions(props: &HostSessionsProps) -> Html {
 
 #[cfg(test)]
 mod tests {
-    use super::phase_label;
+    use super::{phase_label, stop_control, StopControl};
+
+    #[test]
+    fn stop_follows_the_worker_phase() {
+        assert_eq!(stop_control("pending"), StopControl::Available);
+        assert_eq!(stop_control("running"), StopControl::Available);
+        assert_eq!(stop_control("stopping"), StopControl::InProgress);
+        assert_eq!(stop_control("stopped"), StopControl::None);
+        assert_eq!(stop_control("failed"), StopControl::None);
+    }
 
     #[test]
     fn phases_read_as_words() {

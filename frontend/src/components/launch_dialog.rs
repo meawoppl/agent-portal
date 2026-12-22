@@ -18,8 +18,8 @@ use web_sys::HtmlInputElement;
 use yew::prelude::*;
 
 use super::launch_target_picker::{
-    launchable, selected_shared, AgentTargetSelect, DirectoryTargetSelect, LauncherTargetSelect,
-    CONNECT_NEW, SHARED_AGENTS, SHARED_WORKSPACE,
+    first_launchable, selected_shared, AgentTargetSelect, DirectoryTargetSelect,
+    LauncherTargetSelect, CONNECT_NEW, SHARED_AGENTS, SHARED_WORKSPACE,
 };
 use shared::api::shared_hosts::SharedHostInfo;
 
@@ -369,11 +369,16 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
                 if let Ok(data) = utils::fetch_launchers().await {
                     // A Portal without shared computers, or one whose control
                     // plane is unreachable, still offers personal launchers.
-                    let shared =
-                        launchable(crate::shared_hosts_api::list().await.unwrap_or_default());
+                    // Computers that can't take a session now are still listed,
+                    // with the reason, but are never picked automatically.
+                    let shared = crate::shared_hosts_api::list().await.unwrap_or_default();
                     let known = |id: Uuid| {
                         data.iter().any(|l| l.launcher_id == id)
                             || shared.iter().any(|h| h.id == id)
+                    };
+                    let launchable = |id: Uuid| {
+                        data.iter().any(|l| l.launcher_id == id)
+                            || shared.iter().any(|h| h.id == id && h.can_launch)
                     };
                     // A live refresh must not yank a selection that is
                     // still valid — but a selection whose launcher just
@@ -385,10 +390,14 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
                     if !selection_valid {
                         // Prefer the last-used machine if it is still
                         // available (#1326); otherwise fall back to the first
-                        // personal launcher, then the first shared computer.
+                        // personal launcher, then the first shared computer
+                        // that can take a session. With only unavailable
+                        // shared computers, select one so its reason shows
+                        // rather than the connect-a-host panel.
                         let chosen = load_last_launcher()
-                            .filter(|id| known(*id))
+                            .filter(|id| launchable(*id))
                             .or_else(|| data.first().map(|l| l.launcher_id))
+                            .or_else(|| first_launchable(&shared))
                             .or_else(|| shared.first().map(|h| h.id));
                         if let Some(lid) = chosen {
                             selected_launcher.set(Some(lid));

@@ -12,13 +12,13 @@ mod sessions;
 mod transfer;
 
 use shared::api::shared_hosts::{
-    HostAccessSource, HostAudience, HostLaunchBlock, HostRole, SharedHostInfo,
-    SharedHostOrganization,
+    HostAccessSource, HostAudience, HostRole, SharedHostInfo, SharedHostOrganization,
 };
 use uuid::Uuid;
 use wasm_bindgen_futures::spawn_local;
 use yew::prelude::*;
 
+use crate::components::launch_target_picker::launch_block_label;
 use crate::shared_hosts_api as api;
 use create::AddSharedHostDialog;
 use manage::ManageHostDialog;
@@ -40,15 +40,6 @@ pub(crate) fn audience_label(audience: HostAudience) -> &'static str {
         HostAudience::Private => "Private",
         HostAudience::Selected => "Selected people",
         HostAudience::Organization => "Everyone in the organization",
-    }
-}
-
-/// Why a host cannot take a launch right now.
-pub(crate) fn launch_block_label(block: HostLaunchBlock) -> &'static str {
-    match block {
-        HostLaunchBlock::Offline => "offline",
-        HostLaunchBlock::Draining => "draining: no new sessions",
-        HostLaunchBlock::AtCapacity => "at capacity",
     }
 }
 
@@ -181,7 +172,7 @@ pub fn shared_hosts_panel() -> Html {
             if let Some(message) = &*error {
                 <div class="error-message"><p>{ message }</p></div>
             }
-            <IncomingTransfers refresh={refresh} on_accepted={reload.clone()} />
+            <IncomingTransfers refresh={refresh} on_accepted={reload.clone()} organization={(*organization).clone()} />
             if hosts.is_none() && error.is_none() {
                 <div class="loading"><div class="spinner"></div><p>{ "Loading shared computers..." }</p></div>
             } else if rows.is_empty() {
@@ -219,7 +210,7 @@ pub fn shared_hosts_panel() -> Html {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::api::shared_hosts::HostOwner;
+    use shared::api::shared_hosts::{HostLaunchBlock, HostOwner};
 
     fn host(online: bool, block: Option<HostLaunchBlock>) -> SharedHostInfo {
         SharedHostInfo {

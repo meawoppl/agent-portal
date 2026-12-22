@@ -196,6 +196,31 @@ pub fn transfer_section(props: &TransferSectionProps) -> Html {
 pub struct IncomingTransfersProps {
     pub refresh: u32,
     pub on_accepted: Callback<()>,
+    pub organization: Option<SharedHostOrganization>,
+}
+
+/// Who an offer names as the new owner, and what accepting does, from the
+/// point of view of whoever can accept it: the named user, or an admin of
+/// the named organization.
+fn offer_terms(to: HostOwner, organization: Option<&SharedHostOrganization>) -> (String, String) {
+    match to {
+        HostOwner::User { .. } => (
+            "you".to_owned(),
+            "Accepting makes you the owner and makes it private to you with no grants.".to_owned(),
+        ),
+        HostOwner::Organization { id } => {
+            let name = organization
+                .filter(|org| org.id == id)
+                .map_or_else(|| "your organization".to_owned(), |org| org.name.clone());
+            (
+                name.clone(),
+                format!(
+                    "Accepting makes {name} the owner. It starts private with no grants; its \
+                     admins manage it from here."
+                ),
+            )
+        }
+    }
 }
 
 /// Offers of computers made to the caller, with Accept.
@@ -253,23 +278,65 @@ pub fn incoming_transfers(props: &IncomingTransfersProps) -> Html {
             if let Some(message) = &*error {
                 <div class="error-message"><p>{ message }</p></div>
             }
-            { for offers.iter().map(|offer| html! {
-                <div key={offer.offer_id.to_string()} class="shared-host-offer">
-                    <p>
-                        <strong>{ &offer.host_name }</strong>
-                        { format!(" is offered to you. Expires {}.",
-                            utils::format_timestamp(&offer.expires_at.to_rfc3339())) }
-                    </p>
-                    <p class="shared-host-hint">
-                        { "Accepting makes it private to you with no grants. It stays drained until you \
-                           enroll the machine again. " }
-                        { OPERATOR_NOTICE }
-                    </p>
-                    <button class="update-button confirming" disabled={busy.is_some()} onclick={accept(offer)}>
-                        { if *busy == Some(offer.offer_id) { "Accepting…" } else { "Accept" } }
-                    </button>
-                </div>
+            { for offers.iter().map(|offer| {
+                let (recipient, effect) = offer_terms(offer.to, props.organization.as_ref());
+                html! {
+                    <div key={offer.offer_id.to_string()} class="shared-host-offer">
+                        <p>
+                            <strong>{ &offer.host_name }</strong>
+                            { format!(" is offered to {recipient}. Expires {}.",
+                                utils::format_timestamp(&offer.expires_at.to_rfc3339())) }
+                        </p>
+                        <p class="shared-host-hint">
+                            { effect }
+                            { " It stays drained until the machine is enrolled again. " }
+                            { OPERATOR_NOTICE }
+                        </p>
+                        <button class="update-button confirming" disabled={busy.is_some()} onclick={accept(offer)}>
+                            { if *busy == Some(offer.offer_id) {
+                                "Accepting…".to_owned()
+                            } else if matches!(offer.to, HostOwner::Organization { .. }) {
+                                format!("Accept for {recipient}")
+                            } else {
+                                "Accept".to_owned()
+                            } }
+                        </button>
+                    </div>
+                }
             }) }
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn org(id: Uuid) -> SharedHostOrganization {
+        SharedHostOrganization {
+            id,
+            name: "Acme".into(),
+            role: None,
+            can_manage_members: false,
+            members: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn user_offers_speak_to_the_recipient() {
+        let (who, effect) = offer_terms(HostOwner::User { id: Uuid::nil() }, None);
+        assert_eq!(who, "you");
+        assert!(effect.contains("private to you"));
+    }
+
+    #[test]
+    fn organization_offers_name_the_organization() {
+        let id = Uuid::new_v4();
+        let (who, effect) = offer_terms(HostOwner::Organization { id }, Some(&org(id)));
+        assert_eq!(who, "Acme");
+        assert!(effect.contains("makes Acme the owner"));
+        assert!(!effect.contains("to you"));
+        let (who, _) = offer_terms(HostOwner::Organization { id }, None);
+        assert_eq!(who, "your organization");
     }
 }

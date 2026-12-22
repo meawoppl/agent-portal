@@ -41,7 +41,7 @@ pub(super) struct PendingClose {
 pub(super) struct CloseState(pub BTreeMap<SessionKey, PendingClose>);
 
 pub(super) enum CloseAction {
-    Set(SessionKey, PendingClose),
+    Set(SessionKey, Box<PendingClose>),
     Clear(SessionKey),
 }
 
@@ -52,7 +52,7 @@ impl Reducible for CloseState {
         let mut map = self.0.clone();
         match action {
             CloseAction::Set(key, pending) => {
-                map.insert(key, pending);
+                map.insert(key, *pending);
             }
             CloseAction::Clear(key) => {
                 map.remove(&key);
@@ -97,21 +97,34 @@ pub(super) fn use_session_close(
     // Keys with a request loop running, so a second click (or Retry) never
     // starts a parallel loop for the same session.
     let in_flight = use_mut_ref(HashSet::<SessionKey>::new);
+    // Leaving the dashboard ends the polling. The close itself is recorded
+    // server-side and finishes when the computer acknowledges; the session
+    // is simply gone (or still closing) when the dashboard is next opened.
+    let mounted = use_mut_ref(|| true);
+    {
+        let mounted = mounted.clone();
+        use_effect_with((), move |_| {
+            *mounted.borrow_mut() = true;
+            move || *mounted.borrow_mut() = false
+        });
+    }
 
     let start: Rc<dyn Fn(SessionKey, PortalClient, String)> = {
         let dispatch = state.dispatcher();
         let in_flight = in_flight.clone();
+        let mounted = mounted.clone();
         let refresh = refresh.clone();
         Rc::new(move |key, portal, name| {
             if !in_flight.borrow_mut().insert(key) {
                 return;
             }
             spawn_local(run_close(
-                key,
-                portal,
-                name,
+                Close { key, portal, name },
                 dispatch.clone(),
-                in_flight.clone(),
+                Loops {
+                    in_flight: in_flight.clone(),
+                    mounted: mounted.clone(),
+                },
                 refresh.clone(),
             ));
         })
@@ -190,25 +203,40 @@ fn render_notice(
     }
 }
 
-async fn run_close(
+/// The session being closed.
+struct Close {
     key: SessionKey,
     portal: PortalClient,
     name: String,
-    dispatch: UseReducerDispatcher<CloseState>,
+}
+
+/// Bookkeeping shared by every close loop of one mounted dashboard.
+struct Loops {
     in_flight: Rc<RefCell<HashSet<SessionKey>>>,
+    mounted: Rc<RefCell<bool>>,
+}
+
+async fn run_close(
+    close: Close,
+    dispatch: UseReducerDispatcher<CloseState>,
+    loops: Loops,
     refresh: Callback<()>,
 ) {
+    let Close { key, portal, name } = close;
     let set = |status| {
         let pending = PendingClose {
             portal: portal.clone(),
             name: name.clone(),
             status,
         };
-        dispatch.dispatch(CloseAction::Set(key, pending));
+        dispatch.dispatch(CloseAction::Set(key, Box::new(pending)));
     };
     let path = format!("/api/sessions/{}", key.id);
     let mut attempt = 0;
     let status = loop {
+        if !*loops.mounted.borrow() {
+            return;
+        }
         let status = match portal.delete(&path).send().await {
             Ok(response) => match outcome(response.status()) {
                 Outcome::Done => None,
@@ -227,7 +255,10 @@ async fn run_close(
             other => break other,
         }
     };
-    in_flight.borrow_mut().remove(&key);
+    loops.in_flight.borrow_mut().remove(&key);
+    if !*loops.mounted.borrow() {
+        return;
+    }
     match status {
         None => {
             dispatch.dispatch(CloseAction::Clear(key));

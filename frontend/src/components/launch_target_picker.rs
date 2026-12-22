@@ -2,7 +2,7 @@
 //! launches. Keeping the controls in one component prevents the scheduler from
 //! drifting back to free-form host/path fields when launcher behavior changes.
 
-use shared::api::shared_hosts::SharedHostInfo;
+use shared::api::shared_hosts::{HostLaunchBlock, SharedHostInfo};
 use shared::{AgentInstall, AgentType, LauncherInfo};
 use uuid::Uuid;
 use yew::prelude::*;
@@ -12,10 +12,30 @@ pub const CONNECT_NEW: &str = "__install__";
 /// The directory every session on a shared computer runs in.
 pub const SHARED_WORKSPACE: &str = "/workspace";
 
-/// The shared computers a picker offers: only those that can take a launch
-/// now. The server re-checks access and capacity on launch.
-pub fn launchable(hosts: Vec<SharedHostInfo>) -> Vec<SharedHostInfo> {
-    hosts.into_iter().filter(|host| host.can_launch).collect()
+pub fn launch_block_label(block: HostLaunchBlock) -> &'static str {
+    match block {
+        HostLaunchBlock::Offline => "offline",
+        HostLaunchBlock::Draining => "draining: no new sessions",
+        HostLaunchBlock::AtCapacity => "at capacity",
+    }
+}
+
+/// Why `host` cannot take a session right now, if it cannot. The server
+/// re-checks admission on every launch and every scheduled run.
+pub fn unavailable_reason(host: &SharedHostInfo) -> Option<&'static str> {
+    match host.ineligible_reason {
+        Some(block) => Some(launch_block_label(block)),
+        None if !host.can_launch => Some("unavailable"),
+        None => None,
+    }
+}
+
+/// The first shared computer that can take a session now.
+pub fn first_launchable(hosts: &[SharedHostInfo]) -> Option<Uuid> {
+    hosts
+        .iter()
+        .find(|host| host.can_launch)
+        .map(|host| host.id)
 }
 
 /// Schedules name their target by hostname; a shared computer is named
@@ -49,10 +69,15 @@ fn agent_installed(installs: &[AgentInstall], agent_type: AgentType) -> Option<b
 #[derive(Properties, PartialEq)]
 pub struct LauncherTargetSelectProps {
     pub launchers: Vec<LauncherInfo>,
-    /// Shared computers to offer after the personal launchers; pass only
-    /// [`launchable`] ones.
+    /// Shared computers to offer after the personal launchers. One that cannot
+    /// take a session now is listed with its reason, and is disabled unless
+    /// `schedule` is set.
     #[prop_or_default]
     pub shared_hosts: Vec<SharedHostInfo>,
+    /// Scheduling targets future runs, so a computer that is busy or offline
+    /// now stays selectable; each run is admitted when it fires.
+    #[prop_or(false)]
+    pub schedule: bool,
     pub selected: Option<Uuid>,
     pub on_change: Callback<Event>,
     #[prop_or(false)]
@@ -80,7 +105,7 @@ pub fn launcher_target_select(props: &LauncherTargetSelectProps) -> Html {
         <div class="launch-field">
             <label>{ "Host" }</label>
             <select class="launcher-select" onchange={props.on_change.clone()}>
-                if props.selected.is_none() {
+                if selected_info.is_none() && selected_shared(&props.shared_hosts, props.selected).is_none() {
                     if let Some(hostname) = &props.offline_hostname {
                         <option value="" selected=true>{ format!("{hostname} (offline)") }</option>
                     }
@@ -99,10 +124,21 @@ pub fn launcher_target_select(props: &LauncherTargetSelectProps) -> Html {
                 }) }
                 if !props.shared_hosts.is_empty() {
                     <optgroup label="Shared computers">
-                        { for props.shared_hosts.iter().map(|host| html! {
-                            <option value={host.id.to_string()} selected={props.selected == Some(host.id)}>
-                                { &host.name }
-                            </option>
+                        { for props.shared_hosts.iter().map(|host| {
+                            let reason = unavailable_reason(host);
+                            let label = match reason {
+                                Some(reason) => format!("{} ({reason})", host.name),
+                                None => host.name.clone(),
+                            };
+                            html! {
+                                <option
+                                    value={host.id.to_string()}
+                                    selected={props.selected == Some(host.id)}
+                                    disabled={reason.is_some() && !props.schedule}
+                                >
+                                    { label }
+                                </option>
+                            }
                         }) }
                     </optgroup>
                 }
@@ -120,6 +156,15 @@ pub fn launcher_target_select(props: &LauncherTargetSelectProps) -> Html {
                         host.owner_display, host.running, host.max_sessions
                     ) }
                 </span>
+                if let Some(reason) = unavailable_reason(host) {
+                    <div class="launch-note launch-note-warn">
+                        { if props.schedule {
+                            format!("This computer is {reason} now. Each run starts only if it can take a session when it fires.")
+                        } else {
+                            format!("This computer can't take a new session now: {reason}.")
+                        } }
+                    </div>
+                }
             } else if let Some(info) = selected_info {
                 <span class="launcher-subtitle">
                     { format!(
