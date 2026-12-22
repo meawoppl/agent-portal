@@ -990,3 +990,35 @@ async fn cmd_update() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod worker_argv_tests {
+    use super::{Args, Command};
+    use clap::Parser;
+
+    /// The exact argv a shared-host controller gives a worker pod
+    /// (`shared-host-controller/src/pods.rs`) parses, whatever the
+    /// user-chosen session name looks like.
+    #[test]
+    fn controller_argv_parses_with_hyphenated_session_names() {
+        for name in ["-rf", "--resume", "-- spaced -x", "plain"] {
+            let argv = [
+                "agent-portal".to_owned(),
+                "worker".to_owned(),
+                "--session-id".to_owned(),
+                "00000000-0000-0000-0000-000000000001".to_owned(),
+                "--agent".to_owned(),
+                "codex".to_owned(),
+                format!("--session-name={name}"),
+                "--backend-url".to_owned(),
+                "wss://portal.example".to_owned(),
+            ];
+            let args = Args::try_parse_from(&argv).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let Some(Command::Worker(worker)) = args.command else {
+                panic!("{name}: not the worker command");
+            };
+            assert_eq!(worker.session_name.as_deref(), Some(name));
+            assert!(!worker.resume, "{name}");
+        }
+    }
+}

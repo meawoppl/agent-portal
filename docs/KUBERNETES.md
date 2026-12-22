@@ -40,7 +40,12 @@ release, ideally the one your Portal server runs.
 
 - The controller can only get/list/create/delete pods, get/list/create/patch/delete
   Secrets, and get/create PersistentVolumeClaims, all in `agent-portal-workers`. It
-  has no cluster-scoped access.
+  has no cluster-scoped access. Kubernetes can't scope Secret access by name
+  prefix, so its Secret permissions also cover the operator-provisioned
+  `portal-provider-*` Secrets in that namespace; it never reads them, only
+  mounts each into its owner's pods.
+- Worker credential Secrets are immutable and owned by their pod, so they are
+  deleted with it.
 - Workers run as uid 1001 with no capabilities, a read-only root filesystem,
   no privilege escalation, no ServiceAccount token, and no service-link
   environment. They cannot reach the Kubernetes API, the node network, cloud
@@ -92,9 +97,20 @@ Portal.
    pods in the worker namespace. Once it reconciles, the shared computer shows
    as online in Portal.
 
-If Portal runs inside the same cluster, add an egress rule to
-`workers.yaml` that allows the Portal Service; private addresses are
-otherwise blocked.
+The worker NetworkPolicy in `workers.yaml` applies to every pod in
+`agent-portal-workers`: no inbound traffic, DNS only to the cluster DNS pods,
+and otherwise only public IPv4 addresses. Adjust it before applying if:
+
+- **Your cluster DNS is labelled differently.** The DNS rule matches pods
+  labelled `k8s-app: kube-dns` in `kube-system` (kubeadm, k3s, GKE, EKS and
+  AKS defaults). Check with
+  `kubectl -n kube-system get pods -l k8s-app=kube-dns`, and change the
+  namespace or label to match if that finds nothing; workers can't resolve
+  any name otherwise.
+- **Portal runs inside the same cluster.** Add an egress rule that allows the
+  Portal Service; private addresses are otherwise blocked.
+- **Your CNI doesn't enforce NetworkPolicy** (e.g. plain flannel), the policy
+  is silently ignored. Use a CNI that enforces it (k3s's default does).
 
 ## Provider credentials
 
@@ -163,9 +179,18 @@ until room frees or drain is turned off.
 **Lifecycle.** Each session runs in one pod named `pw-<session>-g<generation>`.
 The controller never runs two pods for one session, never restarts an exited
 pod, and deletes pods Portal no longer wants. When Portal stops a session, the
-pod gets 30 seconds to shut down gracefully. Start failures are reported to
-Portal with a bounded reason (out of memory, image pull, unschedulable,
-configuration).
+pod gets 30 seconds to shut down gracefully, and keeps its capacity slot until
+it has gone. Failures are reported to Portal with a fixed reason (out of
+memory, image pull, configuration, start failure), never with raw error text.
+A start that fails on a cluster or Portal error is retried with backoff
+(10 seconds, doubling) and shows as pending "start_retrying"; after five
+failures the session fails with "Worker could not be started". If a worker's
+stored credential is lost before its pod starts, the controller never claims
+with a different one: the session fails with "Worker credential was lost" and
+starting it again issues a fresh credential.
+
+Each worker may use `WORKER_EPHEMERAL_STORAGE_LIMIT` (default 2Gi) of node
+disk for logs and `/tmp`; exceeding it evicts that worker only.
 
 **Restarting the controller** from Portal reinitializes the controller (it
 re-reads its credential and the cluster) without touching running workers.
@@ -205,8 +230,10 @@ accept while the computer is drained and teardown is complete. Acceptance
 resets the audience to Private, removes old grants and invalidates enrollment.
 The recipient can then enroll again and ask the cluster operator to replace
 the controller credential as in rotation above. A transfer changes nothing
-in the cluster: its administrators keep full infrastructure access, and every
-`portal-ws-<user-id>` PVC and its data stays on that cluster. The new owner
+in the cluster, and Portal cannot revoke cluster access: the cluster's
+administrators (anyone with `kubectl` or cluster-admin rights) keep full
+infrastructure access, including to every `portal-provider-*` Secret, and
+every `portal-ws-<user-id>` PVC and its data stays on that cluster. The new owner
 should agree with the cluster operator on which workspaces to keep. Workspace
 retention and removal are always handled with `kubectl` (see Workspaces), never
 by Portal or the controller.
@@ -223,7 +250,9 @@ the controller Deployment and worker pods, or back up the PVCs first.
 | Launch refused "at capacity" / "draining" | Capacity and drain settings in Portal |
 | Session pending "capacity" / "draining" | A limit was lowered or drain turned on after it was assigned |
 | Session pending "Unschedulable" | Node resources vs. `WORKER_*_REQUEST`; for RWO workspaces, the node holding the user's volume |
-| Failed "Could not pull worker image" | `WORKER_IMAGE` tag exists and the cluster can pull from ghcr.io |
+| Failed "Could not pull worker image" | `WORKER_IMAGE` tag exists and the cluster can pull from ghcr.io (with `WORKER_IMAGE_PULL_POLICY=Never`, that it is preloaded on every node) |
+| Pending "start_retrying" / failed "Worker could not be started" | Controller logs for the failing cluster or Portal call |
+| Agent cannot resolve or reach anything | The NetworkPolicy DNS rule matches your cluster DNS (see Install) |
 | Session starts but the agent cannot authenticate | The user's login in their workspace, or `portal-provider-<user-id>` |
 
 Pod state: `kubectl -n agent-portal-workers get pods -L agent-portal.dev/session-id,agent-portal.dev/user-id`.

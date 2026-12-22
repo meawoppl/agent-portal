@@ -14,7 +14,8 @@ provider=/var/run/portal-provider
 install_login() {
     src="$provider/$1"
     dest="$2"
-    if [ -f "$src" ] && [ ! -e "$dest" ]; then
+    # A dangling symlink is "absent" to -e; never write through one.
+    if [ -f "$src" ] && [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
         mkdir -p "$(dirname "$dest")"
         cp "$src" "$dest"
         chmod 600 "$dest"

@@ -39,6 +39,9 @@ pub struct WorkerTemplate {
     pub cpu_limit: String,
     pub memory_request: String,
     pub memory_limit: String,
+    /// Caps node-local disk (logs and `/tmp`), so one worker can't put its
+    /// node under disk pressure.
+    pub ephemeral_storage_limit: String,
     pub workspace_size: String,
     pub workspace_storage_class: Option<String>,
     /// `ReadWriteOnce` co-locates a user's workers on one node so they can
@@ -121,6 +124,9 @@ pub fn token_secret(spec: &SharedWorkerSpec, token: &str) -> Secret {
             ..Default::default()
         },
         type_: Some("Opaque".to_owned()),
+        // The token never changes for a generation; only the metadata
+        // (the owner reference) is patched later.
+        immutable: Some(true),
         data: Some(BTreeMap::from([(
             "token".to_owned(),
             ByteString(token.as_bytes().to_vec()),
@@ -160,8 +166,8 @@ pub fn worker_pod(template: &WorkerTemplate, spec: &SharedWorkerSpec) -> Option<
         session_id,
         "--agent".to_owned(),
         agent_arg(spec.agent_type)?.to_owned(),
-        "--session-name".to_owned(),
-        spec.session_name.clone(),
+        // One token, so a name starting with '-' is never read as a flag.
+        format!("--session-name={}", spec.session_name),
     ];
     if spec.resume {
         args.push("--resume".to_owned());
@@ -193,7 +199,11 @@ pub fn worker_pod(template: &WorkerTemplate, spec: &SharedWorkerSpec) -> Option<
                 ],
                 "resources": {
                     "requests": {"cpu": template.cpu_request, "memory": template.memory_request},
-                    "limits": {"cpu": template.cpu_limit, "memory": template.memory_limit},
+                    "limits": {
+                        "cpu": template.cpu_limit,
+                        "memory": template.memory_limit,
+                        "ephemeral-storage": template.ephemeral_storage_limit,
+                    },
                 },
                 "securityContext": {
                     "allowPrivilegeEscalation": false,
@@ -217,7 +227,7 @@ pub fn worker_pod(template: &WorkerTemplate, spec: &SharedWorkerSpec) -> Option<
                     "optional": true,
                     "defaultMode": 0o440,
                 }},
-                {"name": "tmp", "emptyDir": {}},
+                {"name": "tmp", "emptyDir": {"sizeLimit": template.ephemeral_storage_limit}},
             ],
         },
     });
@@ -250,6 +260,7 @@ mod tests {
             cpu_limit: "2".into(),
             memory_request: "512Mi".into(),
             memory_limit: "4Gi".into(),
+            ephemeral_storage_limit: "2Gi".into(),
             workspace_size: "20Gi".into(),
             workspace_storage_class: None,
             workspace_access_mode: access.into(),
@@ -350,8 +361,7 @@ mod tests {
                 "00000000-0000-0000-0000-000000000001",
                 "--agent",
                 "codex",
-                "--session-name",
-                "fix tests",
+                "--session-name=fix tests",
                 "--resume"
             ])
         );
@@ -399,6 +409,7 @@ mod tests {
         let data = secret.data.unwrap();
         assert_eq!(data.len(), 1);
         assert_eq!(data["token"].0, b"tok");
+        assert_eq!(secret.immutable, Some(true));
         assert_eq!(
             secret.metadata.name.unwrap(),
             "pw-00000000-0000-0000-0000-000000000001-g7"

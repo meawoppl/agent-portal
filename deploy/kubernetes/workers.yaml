@@ -9,23 +9,26 @@ metadata:
   namespace: agent-portal-workers
 automountServiceAccountToken: false
 ---
-# No inbound traffic. Outbound: cluster DNS, plus the public internet for
-# Portal, provider APIs, package registries and git remotes. Private ranges
-# (the node network, cluster services, cloud metadata) are blocked; if Portal
-# itself runs inside this cluster, add an egress rule for its Service.
+# Applies to every pod in the namespace. No inbound traffic. Outbound: the
+# cluster DNS pods in kube-system, plus the public IPv4 internet for Portal,
+# provider APIs, package registries and git remotes. Private and special
+# ranges (the node network, cluster services, cloud metadata) are blocked;
+# if Portal itself runs inside this cluster, add an egress rule for its
+# Service. If your cluster DNS is not labelled k8s-app=kube-dns in
+# kube-system, change the DNS rule to match it (docs/KUBERNETES.md).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: agent-portal-workers
   namespace: agent-portal-workers
 spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/managed-by: agent-portal-controller
+  podSelector: {}
   policyTypes: ["Ingress", "Egress"]
   egress:
     - to:
-        - namespaceSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
           podSelector:
             matchLabels:
               k8s-app: kube-dns
@@ -38,6 +41,7 @@ spec:
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
+              - 0.0.0.0/8
               - 10.0.0.0/8
               - 172.16.0.0/12
               - 192.168.0.0/16

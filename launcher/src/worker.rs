@@ -36,7 +36,8 @@ pub struct WorkerArgs {
     /// Resume the existing session instead of starting it fresh.
     #[arg(long)]
     pub resume: bool,
-    #[arg(long)]
+    /// Display name. User-chosen, so it may start with '-'.
+    #[arg(long, allow_hyphen_values = true)]
     pub session_name: Option<String>,
     /// Portal backend URL.
     #[arg(long, env = "PORTAL_BACKEND_URL")]

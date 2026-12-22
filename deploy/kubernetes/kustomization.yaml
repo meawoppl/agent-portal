@@ -29,6 +29,7 @@ configMapGenerator:
       # - WORKER_CPU_LIMIT=2
       # - WORKER_MEMORY_REQUEST=1Gi
       # - WORKER_MEMORY_LIMIT=4Gi
+      # - WORKER_EPHEMERAL_STORAGE_LIMIT=2Gi
       # - WORKSPACE_SIZE=20Gi
       # - WORKSPACE_STORAGE_CLASS=<cluster default>
       # - WORKSPACE_ACCESS_MODE=ReadWriteOnce

@@ -27,8 +27,16 @@ use crate::api::{PortalClient, Refusal, SharedWorkerPhase, SharedWorkerStatus};
 use crate::cluster::Cluster;
 use crate::pods::WorkerTemplate;
 
-/// After a worker fails to start, wait this long before trying it again.
-const START_RETRY: Duration = Duration::from_secs(60);
+/// After a worker fails to start, wait this long before trying it again,
+/// doubling per failure up to [`START_RETRY_MAX`].
+const START_RETRY: Duration = Duration::from_secs(10);
+const START_RETRY_MAX: Duration = Duration::from_secs(300);
+/// Failed starts of one generation before it is reported failed.
+const START_ATTEMPTS: u32 = 5;
+/// Consecutive fresh snapshots that still want a generation whose claim
+/// Portal refused as stale. Past this, Portal holds a different credential
+/// for it (its candidate Secret was lost) and the generation can't start.
+const STALE_CLAIMS: u32 = 3;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -79,6 +87,9 @@ struct RunArgs {
     worker_memory_request: String,
     #[arg(long, env = "WORKER_MEMORY_LIMIT", default_value = "4Gi")]
     worker_memory_limit: String,
+    /// Node-local disk a worker may use (container logs and `/tmp`).
+    #[arg(long, env = "WORKER_EPHEMERAL_STORAGE_LIMIT", default_value = "2Gi")]
+    worker_ephemeral_storage_limit: String,
     #[arg(long, env = "WORKSPACE_SIZE", default_value = "20Gi")]
     workspace_size: String,
     #[arg(long, env = "WORKSPACE_STORAGE_CLASS")]
@@ -155,6 +166,7 @@ async fn run(args: RunArgs) -> Result<()> {
         cpu_limit: args.worker_cpu_limit.clone(),
         memory_request: args.worker_memory_request.clone(),
         memory_limit: args.worker_memory_limit.clone(),
+        ephemeral_storage_limit: args.worker_ephemeral_storage_limit.clone(),
         workspace_size: args.workspace_size.clone(),
         workspace_storage_class: args.workspace_storage_class.clone(),
         workspace_access_mode: args.workspace_access_mode.clone(),
@@ -203,8 +215,79 @@ async fn restart(args: &RunArgs, generation: i64) -> Result<Controller> {
 #[derive(Default)]
 struct State {
     reported: HashMap<Uuid, SharedWorkerStatus>,
-    failed_starts: HashMap<(Uuid, i64), Instant>,
+    attempts: HashMap<(Uuid, i64), Attempts>,
     acknowledged_restart: Option<i64>,
+}
+
+/// How starting one worker generation went.
+#[derive(Debug)]
+enum StartOutcome {
+    Launched,
+    /// Portal refused the claim.
+    Refused(Refusal),
+    /// A cluster or Portal call failed, usually transiently.
+    Failed,
+}
+
+/// Start bookkeeping for one worker generation that has not launched yet.
+#[derive(Debug, Default)]
+struct Attempts {
+    failures: u32,
+    stale_claims: u32,
+    retry_at: Option<Instant>,
+}
+
+impl Attempts {
+    fn due(&self, now: Instant) -> bool {
+        self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    /// Record an attempt that did not launch, returning the status to report.
+    /// Reasons are fixed labels: error text can carry cluster or Portal
+    /// details that don't belong in a user-visible status.
+    fn record(&mut self, outcome: &StartOutcome, now: Instant) -> Option<SharedWorkerStatus> {
+        let (phase, reason) = match outcome {
+            StartOutcome::Launched => return None,
+            // The grant is inactive or the stop has been requested; the next
+            // snapshot no longer wants this worker.
+            StartOutcome::Refused(Refusal::Forbidden) => return None,
+            // Usually a generation Portal has just replaced, which the next
+            // snapshot drops. If fresh snapshots keep wanting it, Portal holds
+            // a credential the controller no longer has: give up visibly
+            // rather than claim with a different bearer forever.
+            StartOutcome::Refused(Refusal::Stale) => {
+                self.stale_claims += 1;
+                if self.stale_claims < STALE_CLAIMS {
+                    return None;
+                }
+                self.retry_at = Some(now + START_RETRY_MAX);
+                (SharedWorkerPhase::Failed, "credential_lost")
+            }
+            StartOutcome::Failed => {
+                self.failures += 1;
+                self.stale_claims = 0;
+                if self.failures >= START_ATTEMPTS {
+                    self.retry_at = Some(now + START_RETRY_MAX);
+                    (SharedWorkerPhase::Failed, "start_failed")
+                } else {
+                    self.retry_at = Some(now + start_backoff(self.failures));
+                    (SharedWorkerPhase::Pending, "start_retrying")
+                }
+            }
+        };
+        Some(SharedWorkerStatus {
+            generation: 0,
+            status: phase,
+            reason: Some(reason.to_owned()),
+            exit_code: None,
+        })
+    }
+}
+
+fn start_backoff(failures: u32) -> Duration {
+    START_RETRY
+        .saturating_mul(1 << failures.saturating_sub(1).min(8))
+        .min(START_RETRY_MAX)
 }
 
 /// One reconcile pass. Returns a restart generation to acknowledge, if
@@ -226,9 +309,13 @@ async fn pass(
     state
         .reported
         .retain(|id, _| snapshot.workers.iter().any(|w| w.session_id == *id));
-    state
-        .failed_starts
-        .retain(|_, at| at.elapsed() < START_RETRY);
+    let pending_starts: HashSet<(Uuid, i64)> = snapshot
+        .workers
+        .iter()
+        .filter(|w| w.desired_running)
+        .map(|w| (w.session_id, w.generation))
+        .collect();
+    state.attempts.retain(|key, _| pending_starts.contains(key));
 
     let plan = reconcile::plan(&snapshot, &pods, &state.reported);
     for name in &plan.delete {
@@ -238,18 +325,18 @@ async fn pass(
     }
     for spec in &plan.create {
         let key = (spec.session_id, spec.generation);
-        if state.failed_starts.contains_key(&key) {
+        let now = Instant::now();
+        if !state.attempts.get(&key).is_none_or(|a| a.due(now)) {
             continue;
         }
-        if let Err(error) = start(portal, cluster, template, spec).await {
-            warn!(session = %spec.session_id, "start failed: {error:#}");
-            state.failed_starts.insert(key, Instant::now());
-            let status = SharedWorkerStatus {
-                generation: spec.generation,
-                status: SharedWorkerPhase::Failed,
-                reason: Some(format!("start failed: {error}")),
-                exit_code: None,
-            };
+        let outcome = start(portal, cluster, template, spec).await;
+        if matches!(outcome, StartOutcome::Launched) {
+            state.attempts.remove(&key);
+            continue;
+        }
+        let attempts = state.attempts.entry(key).or_default();
+        if let Some(mut status) = attempts.record(&outcome, now) {
+            status.generation = spec.generation;
             report(portal, state, spec.session_id, status).await;
         }
     }
@@ -264,7 +351,7 @@ async fn pass(
         .map(|w| pods::pod_name(w.session_id, w.generation))
         .collect();
     cluster
-        .collect_orphaned_credentials(&cluster.observe().await?, &wanted)
+        .tidy_credentials(&cluster.observe().await?, &wanted)
         .await?;
 
     Ok(snapshot
@@ -272,27 +359,41 @@ async fn pass(
         .filter(|generation| state.acknowledged_restart != Some(*generation)))
 }
 
-/// Claim with this generation's stored candidate, then start its pod. A
-/// refused claim (stale generation, inactive grant, or a token mismatch) is
-/// not an error: the next snapshot says what to do instead.
+/// Claim with this generation's stored candidate, then start its pod. Every
+/// step is safe to repeat: the candidate is read back, the claim is
+/// idempotent for the same bearer, and an existing pod is reused.
 async fn start(
     portal: &PortalClient,
     cluster: &Cluster,
     template: &WorkerTemplate,
     spec: &api::SharedWorkerSpec,
-) -> Result<()> {
-    let candidate = cluster.candidate_credential(spec).await?;
-    match portal
-        .claim(spec.session_id, spec.generation, &candidate)
-        .await?
-    {
-        Ok(credential) if credential.auth_token == candidate => {
+) -> StartOutcome {
+    let session = spec.session_id;
+    let candidate = match cluster.candidate_credential(spec).await {
+        Ok(candidate) => candidate,
+        Err(error) => {
+            warn!(%session, "start failed: {error:#}");
+            return StartOutcome::Failed;
+        }
+    };
+    let launched = match portal.claim(session, spec.generation, &candidate).await {
+        Ok(Ok(credential)) if credential.auth_token == candidate => {
             cluster.launch(template, spec).await
         }
-        Ok(_) => anyhow::bail!("Portal returned a different credential than the candidate"),
-        Err(refusal) => {
-            info!(session = %spec.session_id, ?refusal, "claim refused");
-            Ok(())
+        Ok(Ok(_)) => Err(anyhow::anyhow!(
+            "Portal returned a different credential than the candidate"
+        )),
+        Ok(Err(refusal)) => {
+            info!(%session, ?refusal, "claim refused");
+            return StartOutcome::Refused(refusal);
+        }
+        Err(error) => Err(error),
+    };
+    match launched {
+        Ok(()) => StartOutcome::Launched,
+        Err(error) => {
+            warn!(%session, "start failed: {error:#}");
+            StartOutcome::Failed
         }
     }
 }
@@ -310,5 +411,79 @@ async fn report(
             state.reported.insert(session_id, status);
         }
         Err(error) => warn!(%session_id, "status report failed: {error:#}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn phase(status: Option<SharedWorkerStatus>) -> Option<(SharedWorkerPhase, String)> {
+        status.map(|s| (s.status, s.reason.unwrap()))
+    }
+
+    /// Transient start failures back off and report pending with a fixed
+    /// label; only the last allowed failure reports failed.
+    #[test]
+    fn transient_start_failures_retry_with_backoff_before_failing() {
+        let now = Instant::now();
+        let mut attempts = Attempts::default();
+        for n in 1..START_ATTEMPTS {
+            assert_eq!(
+                phase(attempts.record(&StartOutcome::Failed, now)),
+                Some((SharedWorkerPhase::Pending, "start_retrying".into())),
+                "failure {n}"
+            );
+            assert!(!attempts.due(now));
+            assert!(attempts.due(now + start_backoff(n)));
+        }
+        assert_eq!(
+            phase(attempts.record(&StartOutcome::Failed, now)),
+            Some((SharedWorkerPhase::Failed, "start_failed".into()))
+        );
+        assert_eq!(start_backoff(1), START_RETRY);
+        assert_eq!(start_backoff(2), START_RETRY * 2);
+        assert_eq!(start_backoff(30), START_RETRY_MAX);
+    }
+
+    /// A claim Portal keeps refusing as stale for a generation fresh
+    /// snapshots still want means the candidate was lost: reported failed
+    /// after a bounded number of passes, never retried with another bearer.
+    #[test]
+    fn a_persistently_stale_claim_reports_a_lost_credential() {
+        let now = Instant::now();
+        let mut attempts = Attempts::default();
+        let stale = StartOutcome::Refused(Refusal::Stale);
+        for _ in 1..STALE_CLAIMS {
+            assert_eq!(attempts.record(&stale, now), None);
+            assert!(attempts.due(now));
+        }
+        assert_eq!(
+            phase(attempts.record(&stale, now)),
+            Some((SharedWorkerPhase::Failed, "credential_lost".into()))
+        );
+        assert!(!attempts.due(now));
+    }
+
+    /// A failure in between resets the stale count: only consecutive stale
+    /// refusals mean the credential is gone.
+    #[test]
+    fn stale_claims_must_be_consecutive() {
+        let now = Instant::now();
+        let mut attempts = Attempts::default();
+        let stale = StartOutcome::Refused(Refusal::Stale);
+        for _ in 1..STALE_CLAIMS {
+            attempts.record(&stale, now);
+        }
+        attempts.record(&StartOutcome::Failed, now);
+        assert_eq!(attempts.record(&stale, now), None);
+    }
+
+    /// A forbidden claim reports nothing: the next snapshot drops the worker.
+    #[test]
+    fn a_forbidden_claim_reports_nothing() {
+        let mut attempts = Attempts::default();
+        let forbidden = StartOutcome::Refused(Refusal::Forbidden);
+        assert_eq!(attempts.record(&forbidden, Instant::now()), None);
     }
 }

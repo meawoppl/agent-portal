@@ -1,6 +1,6 @@
 //! Reading worker pods from the cluster and applying a [`Plan`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Pod, Secret};
@@ -21,6 +21,7 @@ use crate::reconcile::{ObservedPod, PodState};
 /// on one is treated as a failed start rather than left pending forever.
 const STUCK_START_REASONS: &[&str] = &[
     "ImagePullBackOff",
+    "ErrImageNeverPull",
     "InvalidImageName",
     "CreateContainerConfigError",
     "CreateContainerError",
@@ -129,23 +130,33 @@ impl Cluster {
             }
             Err(error) => return Err(error).context("creating worker pod"),
         };
-        // Tie the credential's lifetime to the pod.
-        if let Some(uid) = pod.metadata.uid {
-            let owner = OwnerReference {
-                api_version: "v1".into(),
-                kind: "Pod".into(),
-                name: name.clone(),
-                uid,
-                controller: Some(true),
-                block_owner_deletion: None,
-            };
-            let patch = serde_json::json!({"metadata": {"ownerReferences": [owner]}});
-            self.secrets
-                .patch(&name, &PatchParams::default(), &Patch::Merge(&patch))
-                .await
-                .context("owning worker credential")?;
-        }
         info!(session = %spec.session_id, generation = spec.generation, "started worker {name}");
+        // The worker is running either way: a credential left unowned here
+        // is adopted by `tidy_credentials` on a later pass.
+        if let Some(uid) = pod.metadata.uid {
+            if let Err(error) = self.own_credential(&name, &uid).await {
+                warn!("{error:#}; adopting on a later pass");
+            }
+        }
+        Ok(())
+    }
+
+    /// Tie a credential Secret's lifetime to its pod, so deleting the pod
+    /// deletes the credential. Idempotent.
+    async fn own_credential(&self, name: &str, pod_uid: &str) -> Result<()> {
+        let owner = OwnerReference {
+            api_version: "v1".into(),
+            kind: "Pod".into(),
+            name: name.to_owned(),
+            uid: pod_uid.to_owned(),
+            controller: Some(true),
+            block_owner_deletion: None,
+        };
+        let patch = serde_json::json!({"metadata": {"ownerReferences": [owner]}});
+        self.secrets
+            .patch(name, &PatchParams::default(), &Patch::Merge(&patch))
+            .await
+            .with_context(|| format!("owning worker credential {name}"))?;
         Ok(())
     }
 
@@ -161,15 +172,19 @@ impl Cluster {
         }
     }
 
-    /// Remove credential Secrets that no pod owns and no wanted worker will
-    /// claim with. A wanted worker's unowned candidate is kept: deleting it
-    /// would make the retry claim with a different token.
-    pub async fn collect_orphaned_credentials(
+    /// Settle credential Secrets no pod owns yet: one whose pod exists is
+    /// adopted by it; one a wanted worker will still claim with is kept,
+    /// since deleting it would make the retry claim with a different token;
+    /// the rest are deleted.
+    pub async fn tidy_credentials(
         &self,
         pods: &[ObservedPod],
         wanted: &HashSet<String>,
     ) -> Result<()> {
-        let live: HashSet<&str> = pods.iter().map(|pod| pod.name.as_str()).collect();
+        let existing: HashMap<&str, Option<&str>> = pods
+            .iter()
+            .map(|pod| (pod.name.as_str(), pod.uid.as_deref()))
+            .collect();
         let secrets = self
             .secrets
             .list(&ListParams::default().labels(&worker_selector()))
@@ -183,7 +198,18 @@ impl Cluster {
                 .metadata
                 .owner_references
                 .is_some_and(|refs| !refs.is_empty());
-            if owned || live.contains(name.as_str()) || wanted.contains(&name) {
+            if owned {
+                continue;
+            }
+            if let Some(pod_uid) = existing.get(name.as_str()) {
+                if let Some(pod_uid) = pod_uid {
+                    if let Err(error) = self.own_credential(&name, pod_uid).await {
+                        warn!("{error:#}");
+                    }
+                }
+                continue;
+            }
+            if wanted.contains(&name) {
                 continue;
             }
             if let Err(error) = self.secrets.delete(&name, &DeleteParams::default()).await {
@@ -242,6 +268,7 @@ pub fn observe_pod(pod: &Pod) -> Option<ObservedPod> {
     };
     Some(ObservedPod {
         name: pod.metadata.name.clone()?,
+        uid: pod.metadata.uid.clone(),
         session_id,
         generation,
         state: pod_state,

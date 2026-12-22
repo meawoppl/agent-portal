@@ -474,9 +474,12 @@ pub async fn status(
                 // Persist only a bounded operational category; provider output can contain credentials.
                 let reason=matches!(req.status,SharedWorkerPhase::Failed).then(||match req.reason.as_deref() {
                     Some("OOMKilled")=>"Memory limit exceeded",
-                    Some("ImagePullBackOff"|"ErrImagePull")=>"Could not pull worker image",
+                    Some("ImagePullBackOff"|"ErrImagePull"|"ErrImageNeverPull"|"InvalidImageName")=>"Could not pull worker image",
                     Some("Unschedulable"|"FailedScheduling")=>"No capacity to schedule pod",
-                    Some("CreateContainerConfigError")=>"Worker configuration failed",
+                    Some("CreateContainerConfigError"|"CreateContainerError")=>"Worker configuration failed",
+                    Some("start_failed")=>"Worker could not be started",
+                    Some("credential_lost")=>"Worker credential was lost; start the session again",
+                    Some("unsupported_agent")=>"This agent cannot run on a shared computer",
                     _=>"Worker process failed",
                 });
                 diesel::sql_query("UPDATE shared_host_sessions SET phase=$2,failure_reason=$3 WHERE session_id=$1")

@@ -33,6 +33,8 @@ pub enum PodState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservedPod {
     pub name: String,
+    /// The pod's uid, used to make it the owner of its credential.
+    pub uid: Option<String>,
     pub session_id: Uuid,
     pub generation: i64,
     pub state: PodState,
@@ -57,8 +59,8 @@ pub struct Plan {
     pub delete: Vec<String>,
     /// Statuses to report for the generation they describe.
     pub report: Vec<(Uuid, SharedWorkerStatus)>,
-    /// Pods holding a session slot after this pass's deletions, which is
-    /// the `running` count reported to Portal.
+    /// Pods holding a session slot, including terminating ones and this
+    /// pass's creations, which is the `running` count reported to Portal.
     pub live: u32,
 }
 
@@ -103,10 +105,9 @@ pub fn plan(
         }
     }
 
-    let live_pods = pods
-        .iter()
-        .filter(|pod| pod.is_live() && !doomed.contains(pod.name.as_str()))
-        .count();
+    // A pod being deleted keeps its slot until it has actually gone: it may
+    // run for its whole grace period.
+    let live_pods = pods.iter().filter(|pod| pod.is_live()).count();
     let mut live = u32::try_from(live_pods).unwrap_or(u32::MAX);
     let max_sessions = u32::try_from(snapshot.max_sessions.max(0)).unwrap_or(0);
 
@@ -238,6 +239,7 @@ mod tests {
     fn pod(n: u128, generation: i64, state: PodState) -> ObservedPod {
         ObservedPod {
             name: format!("pw-{n}-{generation}"),
+            uid: None,
             session_id: Uuid::from_u128(n),
             generation,
             state,
@@ -306,7 +308,33 @@ mod tests {
         let pods = [pod(9, 1, PodState::Running)];
         let plan = plan(&snapshot(vec![], 4), &pods, &HashMap::new());
         assert_eq!(plan.delete, vec!["pw-9-1".to_string()]);
-        assert_eq!(plan.live, 0);
+        assert_eq!(plan.live, 1);
+    }
+
+    /// A pod being stopped holds its slot through its grace period, so a
+    /// queued session at capacity waits, both in the pass that deletes it and
+    /// while it terminates, and starts only once it has gone.
+    #[test]
+    fn a_terminating_pod_holds_its_slot_at_capacity() {
+        let snap = snapshot(vec![spec(1, 1, false), spec(2, 1, true)], 1);
+        let stopping = plan(&snap, &[pod(1, 1, PodState::Running)], &HashMap::new());
+        assert_eq!(stopping.delete, vec!["pw-1-1".to_string()]);
+        assert!(stopping.create.is_empty());
+        assert_eq!(stopping.live, 1);
+
+        let mut terminating = pod(1, 1, PodState::Running);
+        terminating.deleting = true;
+        let waiting = plan(&snap, &[terminating], &HashMap::new());
+        assert!(waiting.create.is_empty() && waiting.delete.is_empty());
+        assert_eq!(waiting.live, 1);
+        assert_eq!(
+            phases(&waiting),
+            vec![(2, SharedWorkerPhase::Pending, Some("capacity"))]
+        );
+
+        let gone = plan(&snap, &[], &HashMap::new());
+        assert_eq!(gone.create, vec![spec(2, 1, true)]);
+        assert_eq!(gone.live, 1);
     }
 
     /// desired_running=false stops the pod, then reports stopped once it is
