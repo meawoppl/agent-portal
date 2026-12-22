@@ -65,6 +65,14 @@ pub(crate) fn enqueue(
     host: Uuid,
     req: &LaunchRequest,
 ) -> Result<LaunchResponse, AppError> {
+    if !matches!(
+        req.launch.agent_type,
+        shared::AgentType::Claude | shared::AgentType::Codex
+    ) {
+        return Err(AppError::BadRequest(
+            "Shared computers support Claude and Codex sessions",
+        ));
+    }
     if req.launch.working_directory != "/workspace"
         || !req.launch.claude_args.is_empty()
         || req.create_worktree
@@ -225,67 +233,18 @@ struct WorkerRow {
 }
 const WORKERS:&str="SELECT w.session_id,w.generation,w.desired_running,w.resume,w.token_id,s.user_id,s.agent_type,s.session_name FROM shared_host_sessions w JOIN sessions s ON s.id=w.session_id WHERE w.host_id=$1";
 
-/// A mounted worker Secret is immutable for one pod generation. Advance expired
-/// leases under the host lock so the controller replaces that pod before claiming
-/// another credential. A keep-running revocation cannot authorize a replacement.
-fn expire_credentials(
-    conn: &mut PgConnection,
-    host: Uuid,
-    online: &std::collections::HashSet<Uuid>,
-) -> Result<Vec<Uuid>, AppError> {
-    #[derive(QueryableByName)]
-    struct Expired {
-        #[diesel(sql_type=SqlUuid)]
-        session_id: Uuid,
-        #[diesel(sql_type=SqlUuid)]
-        user_id: Uuid,
-        #[diesel(sql_type=SqlUuid)]
-        token_id: Uuid,
-    }
-    let expired=diesel::sql_query("SELECT w.session_id,s.user_id,w.token_id FROM shared_host_sessions w
-            JOIN sessions s ON s.id=w.session_id JOIN proxy_auth_tokens t ON t.id=w.token_id
-            WHERE w.host_id=$1 AND w.desired_running AND t.expires_at <= CURRENT_TIMESTAMP AT TIME ZONE 'UTC' FOR UPDATE OF w")
-        .bind::<SqlUuid,_>(host).load::<Expired>(conn)?;
-    let mut replaced = Vec::new();
-    for e in expired {
-        match super::shared_hosts::authorize_worker_user(conn, e.user_id, host) {
-            Ok(()) => {
-                use crate::schema::proxy_auth_tokens as t;
-                diesel::update(t::table.find(e.token_id))
-                    .set(t::revoked.eq(true))
-                    .execute(conn)?;
-                diesel::sql_query("UPDATE shared_host_sessions SET generation=generation+1,token_id=NULL,resume=true,phase='pending' WHERE session_id=$1").bind::<SqlUuid,_>(e.session_id).execute(conn)?;
-                replaced.push(e.session_id);
-            }
-            Err(AppError::NotFound(_) | AppError::Forbidden) => {
-                if !online.contains(&e.session_id) {
-                    crate::db::session_lifecycle::pause(conn, e.session_id)?;
-                }
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(replaced)
-}
-
 pub async fn reconcile(
     State(state): State<Arc<AppState>>,
     Path(host): Path<Uuid>,
     headers: HeaderMap,
     Json(report): Json<SharedWorkerReconcile>,
 ) -> Result<Json<SharedWorkerSnapshot>, AppError> {
-    let online = state
-        .session_manager
-        .registered_session_keys()
-        .into_iter()
-        .collect();
-    let (snapshot, replaced) = state
+    state
         .with_db(move |conn| {
             conn.transaction(|conn| {
                 super::shared_hosts::authenticate_controller(conn, host, &headers)?;
                 let machine =
                     super::shared_hosts::record_machine_heartbeat(conn, host, report.running)?;
-                let replaced = expire_credentials(conn, host, &online)?;
                 super::shared_dispatch_schedules::reconcile(conn, host)?;
                 let workers = diesel::sql_query(format!(
                     "{WORKERS} AND (w.desired_running OR w.phase='stopping')"
@@ -303,22 +262,15 @@ pub async fn reconcile(
                     session_name: w.session_name,
                 })
                 .collect();
-                Ok((
-                    SharedWorkerSnapshot {
-                        draining: machine.draining,
-                        max_sessions: machine.max_sessions,
-                        restart_generation: machine.restart_generation,
-                        workers,
-                    },
-                    replaced,
-                ))
+                Ok(Json(SharedWorkerSnapshot {
+                    draining: machine.draining,
+                    max_sessions: machine.max_sessions,
+                    restart_generation: machine.restart_generation,
+                    workers,
+                }))
             })
         })
-        .await?;
-    for session in replaced {
-        state.session_manager.disconnect_session(session);
-    }
-    Ok(Json(snapshot))
+        .await
 }
 
 fn locked(
@@ -360,21 +312,23 @@ pub async fn claim(
                         other => other,
                     }
                 })?;
-                let expires_at = if let Some(prior) = w.token_id {
+                if let Some(prior) = w.token_id {
                     t::table
                         .find(prior)
                         .filter(t::session_id.eq(session))
                         .filter(t::token_hash.eq(crate::jwt::hash_token(&req.auth_token)))
-                        .filter(t::expires_at.gt(chrono::Utc::now().naive_utc()))
+                        .filter(
+                            t::expires_at
+                                .is_null()
+                                .or(t::expires_at.gt(chrono::Utc::now().naive_utc())),
+                        )
                         .filter(t::revoked.eq(false))
-                        .select(t::expires_at)
-                        .first::<Option<chrono::NaiveDateTime>>(conn)
+                        .select(t::id)
+                        .first::<Uuid>(conn)
                         .optional()?
-                        .flatten()
                         .ok_or(AppError::Conflict(
                             "This worker generation already has a different or expired credential",
-                        ))?
-                        .and_utc()
+                        ))?;
                 } else {
                     let issued = super::proxy_tokens::issue_shared_worker_token(
                         conn,
@@ -388,13 +342,9 @@ pub async fn claim(
                     .bind::<SqlUuid, _>(session)
                     .bind::<SqlUuid, _>(issued.row_id)
                     .execute(conn)?;
-                    issued
-                        .expires_at
-                        .ok_or(AppError::Internal("Worker credential must expire".into()))?
                 };
                 Ok(Json(SharedWorkerCredential {
                     auth_token: req.auth_token,
-                    expires_at,
                 }))
             })
         })
@@ -502,6 +452,14 @@ mod tests {
         );
         let req = request(h);
         assert!(enqueue(&mut conn, outsider, h, &req).is_err());
+        for agent in [shared::AgentType::Muse, shared::AgentType::Antigravity] {
+            let mut unsupported = req.clone();
+            unsupported.launch.agent_type = agent;
+            assert!(matches!(
+                enqueue(&mut conn, owner, h, &unsupported),
+                Err(AppError::BadRequest(_))
+            ));
+        }
         let mut unsafe_req = req.clone();
         unsafe_req
             .launch

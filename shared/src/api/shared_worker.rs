@@ -33,7 +33,6 @@ pub struct SharedWorkerClaim {
 #[derive(Serialize, Deserialize)]
 pub struct SharedWorkerCredential {
     pub auth_token: String,
-    pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
