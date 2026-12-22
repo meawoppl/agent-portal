@@ -132,8 +132,18 @@ roster; it is the only mapping from Portal user to Secret and workspace.
 
 Each user gets one PersistentVolumeClaim, `portal-ws-<portal-user-id>`, which
 is mounted as `/workspace` (`$HOME`) in each of their sessions. It is created
-on first use and **never deleted by the controller**. Remove it yourself when a
-user leaves.
+on first use and **never deleted by the controller**, including when the user
+loses access or the computer is transferred. Retention is the cluster
+operator's call. To remove a user's data, make sure they have no running
+session, then:
+
+```bash
+kubectl -n agent-portal-workers delete pvc portal-ws-<portal-user-id>
+kubectl -n agent-portal-workers delete secret portal-provider-<portal-user-id> --ignore-not-found
+```
+
+Whether the underlying volume is erased depends on the StorageClass
+`reclaimPolicy`.
 
 With the default `ReadWriteOnce` access mode, a user's concurrent sessions
 are scheduled onto the node that holds their volume. With an RWX
@@ -178,6 +188,17 @@ the computer is idle:
    ```
 
 4. Turn drain off. Workspaces are unaffected throughout.
+
+**Transferring ownership.** Transferring the shared computer in Portal moves
+Portal management authority (audience, grants, capacity, drain) to the new
+owner and invalidates the current enrollment. The controller stops being
+accepted until the new owner enrolls again and the operator swaps the Secret
+and restarts the controller, as in rotation above. A transfer changes nothing
+in the cluster: its administrators keep full infrastructure access, and every
+`portal-ws-<user-id>` PVC and its data stays on that cluster. The new owner
+should agree with the cluster operator on which workspaces to keep. Workspace
+retention and removal are always handled with `kubectl` (see Workspaces), never
+by Portal or the controller.
 
 **Uninstalling.** `kubectl delete -k deploy/kubernetes` deletes the
 namespaces, **including every workspace**. To keep the workspaces, delete only
