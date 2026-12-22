@@ -62,6 +62,7 @@ pub struct SharedHostInfo {
     pub id: Uuid,
     pub name: String,
     pub owner: HostOwner,
+    pub owner_display: String,
     pub audience: HostAudience,
     pub role: HostRole,
     pub access_source: HostAccessSource,
@@ -70,6 +71,8 @@ pub struct SharedHostInfo {
     pub max_sessions: u32,
     pub draining: bool,
     pub can_launch: bool,
+    pub can_manage_access: bool,
+    pub can_control: bool,
     pub ineligible_reason: Option<HostLaunchBlock>,
 }
 
@@ -119,6 +122,12 @@ pub struct SetHostAudience {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SetHostGrant {
+    pub role: HostGrantRole,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GrantHostUser {
+    pub email: String,
     pub role: HostGrantRole,
 }
 
