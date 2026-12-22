@@ -110,11 +110,10 @@ impl Cluster {
     pub async fn launch(&self, template: &WorkerTemplate, spec: &SharedWorkerSpec) -> Result<()> {
         self.ensure_workspace(template, spec.user_id).await?;
         let name = pods::pod_name(spec.session_id, spec.generation);
-        let pod = match self
-            .pods
-            .create(&PostParams::default(), &pods::worker_pod(template, spec))
-            .await
-        {
+        let worker = pods::worker_pod(template, spec).with_context(|| {
+            format!("{:?} sessions can't run on a shared host", spec.agent_type)
+        })?;
+        let pod = match self.pods.create(&PostParams::default(), &worker).await {
             Ok(pod) => pod,
             Err(kube::Error::Api(error)) if error.code == 409 => {
                 self.pods.get(&name).await.context("reading worker pod")?

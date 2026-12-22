@@ -8,14 +8,14 @@ pub struct SharedWorkerReconcile {
     pub controller_version: String,
     pub running: u32,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SharedWorkerSnapshot {
     pub draining: bool,
     pub max_sessions: i32,
     pub workers: Vec<SharedWorkerSpec>,
     pub restart_generation: Option<i64>,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedWorkerSpec {
     pub session_id: Uuid,
     pub user_id: Uuid,
@@ -34,7 +34,7 @@ pub struct SharedWorkerClaim {
 pub struct SharedWorkerCredential {
     pub auth_token: String,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SharedWorkerPhase {
     Pending,
@@ -42,7 +42,7 @@ pub enum SharedWorkerPhase {
     Stopped,
     Failed,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedWorkerStatus {
     pub generation: i64,
     pub status: SharedWorkerPhase,

@@ -126,6 +126,8 @@ pub fn plan(
                 // older pod has gone before starting this generation.
                 if any_pod {
                     None
+                } else if crate::pods::agent_arg(spec.agent_type).is_none() {
+                    Some(failed("unsupported_agent"))
                 } else if snapshot.draining {
                     Some(pending("draining"))
                 } else if live >= max_sessions {
@@ -186,6 +188,15 @@ fn stopped() -> SharedWorkerStatus {
         generation: 0,
         status: SharedWorkerPhase::Stopped,
         reason: None,
+        exit_code: None,
+    }
+}
+
+fn failed(reason: &str) -> SharedWorkerStatus {
+    SharedWorkerStatus {
+        generation: 0,
+        status: SharedWorkerPhase::Failed,
+        reason: Some(reason.to_owned()),
         exit_code: None,
     }
 }
@@ -402,6 +413,20 @@ mod tests {
         assert_eq!(
             phases(&plan),
             vec![(1, SharedWorkerPhase::Pending, Some("capacity"))]
+        );
+    }
+
+    /// Shared hosts run Claude and Codex only; anything else is reported
+    /// failed and never started.
+    #[test]
+    fn unsupported_agents_fail_without_a_pod() {
+        let mut muse = spec(1, 1, true);
+        muse.agent_type = shared::AgentType::Muse;
+        let plan = plan(&snapshot(vec![muse], 4), &[], &HashMap::new());
+        assert!(plan.create.is_empty());
+        assert_eq!(
+            phases(&plan),
+            vec![(1, SharedWorkerPhase::Failed, Some("unsupported_agent"))]
         );
     }
 }

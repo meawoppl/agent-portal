@@ -60,12 +60,13 @@ pub fn provider_secret_name(user_id: Uuid) -> String {
     format!("portal-provider-{user_id}")
 }
 
-fn agent_arg(agent: shared::AgentType) -> &'static str {
+/// The `--agent` value for an agent a shared host may run. Shared hosts run
+/// Claude and Codex only.
+pub fn agent_arg(agent: shared::AgentType) -> Option<&'static str> {
     match agent {
-        shared::AgentType::Claude => "claude",
-        shared::AgentType::Codex => "codex",
-        shared::AgentType::Muse => "muse",
-        shared::AgentType::Antigravity => "antigravity",
+        shared::AgentType::Claude => Some("claude"),
+        shared::AgentType::Codex => Some("codex"),
+        shared::AgentType::Muse | shared::AgentType::Antigravity => None,
     }
 }
 
@@ -132,7 +133,8 @@ pub fn workspace_claim(template: &WorkerTemplate, user_id: Uuid) -> PersistentVo
     serde_json::from_value(claim).expect("static PVC shape")
 }
 
-pub fn worker_pod(template: &WorkerTemplate, spec: &SharedWorkerSpec) -> Pod {
+/// The worker pod, or `None` for an agent shared hosts don't run.
+pub fn worker_pod(template: &WorkerTemplate, spec: &SharedWorkerSpec) -> Option<Pod> {
     let name = pod_name(spec.session_id, spec.generation);
     let session_id = spec.session_id.to_string();
     let mut args = vec![
@@ -140,7 +142,7 @@ pub fn worker_pod(template: &WorkerTemplate, spec: &SharedWorkerSpec) -> Pod {
         "--session-id".to_owned(),
         session_id,
         "--agent".to_owned(),
-        agent_arg(spec.agent_type).to_owned(),
+        agent_arg(spec.agent_type)?.to_owned(),
         "--session-name".to_owned(),
         spec.session_name.clone(),
     ];
@@ -215,7 +217,7 @@ pub fn worker_pod(template: &WorkerTemplate, spec: &SharedWorkerSpec) -> Pod {
             }],
         }});
     }
-    serde_json::from_value(pod).expect("static pod shape")
+    Some(serde_json::from_value(pod).expect("static pod shape"))
 }
 
 #[cfg(test)]
@@ -254,7 +256,8 @@ mod tests {
     #[test]
     fn the_worker_pod_is_locked_down() {
         let pod =
-            serde_json::to_value(worker_pod(&template("ReadWriteOnce"), &spec(false))).unwrap();
+            serde_json::to_value(worker_pod(&template("ReadWriteOnce"), &spec(false)).unwrap())
+                .unwrap();
         let spec = &pod["spec"];
         assert_eq!(spec["automountServiceAccountToken"], false);
         assert_eq!(spec["enableServiceLinks"], false);
@@ -285,7 +288,8 @@ mod tests {
     #[test]
     fn the_worker_pod_mounts_only_its_owners_volumes() {
         let pod =
-            serde_json::to_value(worker_pod(&template("ReadWriteOnce"), &spec(true))).unwrap();
+            serde_json::to_value(worker_pod(&template("ReadWriteOnce"), &spec(true)).unwrap())
+                .unwrap();
         let volumes = &pod["spec"]["volumes"];
         assert_eq!(
             volumes[0]["persistentVolumeClaim"]["claimName"],
@@ -321,7 +325,8 @@ mod tests {
     #[test]
     fn affinity_follows_the_workspace_access_mode() {
         let rwo =
-            serde_json::to_value(worker_pod(&template("ReadWriteOnce"), &spec(false))).unwrap();
+            serde_json::to_value(worker_pod(&template("ReadWriteOnce"), &spec(false)).unwrap())
+                .unwrap();
         let term = &rwo["spec"]["affinity"]["podAffinity"]
             ["requiredDuringSchedulingIgnoredDuringExecution"][0];
         assert_eq!(term["topologyKey"], "kubernetes.io/hostname");
@@ -330,7 +335,8 @@ mod tests {
             "00000000-0000-0000-0000-000000000002"
         );
         let rwx =
-            serde_json::to_value(worker_pod(&template("ReadWriteMany"), &spec(false))).unwrap();
+            serde_json::to_value(worker_pod(&template("ReadWriteMany"), &spec(false)).unwrap())
+                .unwrap();
         assert!(rwx["spec"].get("affinity").is_none());
     }
 

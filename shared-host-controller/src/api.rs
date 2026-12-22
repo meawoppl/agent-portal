@@ -16,90 +16,17 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
+pub use shared::api::shared_hosts::{EnrollSharedHost, EnrolledSharedHost};
+pub use shared::api::{
+    SharedWorkerClaim, SharedWorkerCredential, SharedWorkerPhase, SharedWorkerReconcile,
+    SharedWorkerSnapshot, SharedWorkerSpec, SharedWorkerStatus,
+};
 use uuid::Uuid;
 
-/// Reconcile request: what this controller observes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SharedWorkerReconcile {
-    pub controller_version: String,
-    pub running: u32,
-}
-
-/// Reconcile response: the host's policy and every session assigned to it.
-/// A session missing from `workers` must not run here.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SharedWorkerSnapshot {
-    pub draining: bool,
-    pub max_sessions: i32,
-    pub workers: Vec<SharedWorkerSpec>,
-    /// Bumped by an owner or manager to ask the controller to reinitialize.
-    /// Acknowledged once done; workers are not touched.
-    #[serde(default)]
-    pub restart_generation: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SharedWorkerSpec {
-    pub session_id: Uuid,
-    pub user_id: Uuid,
-    pub generation: i64,
-    pub agent_type: shared::AgentType,
-    pub desired_running: bool,
-    pub resume: bool,
-    pub session_name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SharedWorkerClaim {
-    pub generation: i64,
-    /// The candidate the controller stored for this generation. Re-sending
-    /// it is idempotent; a different token for the same generation is 409.
-    pub auth_token: String,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct SharedWorkerCredential {
-    pub auth_token: String,
-    /// RFC 3339 UTC. Portal replaces the worker with a new generation
-    /// before this.
-    pub expires_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Asks Portal to record that the controller reinitialized.
+#[derive(Debug, Serialize, Deserialize)]
 pub struct AcknowledgeHostRestart {
     pub generation: i64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SharedWorkerPhase {
-    Pending,
-    Running,
-    Stopped,
-    Failed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SharedWorkerStatus {
-    pub generation: i64,
-    pub status: SharedWorkerPhase,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exit_code: Option<i32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EnrollSharedHost {
-    pub code: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub controller_version: Option<String>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct EnrolledSharedHost {
-    pub host_id: Uuid,
-    pub machine_token: String,
 }
 
 /// Outcome of a per-session call Portal may refuse.
@@ -307,7 +234,7 @@ mod tests {
                 exit_code: None,
             })
             .unwrap(),
-            json!({"generation": 1, "status": "running"})
+            json!({"generation": 1, "status": "running", "reason": null, "exit_code": null})
         );
     }
 
