@@ -30,6 +30,8 @@ mod session_plugins;
 mod session_spawn;
 mod summarize;
 mod work_queue;
+// Worker pods run Linux; the worker relies on Unix signals.
+#[cfg(unix)]
 mod worker;
 mod worktree;
 
@@ -228,6 +230,7 @@ enum Command {
     Seppuku,
     /// Run exactly one session with a session-scoped credential, then exit.
     /// The entrypoint of a shared-host worker pod; not for interactive use.
+    #[cfg(unix)]
     #[command(hide = true)]
     Worker(worker::WorkerArgs),
 }
@@ -666,6 +669,7 @@ async fn main() -> anyhow::Result<()> {
         Some(Command::Secret { action }) => {
             return secret::run(action, args.backend_url, args.dev).await;
         }
+        #[cfg(unix)]
         Some(Command::Worker(worker_args)) => {
             let code = worker::run(worker_args).await?;
             std::process::exit(code);
@@ -991,7 +995,7 @@ async fn cmd_update() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod worker_argv_tests {
     use super::{Args, Command};
     use clap::Parser;
