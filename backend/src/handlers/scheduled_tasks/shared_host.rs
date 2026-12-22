@@ -13,9 +13,14 @@ pub(super) fn target(hostname: &str) -> Result<Option<Uuid>, AppError> {
         .transpose()
 }
 
-pub(super) fn validate(task: &ScheduledTask) -> Result<(), AppError> {
+fn validate(task: &ScheduledTask) -> Result<(), AppError> {
     if target(&task.hostname)?.is_none() {
         return Ok(());
+    }
+    if !matches!(task.agent_type.as_str(), "claude" | "codex") {
+        return Err(AppError::BadRequest(
+            "Shared schedules support Claude and Codex",
+        ));
     }
     if task.session_mode != "fresh"
         || task.working_directory != "/workspace"
@@ -29,6 +34,20 @@ pub(super) fn validate(task: &ScheduledTask) -> Result<(), AppError> {
     task.timezone
         .parse::<chrono_tz::Tz>()
         .map_err(|_| AppError::BadRequest("Invalid time zone"))?;
+    Ok(())
+}
+
+/// Configuration never reserves capacity. Re-check the grant at execution too.
+pub(super) fn validate_configuration(
+    conn: &mut PgConnection,
+    task: &ScheduledTask,
+) -> Result<(), AppError> {
+    validate(task)?;
+    if task.enabled {
+        if let Some(host) = target(&task.hostname)? {
+            crate::handlers::shared_hosts::authorize_worker_user(conn, task.user_id, host)?;
+        }
+    }
     Ok(())
 }
 
