@@ -84,13 +84,11 @@ pub(crate) fn enqueue(
         ));
     }
     let id = Uuid::new_v4();
-    let name = req
-        .name
-        .as_deref()
-        .or(req.launch.session_name.as_deref())
-        .and_then(shared::strings::trimmed_non_blank)
-        .unwrap_or("Workspace")
-        .to_owned();
+    let name = shared::strings::trimmed_non_blank(
+        req.name.as_deref().or(req.launch.session_name.as_deref()),
+    )
+    .unwrap_or("Workspace")
+    .to_owned();
     conn.transaction::<_, AppError, _>(|conn| {
         let admission = super::shared_hosts::authorize_launch(conn, user, host)?;
         ensure_capacity(conn, host, admission.max_sessions)?;
