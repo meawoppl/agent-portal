@@ -608,19 +608,17 @@ pub(super) fn offer_transfer(
             "Recipient already owns this shared host",
         ));
     }
-    match recipient {
-        HostOwner::User { id } if active_user(conn, id)? => (),
-        HostOwner::Organization { id }
-            if org::table
-                .find(id)
-                .select(org::id)
-                .first::<Uuid>(conn)
-                .optional()?
-                .is_some() =>
-        {
-            ()
-        }
-        _ => return Err(AppError::NotFound("Transfer recipient not found")),
+    let recipient_exists = match recipient {
+        HostOwner::User { id } => active_user(conn, id)?,
+        HostOwner::Organization { id } => org::table
+            .find(id)
+            .select(org::id)
+            .first::<Uuid>(conn)
+            .optional()?
+            .is_some(),
+    };
+    if !recipient_exists {
+        return Err(AppError::NotFound("Transfer recipient not found"));
     }
     let (user, organization) = owner_columns(recipient);
     let offer = Uuid::new_v4();
