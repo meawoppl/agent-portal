@@ -42,12 +42,32 @@ pub struct PortalClient {
 pub fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
-        .user_agent(concat!(
-            "agent-portal-controller/",
-            env!("CARGO_PKG_VERSION")
-        ))
+        .user_agent(user_agent())
         .build()
         .context("building HTTP client")
+}
+
+/// The release version Portal records for this controller.
+fn controller_version() -> &'static str {
+    crate::BUILD_INFO.version
+}
+
+fn user_agent() -> String {
+    format!("agent-portal-controller/{}", controller_version())
+}
+
+fn enroll_request(code: &str) -> EnrollSharedHost {
+    EnrollSharedHost {
+        code: code.to_owned(),
+        controller_version: Some(controller_version().to_owned()),
+    }
+}
+
+fn reconcile_request(running: u32) -> SharedWorkerReconcile {
+    SharedWorkerReconcile {
+        controller_version: controller_version().to_owned(),
+        running,
+    }
 }
 
 /// Exchange a one-time enrollment code. 401 means the code is invalid,
@@ -63,10 +83,7 @@ pub async fn enroll(
     );
     let response = http
         .post(url)
-        .json(&EnrollSharedHost {
-            code: code.to_owned(),
-            controller_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        })
+        .json(&enroll_request(code))
         .send()
         .await
         .context("enrollment request")?;
@@ -97,10 +114,7 @@ impl PortalClient {
     }
 
     pub async fn reconcile(&self, running: u32) -> Result<SharedWorkerSnapshot> {
-        let body = SharedWorkerReconcile {
-            controller_version: env!("CARGO_PKG_VERSION").to_owned(),
-            running,
-        };
+        let body = reconcile_request(running);
         let response = self
             .http
             .post(self.url("reconcile"))
@@ -194,6 +208,30 @@ fn refusal(status: StatusCode) -> Option<Refusal> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Portal records the release version (the published image tag), not
+    /// the Cargo.toml package version, at enrollment, on every reconcile and
+    /// in the User-Agent.
+    #[test]
+    fn portal_sees_the_release_version_not_the_package_version() {
+        let release = env!("PORTAL_VERSION");
+        assert_eq!(controller_version(), release);
+        assert_eq!(reconcile_request(2).controller_version, release);
+        assert_eq!(
+            enroll_request("code").controller_version.as_deref(),
+            Some(release)
+        );
+        assert_eq!(user_agent(), format!("agent-portal-controller/{release}"));
+        // The release patch is the commit count; only a build without git
+        // history falls back to the package placeholder.
+        if crate::BUILD_INFO.git_hash != "unknown" {
+            assert_ne!(
+                release,
+                env!("CARGO_PKG_VERSION"),
+                "built from git, so the reported version must be the release, not the package"
+            );
+        }
+    }
 
     /// The wire shapes agreed with the dispatch owner.
     #[test]
