@@ -591,6 +591,12 @@ impl TransferOffer {
     }
 }
 
+// Serialize recipient membership with offer creation and acceptance. Organization
+// membership edits acquire this lock before any shared-host locks.
+fn lock_organization(conn: &mut PgConnection) -> QueryResult<Uuid> {
+    org::table.select(org::id).for_update().first(conn)
+}
+
 pub(super) fn offer_transfer(
     conn: &mut PgConnection,
     host: &Host,
@@ -643,6 +649,7 @@ async fn transfer(
     let updates = state
         .with_db(move |conn| {
             conn.transaction::<_, AppError, _>(|conn| {
+                lock_organization(conn)?;
                 let host = owned(conn, id, actor)?;
                 offer_transfer(conn, &host, actor, request.to)?;
                 let users = match request.to {
@@ -761,6 +768,7 @@ async fn accept_transfer(
     let updates = state
         .with_db(move |conn| {
             conn.transaction::<_, AppError, _>(|conn| {
+                lock_organization(conn)?;
                 let host = locked_host(conn, id)?;
                 let old = roster(conn, &host)?;
                 transfer_owner(conn, &host, actor, request.offer_id)?;
@@ -1021,10 +1029,7 @@ async fn edit_org(
                 if !platform_admin(conn, actor)? {
                     return Err(AppError::Forbidden);
                 }
-                let organization = org::table
-                    .select(org::id)
-                    .for_update()
-                    .first::<Uuid>(conn)?;
+                let organization = lock_organization(conn)?;
                 let hosts = hosts::table
                     .filter(hosts::organization_id.eq(organization))
                     .order(hosts::id)
