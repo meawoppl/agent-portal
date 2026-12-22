@@ -77,7 +77,12 @@ pub(super) fn finish_session(
     Ok(())
 }
 
-pub(super) fn reconcile(conn: &mut PgConnection, host: Uuid) -> QueryResult<()> {
+pub(super) fn reconcile(
+    conn: &mut PgConnection,
+    host: Uuid,
+    manager: &crate::handlers::websocket::SessionManager,
+) -> QueryResult<Vec<(Uuid, u64)>> {
+    let mut stopped = Vec::new();
     let active = diesel::sql_query(format!(
         "{ACTIVE} AND w.host_id=$1 AND w.desired_running FOR UPDATE OF w"
     ))
@@ -98,8 +103,11 @@ pub(super) fn reconcile(conn: &mut PgConnection, host: Uuid) -> QueryResult<()> 
                 ScheduledRunOutcome::Finished
             }
         };
+        if let Some(generation) = manager.current_connection_gen(&r.session_id) {
+            stopped.push((r.session_id, generation));
+        }
         r.close(conn, outcome, None)?;
         crate::db::session_lifecycle::pause(conn, r.session_id)?;
     }
-    Ok(())
+    Ok(stopped)
 }

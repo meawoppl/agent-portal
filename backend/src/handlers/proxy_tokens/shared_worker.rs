@@ -38,8 +38,14 @@ pub(crate) fn issue_shared_worker_token(
             proxy_auth_tokens::token_hash.eq(hash_token(&token)),
             proxy_auth_tokens::expires_at.eq(None::<chrono::NaiveDateTime>),
         ))
+        .on_conflict(proxy_auth_tokens::token_hash)
+        .do_nothing()
         .returning(proxy_auth_tokens::id)
-        .get_result(conn)?;
+        .get_result(conn)
+        .optional()?
+        .ok_or(AppError::Conflict(
+            "This worker credential is already bound to another generation",
+        ))?;
     Ok(IssuedProxyToken {
         row_id,
         token,

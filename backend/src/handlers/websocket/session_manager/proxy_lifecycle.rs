@@ -167,6 +167,21 @@ impl SessionManager {
         )
     }
 
+    /// Terminate only the proxy present when an authorized shared-host stop
+    /// was committed. A subsequent registration belongs to a new execution.
+    pub(crate) fn terminate_shared_proxy(&self, session: Uuid, generation: u64) {
+        let sender = self
+            .sessions
+            .get(&session)
+            .filter(|connection| connection.gen == generation)
+            .map(|connection| connection.sender.clone());
+        if let Some(sender) = sender {
+            let _ = sender.send(ServerToProxy::SessionTerminated {
+                reason: "Shared host workload stopped".into(),
+            });
+        }
+    }
+
     /// Return the set of session keys that currently have a registered proxy connection.
     pub fn registered_session_keys(&self) -> Vec<uuid::Uuid> {
         self.sessions.iter().map(|r| r.key().as_uuid()).collect()

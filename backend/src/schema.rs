@@ -803,6 +803,29 @@ diesel::table! {
 }
 
 diesel::table! {
+    shared_host_grants (host_id, user_id) {
+        host_id -> Uuid,
+        user_id -> Uuid,
+        role -> Text,
+    }
+}
+
+diesel::table! {
+    shared_host_org_members (organization_id, user_id) {
+        organization_id -> Uuid,
+        user_id -> Uuid,
+        role -> Text,
+    }
+}
+
+diesel::table! {
+    shared_host_organization (id) {
+        id -> Uuid,
+        name -> Text,
+    }
+}
+
+diesel::table! {
     shared_host_sessions (session_id) {
         session_id -> Uuid,
         host_id -> Uuid,
@@ -812,6 +835,26 @@ diesel::table! {
         token_id -> Nullable<Uuid>,
         phase -> Text,
         failure_reason -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    shared_hosts (id) {
+        id -> Uuid,
+        name -> Text,
+        owner_user_id -> Nullable<Uuid>,
+        organization_id -> Nullable<Uuid>,
+        audience -> Text,
+        max_sessions -> Int4,
+        draining -> Bool,
+        machine_token_hash -> Nullable<Text>,
+        enrollment_code_hash -> Nullable<Text>,
+        enrollment_expires_at -> Nullable<Timestamptz>,
+        last_seen_at -> Nullable<Timestamptz>,
+        controller_version -> Nullable<Text>,
+        observed_running -> Nullable<Int4>,
+        restart_generation -> Int8,
+        restart_ack_generation -> Int8,
     }
 }
 
@@ -997,8 +1040,15 @@ diesel::joinable!(session_members -> users (user_id));
 diesel::joinable!(session_retention_queue -> sessions (session_id));
 diesel::joinable!(session_spawn_policies -> sessions (session_id));
 diesel::joinable!(sessions -> users (user_id));
+diesel::joinable!(shared_host_grants -> shared_hosts (host_id));
+diesel::joinable!(shared_host_grants -> users (user_id));
+diesel::joinable!(shared_host_org_members -> shared_host_organization (organization_id));
+diesel::joinable!(shared_host_org_members -> users (user_id));
 diesel::joinable!(shared_host_sessions -> proxy_auth_tokens (token_id));
 diesel::joinable!(shared_host_sessions -> sessions (session_id));
+diesel::joinable!(shared_host_sessions -> shared_hosts (host_id));
+diesel::joinable!(shared_hosts -> shared_host_organization (organization_id));
+diesel::joinable!(shared_hosts -> users (owner_user_id));
 diesel::joinable!(turn_metrics -> messages (user_message_id));
 diesel::joinable!(turn_metrics -> sessions (session_id));
 diesel::joinable!(turn_metrics -> users (user_id));
@@ -1064,7 +1114,11 @@ diesel::allow_tables_to_appear_in_same_query!(
     session_spawn_policies,
     session_spawn_requests,
     sessions,
+    shared_host_grants,
+    shared_host_org_members,
+    shared_host_organization,
     shared_host_sessions,
+    shared_hosts,
     turn_metrics,
     user_identities,
     users,
