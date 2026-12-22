@@ -41,6 +41,7 @@ pub mod session_imports;
 pub mod session_restore;
 pub mod session_spawn;
 pub mod sessions;
+pub(crate) mod shared_hosts;
 pub mod stt;
 pub mod turn_metrics;
 pub mod websocket;

@@ -5,4 +5,3 @@ ALTER TABLE shared_hosts
     DROP COLUMN observed_running,
     DROP COLUMN controller_version;
 
-ALTER TABLE shared_host_sessions DROP CONSTRAINT shared_host_sessions_host_fkey;
