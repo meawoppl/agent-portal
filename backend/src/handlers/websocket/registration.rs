@@ -118,6 +118,37 @@ pub fn register_or_update_session(
 
     use crate::schema::sessions;
 
+    // A shared assignment is controlled by its generation-specific worker.
+    // Even an ordinary personal launcher of the same owner cannot take it over.
+    let worker = params
+        .auth_token
+        .is_some_and(|token| token.starts_with(crate::handlers::proxy_tokens::WORKER_PREFIX));
+    use crate::schema::shared_host_sessions as assignments;
+    let assigned = assignments::table
+        .find(params.claude_session_id)
+        .select(assignments::session_id)
+        .first::<Uuid>(&mut conn)
+        .optional();
+    match assigned {
+        Ok(assignment) if assignment.is_some() == worker => {}
+        other => {
+            return RegistrationResult {
+                success: false,
+                session_id: None,
+                owner_id: None,
+                error: Some(
+                    if other.is_err() {
+                        TRANSIENT_REGISTRATION_ERROR
+                    } else {
+                        SESSION_NOT_FOUND_ERROR
+                    }
+                    .into(),
+                ),
+                retryable: other.is_err(),
+            }
+        }
+    }
+
     // If this session replaces a previous one, mark the old session — but
     // only if the requesting user is authorized for the old session.
     // Without this check, a valid-token-holding user could mark *anyone's*
@@ -187,7 +218,7 @@ pub fn register_or_update_session(
         }
 
         // A concurrent stop or replacement must win over a late proxy reconnect.
-        let reattach = RegistrationReattach {
+        let mut reattach = RegistrationReattach {
             allow_paused_override: bound_session.is_none(),
             working_directory: params.working_directory,
             git_branch: params.git_branch.as_deref(),
@@ -197,6 +228,14 @@ pub fn register_or_update_session(
             launcher_id: params.launcher_id,
             claude_args: params.claude_args,
         };
+        if worker {
+            // The pod can report git/client metadata. Routing and launch inputs
+            // come from the authorized reservation, including on resume.
+            reattach.working_directory = &existing_session.working_directory;
+            reattach.hostname = &existing_session.hostname;
+            reattach.launcher_id = existing_session.launcher_id;
+            reattach.claude_args = &existing_session.claude_args.0;
+        }
         match session_lifecycle::activate_on_registration(&mut conn, existing_session.id, &reattach)
         {
             Ok(0) => RegistrationResult {
