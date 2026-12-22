@@ -189,4 +189,52 @@ mod tests {
             0
         );
     }
+    #[tokio::test]
+    async fn successful_firing_records_one_worker_one_run_and_one_input() {
+        use crate::schema::{pending_inputs, scheduled_task_runs};
+        use crate::test_support::{insert_user, shared_pool, test_app_state};
+        let Some(pool) = shared_pool() else { return };
+        let state = test_app_state(pool.clone());
+        let mut conn = pool.get().unwrap();
+        let owner = insert_user(&mut conn, "shared-schedule-positive").id;
+        let host = Uuid::new_v4();
+        diesel::sql_query("INSERT INTO shared_hosts (id,name,owner_user_id,max_sessions,machine_token_hash,last_seen_at) VALUES ($1,'schedule fixture',$2,1,$3,now())")
+            .bind::<diesel::sql_types::Uuid,_>(host).bind::<diesel::sql_types::Uuid,_>(owner).bind::<diesel::sql_types::Text,_>(host.to_string()).execute(&mut conn).unwrap();
+        let task = diesel::insert_into(scheduled_tasks::table)
+            .values((
+                scheduled_tasks::user_id.eq(owner),
+                scheduled_tasks::name.eq("Test"),
+                scheduled_tasks::cron_expression.eq("* * * * *"),
+                scheduled_tasks::hostname.eq(format!("shared/{host}")),
+                scheduled_tasks::working_directory.eq("/workspace"),
+                scheduled_tasks::prompt.eq("Run daily checks"),
+            ))
+            .returning(scheduled_tasks::id)
+            .get_result(&mut conn)
+            .unwrap();
+        fire(&mut conn, &state, owner, task, false).unwrap();
+        // At capacity the next manual attempt must roll back without creating a second session.
+        assert!(fire(&mut conn, &state, owner, task, false).is_err());
+        let session = sessions::table
+            .filter(sessions::scheduled_task_id.eq(task))
+            .select(sessions::id)
+            .get_result::<Uuid>(&mut conn)
+            .unwrap();
+        assert_eq!(
+            scheduled_task_runs::table
+                .filter(scheduled_task_runs::task_id.eq(task))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            pending_inputs::table
+                .filter(pending_inputs::session_id.eq(session))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            1
+        );
+    }
 }
