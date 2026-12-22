@@ -31,15 +31,14 @@ pub(super) fn is_shared_host(conn: &mut PgConnection, host: Uuid) -> QueryResult
         .map(|row| row.is_some())
 }
 
-fn admit(conn: &mut PgConnection, user: Uuid, host: Uuid) -> Result<(), AppError> {
-    let admission = super::shared_hosts::authorize_launch(conn, user, host)?;
+fn ensure_capacity(conn: &mut PgConnection, host: Uuid, max_sessions: i32) -> Result<(), AppError> {
     let count = diesel::sql_query(
         "SELECT count(*) AS n FROM shared_host_sessions WHERE host_id=$1 AND (desired_running OR phase='stopping')",
     )
     .bind::<SqlUuid, _>(host)
     .get_result::<Count>(conn)?
     .n;
-    if count >= i64::from(admission.max_sessions) {
+    if count >= i64::from(max_sessions) {
         return Err(AppError::Conflict("Shared computer is at capacity"));
     }
     Ok(())
@@ -66,6 +65,14 @@ pub(crate) fn enqueue(
     host: Uuid,
     req: &LaunchRequest,
 ) -> Result<LaunchResponse, AppError> {
+    if !matches!(
+        req.launch.agent_type,
+        shared::AgentType::Claude | shared::AgentType::Codex
+    ) {
+        return Err(AppError::BadRequest(
+            "Shared computers support Claude and Codex sessions",
+        ));
+    }
     if req.launch.working_directory != "/workspace"
         || !req.launch.claude_args.is_empty()
         || req.create_worktree
@@ -85,7 +92,8 @@ pub(crate) fn enqueue(
         .unwrap_or("Workspace")
         .to_owned();
     conn.transaction::<_, AppError, _>(|conn| {
-        admit(conn, user, host)?;
+        let admission = super::shared_hosts::authorize_launch(conn, user, host)?;
+        ensure_capacity(conn, host, admission.max_sessions)?;
         create_desired_session(
             conn,
             DesiredSessionDraft {
@@ -117,14 +125,40 @@ pub(crate) fn enqueue(
 }
 
 pub(crate) fn stop(conn: &mut PgConnection, session: Uuid) -> QueryResult<usize> {
+    use crate::schema::{proxy_auth_tokens as tokens, shared_host_sessions as workers};
+    let worker = workers::table
+        .find(session)
+        .filter(workers::desired_running.eq(true))
+        .select(workers::token_id)
+        .for_update()
+        .first::<Option<Uuid>>(conn)
+        .optional()?;
+    let Some(prior) = worker else {
+        return Ok(0);
+    };
     super::shared_dispatch_schedules::finish_session(
         conn,
         session,
         shared::api::ScheduledRunOutcome::Cancelled,
         None,
     )?;
-    diesel::sql_query("UPDATE proxy_auth_tokens SET revoked=true WHERE id=(SELECT token_id FROM shared_host_sessions WHERE session_id=$1 FOR UPDATE)").bind::<SqlUuid,_>(session).execute(conn)?;
-    diesel::sql_query("UPDATE shared_host_sessions SET phase=CASE WHEN token_id IS NULL THEN 'stopped' ELSE 'stopping' END,desired_running=false,generation=generation+1,token_id=NULL WHERE session_id=$1 AND desired_running").bind::<SqlUuid,_>(session).execute(conn)
+    if let Some(id) = prior {
+        diesel::update(tokens::table.find(id))
+            .set(tokens::revoked.eq(true))
+            .execute(conn)?;
+    }
+    diesel::update(workers::table.find(session))
+        .set((
+            workers::phase.eq(if prior.is_some() {
+                "stopping"
+            } else {
+                "stopped"
+            }),
+            workers::desired_running.eq(false),
+            workers::generation.eq(workers::generation + 1),
+            workers::token_id.eq(None::<Uuid>),
+        ))
+        .execute(conn)
 }
 
 pub(super) fn resume(
@@ -138,19 +172,33 @@ pub(super) fn resume(
             .get_result::<Host>(conn)
             .optional()?;
     let Some(host) = host else { return Ok(false) };
+    use crate::schema::shared_host_sessions as workers;
     conn.transaction::<_, AppError, _>(|conn| {
-        if actor != session.user_id { return Err(AppError::Forbidden); }
-        // Take the host before the worker and its session, as in reconcile/stop.
-        super::shared_hosts::authorize_launch(conn, actor, host.id)?;
-        let current = diesel::sql_query("SELECT count(*) AS n FROM shared_host_sessions WHERE session_id=$1 AND desired_running")
-            .bind::<SqlUuid,_>(session.id).get_result::<Count>(conn)?;
-        if current.n != 0 {return Ok(true);}
-        admit(conn, actor, host.id)?;
-        if crate::db::session_lifecycle::resume(conn,session.id)? == 0 {
+        if actor != session.user_id {
+            return Err(AppError::Forbidden);
+        }
+        let admission = super::shared_hosts::authorize_launch(conn, actor, host.id)?;
+        let active = workers::table
+            .find(session.id)
+            .select(workers::desired_running)
+            .for_update()
+            .first::<bool>(conn)?;
+        if active {
+            return Ok(true);
+        }
+        ensure_capacity(conn, host.id, admission.max_sessions)?;
+        if crate::db::session_lifecycle::resume(conn, session.id)? == 0 {
             return Err(AppError::Conflict("Session has been replaced"));
         }
-        diesel::sql_query("UPDATE shared_host_sessions SET phase='pending',failure_reason=NULL,desired_running=true,resume=true,generation=generation+1 WHERE session_id=$1")
-            .bind::<SqlUuid,_>(session.id).execute(conn)?;
+        diesel::update(workers::table.find(session.id))
+            .set((
+                workers::phase.eq("pending"),
+                workers::failure_reason.eq(None::<String>),
+                workers::desired_running.eq(true),
+                workers::resume.eq(true),
+                workers::generation.eq(workers::generation + 1),
+            ))
+            .execute(conn)?;
         Ok(true)
     })
 }
@@ -185,67 +233,22 @@ struct WorkerRow {
 }
 const WORKERS:&str="SELECT w.session_id,w.generation,w.desired_running,w.resume,w.token_id,s.user_id,s.agent_type,s.session_name FROM shared_host_sessions w JOIN sessions s ON s.id=w.session_id WHERE w.host_id=$1";
 
-/// A mounted worker Secret is immutable for one pod generation. Advance expired
-/// leases under the host lock so the controller replaces that pod before claiming
-/// another credential. A keep-running revocation cannot authorize a replacement.
-fn expire_credentials(
-    conn: &mut PgConnection,
-    host: Uuid,
-    online: &std::collections::HashSet<Uuid>,
-) -> Result<Vec<Uuid>, AppError> {
-    #[derive(QueryableByName)]
-    struct Expired {
-        #[diesel(sql_type=SqlUuid)]
-        session_id: Uuid,
-        #[diesel(sql_type=SqlUuid)]
-        user_id: Uuid,
-        #[diesel(sql_type=SqlUuid)]
-        token_id: Uuid,
-    }
-    let expired=diesel::sql_query("SELECT w.session_id,s.user_id,w.token_id FROM shared_host_sessions w
-            JOIN sessions s ON s.id=w.session_id JOIN proxy_auth_tokens t ON t.id=w.token_id
-            WHERE w.host_id=$1 AND w.desired_running AND t.expires_at <= CURRENT_TIMESTAMP AT TIME ZONE 'UTC' FOR UPDATE OF w")
-        .bind::<SqlUuid,_>(host).load::<Expired>(conn)?;
-    let mut replaced = Vec::new();
-    for e in expired {
-        match super::shared_hosts::authorize_worker_user(conn, e.user_id, host) {
-            Ok(()) => {
-                use crate::schema::proxy_auth_tokens as t;
-                diesel::update(t::table.find(e.token_id))
-                    .set(t::revoked.eq(true))
-                    .execute(conn)?;
-                diesel::sql_query("UPDATE shared_host_sessions SET generation=generation+1,token_id=NULL,resume=true,phase='pending' WHERE session_id=$1").bind::<SqlUuid,_>(e.session_id).execute(conn)?;
-                replaced.push(e.session_id);
-            }
-            Err(AppError::NotFound(_) | AppError::Forbidden) => {
-                if !online.contains(&e.session_id) {
-                    crate::db::session_lifecycle::pause(conn, e.session_id)?;
-                }
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(replaced)
-}
-
 pub async fn reconcile(
     State(state): State<Arc<AppState>>,
     Path(host): Path<Uuid>,
     headers: HeaderMap,
     Json(report): Json<SharedWorkerReconcile>,
 ) -> Result<Json<SharedWorkerSnapshot>, AppError> {
-    let online = state
-        .session_manager
-        .registered_session_keys()
-        .into_iter()
-        .collect();
-    let (snapshot, replaced) = state
+    state
         .with_db(move |conn| {
             conn.transaction(|conn| {
                 super::shared_hosts::authenticate_controller(conn, host, &headers)?;
-                let machine =
-                    super::shared_hosts::record_machine_heartbeat(conn, host, report.running)?;
-                let replaced = expire_credentials(conn, host, &online)?;
+                let machine = super::shared_hosts::record_machine_heartbeat(
+                    conn,
+                    host,
+                    &report.controller_version,
+                    report.running,
+                )?;
                 super::shared_dispatch_schedules::reconcile(conn, host)?;
                 let workers = diesel::sql_query(format!(
                     "{WORKERS} AND (w.desired_running OR w.phase='stopping')"
@@ -263,22 +266,15 @@ pub async fn reconcile(
                     session_name: w.session_name,
                 })
                 .collect();
-                Ok((
-                    SharedWorkerSnapshot {
-                        draining: machine.draining,
-                        max_sessions: machine.max_sessions,
-                        restart_generation: machine.restart_generation,
-                        workers,
-                    },
-                    replaced,
-                ))
+                Ok(Json(SharedWorkerSnapshot {
+                    draining: machine.draining,
+                    max_sessions: machine.max_sessions,
+                    restart_generation: machine.restart_generation,
+                    workers,
+                }))
             })
         })
-        .await?;
-    for session in replaced {
-        state.session_manager.disconnect_session(session);
-    }
-    Ok(Json(snapshot))
+        .await
 }
 
 fn locked(
@@ -320,21 +316,23 @@ pub async fn claim(
                         other => other,
                     }
                 })?;
-                let expires_at = if let Some(prior) = w.token_id {
+                if let Some(prior) = w.token_id {
                     t::table
                         .find(prior)
                         .filter(t::session_id.eq(session))
                         .filter(t::token_hash.eq(crate::jwt::hash_token(&req.auth_token)))
-                        .filter(t::expires_at.gt(chrono::Utc::now().naive_utc()))
+                        .filter(
+                            t::expires_at
+                                .is_null()
+                                .or(t::expires_at.gt(chrono::Utc::now().naive_utc())),
+                        )
                         .filter(t::revoked.eq(false))
-                        .select(t::expires_at)
-                        .first::<Option<chrono::NaiveDateTime>>(conn)
+                        .select(t::id)
+                        .first::<Uuid>(conn)
                         .optional()?
-                        .flatten()
                         .ok_or(AppError::Conflict(
                             "This worker generation already has a different or expired credential",
-                        ))?
-                        .and_utc()
+                        ))?;
                 } else {
                     let issued = super::proxy_tokens::issue_shared_worker_token(
                         conn,
@@ -348,13 +346,9 @@ pub async fn claim(
                     .bind::<SqlUuid, _>(session)
                     .bind::<SqlUuid, _>(issued.row_id)
                     .execute(conn)?;
-                    issued
-                        .expires_at
-                        .ok_or(AppError::Internal("Worker credential must expire".into()))?
                 };
                 Ok(Json(SharedWorkerCredential {
                     auth_token: req.auth_token,
-                    expires_at,
                 }))
             })
         })
@@ -462,6 +456,14 @@ mod tests {
         );
         let req = request(h);
         assert!(enqueue(&mut conn, outsider, h, &req).is_err());
+        for agent in [shared::AgentType::Muse, shared::AgentType::Antigravity] {
+            let mut unsupported = req.clone();
+            unsupported.launch.agent_type = agent;
+            assert!(matches!(
+                enqueue(&mut conn, owner, h, &unsupported),
+                Err(AppError::BadRequest(_))
+            ));
+        }
         let mut unsafe_req = req.clone();
         unsafe_req
             .launch
