@@ -346,6 +346,7 @@ async fn access(
                     HostGrantRole::Member
                 };
                 view.grants.push(HostGrantInfo {
+                    remaining_access_source: remaining_access_source(conn, &host, principal.id)?,
                     running_sessions: running.get(&principal.id).copied().unwrap_or_default(),
                     principal,
                     role,
@@ -541,6 +542,7 @@ async fn grant_email(
                     let users = previous.into_keys().chain(updated.into_keys()).collect();
                     Ok((
                         HostGrantInfo {
+                            remaining_access_source: remaining_access_source(conn, &host, *user)?,
                             principal,
                             role: request.role,
                             running_sessions: running,

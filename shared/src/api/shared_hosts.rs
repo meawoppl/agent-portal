@@ -89,6 +89,9 @@ pub struct HostGrantInfo {
     pub principal: HostPrincipal,
     pub role: HostGrantRole,
     pub running_sessions: u32,
+    /// Effective access that would survive removal of this direct grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_access_source: Option<HostAccessSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

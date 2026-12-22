@@ -158,6 +158,23 @@ fn effective_access(
     host: &Host,
     user: Uuid,
 ) -> QueryResult<Option<Effective>> {
+    resolve_access(conn, host, user, true)
+}
+
+fn remaining_access_source(
+    conn: &mut PgConnection,
+    host: &Host,
+    user: Uuid,
+) -> QueryResult<Option<HostAccessSource>> {
+    Ok(resolve_access(conn, host, user, false)?.map(|access| access.source))
+}
+
+fn resolve_access(
+    conn: &mut PgConnection,
+    host: &Host,
+    user: Uuid,
+    include_direct_grant: bool,
+) -> QueryResult<Option<Effective>> {
     if !active_user(conn, user)? {
         return Ok(None);
     }
@@ -177,7 +194,7 @@ fn effective_access(
             source: HostAccessSource::OrganizationAdmin,
         }));
     }
-    if host.audience() != HostAudience::Private {
+    if include_direct_grant && host.audience() != HostAudience::Private {
         let role: Option<String> = grants::table
             .find((host.id, user))
             .select(grants::role)

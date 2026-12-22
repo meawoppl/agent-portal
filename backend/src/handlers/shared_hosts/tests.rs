@@ -59,7 +59,12 @@ fn audiences_and_direct_grants_are_live_and_never_share_a_transcript() {
             let enrollment = machine::issue_enrollment(conn, host, owner.id)?;
             machine::redeem_enrollment(conn, &enrollment.code)?;
             machine::record_machine_heartbeat(conn, host, "test-controller", 0)?;
-            for (id, role) in [(manager.id, "manager"), (outsider.id, "member")] {
+            for (id, role) in [
+                (manager.id, "manager"),
+                (outsider.id, "member"),
+                (member.id, "member"),
+                (owner.id, "member"),
+            ] {
                 diesel::insert_into(grants::table)
                     .values((
                         grants::host_id.eq(host),
@@ -88,11 +93,25 @@ fn audiences_and_direct_grants_are_live_and_never_share_a_transcript() {
                 Err(AppError::Forbidden)
             ));
             assert!(authorize_launch(conn, outsider.id, host).is_ok());
-            assert!(authorize_launch(conn, member.id, host).is_err());
+            assert_eq!(remaining_access_source(conn, &row, member.id)?, None);
             diesel::update(hosts::table.find(host))
                 .set(hosts::audience.eq("organization"))
                 .execute(conn)?;
             row = locked_host(conn, host)?;
+            assert_eq!(
+                require_access(conn, &row, member.id)?.source,
+                HostAccessSource::DirectGrant
+            );
+            assert_eq!(
+                remaining_access_source(conn, &row, member.id)?,
+                Some(HostAccessSource::OrganizationAudience)
+            );
+            assert_eq!(remaining_access_source(conn, &row, outsider.id)?, None);
+            assert_eq!(
+                remaining_access_source(conn, &row, owner.id)?,
+                Some(HostAccessSource::OrganizationAdmin)
+            );
+            diesel::delete(grants::table.find((host, member.id))).execute(conn)?;
             assert_eq!(
                 require_access(conn, &row, member.id)?.source,
                 HostAccessSource::OrganizationAudience
