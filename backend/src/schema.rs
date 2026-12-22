@@ -835,6 +835,7 @@ diesel::table! {
         token_id -> Nullable<Uuid>,
         phase -> Text,
         failure_reason -> Nullable<Text>,
+        delete_record_costs -> Nullable<Bool>,
     }
 }
 

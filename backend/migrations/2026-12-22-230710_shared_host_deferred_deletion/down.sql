@@ -1,0 +1,3 @@
+DROP TRIGGER preserve_shared_worker_until_teardown ON shared_host_sessions;
+DROP FUNCTION preserve_shared_worker_until_teardown();
+ALTER TABLE shared_host_sessions DROP COLUMN delete_record_costs;

@@ -157,6 +157,28 @@ pub(crate) fn delete_session_rows(
     record_costs: bool,
 ) -> Result<usize, DeleteSessionError> {
     conn.transaction(|conn| {
+        use crate::schema::{shared_host_sessions as workers, shared_hosts as hosts};
+        if let Some(host) = workers::table
+            .find(session.id)
+            .select(workers::host_id)
+            .first::<Uuid>(conn)
+            .optional()?
+        {
+            hosts::table
+                .find(host)
+                .select(hosts::id)
+                .for_update()
+                .first::<Uuid>(conn)?;
+            let in_use = workers::table
+                .find(session.id)
+                .for_update()
+                .select((workers::desired_running, workers::phase))
+                .first::<(bool, String)>(conn)
+                .optional()?;
+            if in_use.is_some_and(|(desired, phase)| desired || phase == "stopping") {
+                return Err(DeleteSessionError("Shared worker teardown pending".into()));
+            }
+        }
         // Serialize competing deletes and use the usage committed at deletion.
         let Some(session) = sessions::table
             .find(session.id)
@@ -271,11 +293,36 @@ pub fn delete_user_sessions(
     user_id: Uuid,
     manager: &crate::handlers::websocket::SessionManager,
 ) -> Result<(usize, usize, usize), DeleteSessionError> {
+    use crate::schema::shared_host_sessions as workers;
+    let shared = workers::table
+        .inner_join(sessions::table)
+        .filter(sessions::user_id.eq(user_id))
+        .select(workers::session_id)
+        .order((workers::host_id, workers::session_id))
+        .load::<Uuid>(conn)?;
+    for id in shared {
+        if let Some(super::shared_host_deletion::Request {
+            socket_generation: Some(generation),
+            ..
+        }) = super::shared_host_deletion::request(conn, manager, id, false)?
+        {
+            manager.terminate_shared_proxy(id, generation);
+        }
+    }
     let (sessions_to_clear, deleted_sessions, deleted_messages, deleted_members) =
         conn.transaction::<_, DeleteSessionError, _>(|conn| {
             // Lock the exact roster being deleted.
             let session_ids: Vec<Uuid> = sessions::table
                 .filter(sessions::user_id.eq(user_id))
+                .filter(diesel::dsl::not(diesel::dsl::exists(
+                    workers::table
+                        .filter(workers::session_id.eq(sessions::id))
+                        .filter(
+                            workers::desired_running
+                                .eq(true)
+                                .or(workers::phase.eq("stopping")),
+                        ),
+                )))
                 .select(sessions::id)
                 .order(sessions::id.asc())
                 .for_update()
@@ -326,6 +373,9 @@ pub fn delete_user_sessions(
         })?;
 
     for id in sessions_to_clear {
+        if let Some(generation) = manager.current_connection_gen(&id) {
+            manager.terminate_shared_proxy(id, generation);
+        }
         manager.forget_deleted_session(id);
     }
     Ok((deleted_sessions, deleted_messages, deleted_members))

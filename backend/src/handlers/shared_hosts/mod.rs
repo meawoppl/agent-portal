@@ -218,7 +218,6 @@ fn require_access(conn: &mut PgConnection, host: &Host, user: Uuid) -> Result<Ef
 
 pub(crate) struct SharedHostAdmission {
     pub max_sessions: i32,
-    pub organization_id: Option<Uuid>,
 }
 
 /// The caller holds this row lock through capacity checking and reservation.
@@ -234,7 +233,6 @@ pub(crate) fn authorize_launch(
     }
     Ok(SharedHostAdmission {
         max_sessions: host.max_sessions,
-        organization_id: host.organization_id,
     })
 }
 
@@ -262,7 +260,7 @@ fn running_users(conn: &mut PgConnection, host: Uuid) -> QueryResult<BTreeMap<Uu
     let rows = diesel::sql_query(
         "SELECT sessions.user_id, count(*) AS total
          FROM shared_host_sessions AS worker JOIN sessions ON sessions.id = worker.session_id
-         WHERE worker.host_id = $1 AND worker.desired_running GROUP BY sessions.user_id",
+         WHERE worker.host_id = $1 AND (worker.desired_running OR worker.phase = 'stopping') GROUP BY sessions.user_id",
     )
     .bind::<diesel::sql_types::Uuid, _>(host)
     .load::<RunningOwner>(conn)?;

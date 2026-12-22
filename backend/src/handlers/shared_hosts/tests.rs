@@ -1,1 +1,391 @@
+use super::*;
+use crate::handlers::websocket::SessionManager;
+use crate::schema::{proxy_auth_tokens as tokens, sessions, shared_host_sessions as workers};
+use crate::test_support::{insert_session, insert_user, shared_pool, test_app_state};
+use diesel::connection::SimpleConnection;
 
+fn create_host(conn: &mut PgConnection, owner: HostOwner, audience: HostAudience) -> Uuid {
+    let (user, org) = match owner {
+        HostOwner::User { id } => (Some(id), None),
+        HostOwner::Organization { id } => (None, Some(id)),
+    };
+    diesel::insert_into(hosts::table)
+        .values((
+            hosts::name.eq("test shared host"),
+            hosts::owner_user_id.eq(user),
+            hosts::organization_id.eq(org),
+            hosts::audience.eq(audience_name(audience)),
+            hosts::max_sessions.eq(2),
+        ))
+        .returning(hosts::id)
+        .get_result(conn)
+        .unwrap()
+}
+
+#[test]
+fn audiences_and_direct_grants_are_live_and_never_share_a_transcript() {
+    let Some(pool) = shared_pool() else { return };
+    pool.get()
+        .unwrap()
+        .test_transaction::<_, AppError, _>(|conn| {
+            let owner = insert_user(conn, "shared-owner");
+            let manager = insert_user(conn, "shared-manager");
+            let member = insert_user(conn, "shared-org-member");
+            let outsider = insert_user(conn, "shared-explicit");
+            let organization = org::table.select(org::id).first::<Uuid>(conn)?;
+            diesel::insert_into(org_members::table)
+                .values([
+                    (
+                        org_members::organization_id.eq(organization),
+                        org_members::user_id.eq(owner.id),
+                        org_members::role.eq("admin"),
+                    ),
+                    (
+                        org_members::organization_id.eq(organization),
+                        org_members::user_id.eq(member.id),
+                        org_members::role.eq("member"),
+                    ),
+                ])
+                .execute(conn)?;
+            let host = create_host(
+                conn,
+                HostOwner::Organization { id: organization },
+                HostAudience::Private,
+            );
+            for (id, role) in [(manager.id, "manager"), (outsider.id, "member")] {
+                diesel::insert_into(grants::table)
+                    .values((
+                        grants::host_id.eq(host),
+                        grants::user_id.eq(id),
+                        grants::role.eq(role),
+                    ))
+                    .execute(conn)?;
+            }
+            let mut row = locked_host(conn, host)?;
+            assert_eq!(
+                require_access(conn, &row, owner.id)?.source,
+                HostAccessSource::OrganizationAdmin
+            );
+            for id in [member.id, manager.id, outsider.id] {
+                assert!(authorize_launch(conn, id, host).is_err());
+            }
+            diesel::update(hosts::table.find(host))
+                .set(hosts::audience.eq("selected"))
+                .execute(conn)?;
+            row = locked_host(conn, host)?;
+            let manager_access = require_access(conn, &row, manager.id)?;
+            assert_eq!(manager_access.role, HostRole::Manager);
+            assert_eq!(manager_access.source, HostAccessSource::DirectGrant);
+            assert!(matches!(
+                super::machine::issue_enrollment(conn, host, manager.id),
+                Err(AppError::Forbidden)
+            ));
+            assert!(authorize_launch(conn, outsider.id, host).is_ok());
+            assert!(authorize_launch(conn, member.id, host).is_err());
+            diesel::update(hosts::table.find(host))
+                .set(hosts::audience.eq("organization"))
+                .execute(conn)?;
+            row = locked_host(conn, host)?;
+            assert_eq!(
+                require_access(conn, &row, member.id)?.source,
+                HostAccessSource::OrganizationAudience
+            );
+            let session = insert_session(conn, owner.id, "shared private transcript");
+            assert!(crate::handlers::session_access::verify_session_reader(
+                conn, session.id, manager.id
+            )
+            .is_err());
+            diesel::update(users::table.find(outsider.id))
+                .set(users::disabled.eq(true))
+                .execute(conn)?;
+            assert!(authorize_launch(conn, outsider.id, host).is_err());
+            diesel::update(hosts::table.find(host))
+                .set(hosts::draining.eq(true))
+                .execute(conn)?;
+            assert!(matches!(
+                authorize_launch(conn, owner.id, host),
+                Err(AppError::Conflict(_))
+            ));
+            Ok(())
+        });
+}
+
+#[test]
+fn transfer_serializes_with_admission_and_retires_old_machine_authority() {
+    let Some(pool) = shared_pool() else { return };
+    let mut conn = pool.get().unwrap();
+    let old_owner = insert_user(&mut conn, "shared-old-owner");
+    let new_owner = insert_user(&mut conn, "shared-new-owner");
+    let id = create_host(
+        &mut conn,
+        HostOwner::User { id: old_owner.id },
+        HostAudience::Private,
+    );
+    let first = machine::issue_enrollment(&mut conn, id, old_owner.id).unwrap();
+    let enrolled = machine::redeem_enrollment(&mut conn, &first.code).unwrap();
+    assert!(matches!(
+        machine::redeem_enrollment(&mut conn, &first.code),
+        Err(AppError::Unauthorized)
+    ));
+    diesel::update(hosts::table.find(id))
+        .set(hosts::draining.eq(true))
+        .execute(&mut conn)
+        .unwrap();
+    machine::record_machine_heartbeat(&mut conn, id, "test-controller", 0).unwrap();
+    let outstanding = machine::issue_enrollment(&mut conn, id, old_owner.id).unwrap();
+    conn.transaction::<_, AppError, _>(|conn| {
+        let host = locked_host(conn, id)?;
+        control::transfer_owner(
+            conn,
+            &host,
+            old_owner.id,
+            HostOwner::User { id: new_owner.id },
+        )?;
+        let pool = pool.clone();
+        let blocked = std::thread::spawn(move || {
+            pool.get().unwrap().transaction::<_, AppError, _>(|conn| {
+                conn.batch_execute("SET LOCAL lock_timeout TO '100ms'")?;
+                authorize_launch(conn, old_owner.id, id).map(|_| ())
+            })
+        })
+        .join()
+        .unwrap();
+        assert!(matches!(blocked, Err(AppError::DbQuery(_))));
+        Ok(())
+    })
+    .unwrap();
+    assert!(matches!(
+        machine::authenticate_machine(&mut conn, &enrolled.machine_token),
+        Err(AppError::Unauthorized)
+    ));
+    assert!(matches!(
+        machine::redeem_enrollment(&mut conn, &outstanding.code),
+        Err(AppError::Unauthorized)
+    ));
+    assert!(machine::issue_enrollment(&mut conn, id, old_owner.id).is_err());
+    let enrollment = machine::issue_enrollment(&mut conn, id, new_owner.id).unwrap();
+    let recipient_machine = machine::redeem_enrollment(&mut conn, &enrollment.code).unwrap();
+    assert_eq!(
+        machine::authenticate_machine(&mut conn, &recipient_machine.machine_token).unwrap(),
+        id
+    );
+    assert!(matches!(
+        authorize_launch(&mut conn, new_owner.id, id),
+        Err(AppError::Conflict(_))
+    ));
+    diesel::update(hosts::table.find(id))
+        .set(hosts::draining.eq(false))
+        .execute(&mut conn)
+        .unwrap();
+    assert!(authorize_launch(&mut conn, new_owner.id, id).is_ok());
+    assert!(authorize_launch(&mut conn, old_owner.id, id).is_err());
+    diesel::delete(hosts::table.find(id))
+        .execute(&mut conn)
+        .unwrap();
+    diesel::delete(users::table.filter(users::id.eq_any([old_owner.id, new_owner.id])))
+        .execute(&mut conn)
+        .unwrap();
+}
+
+fn assignment(conn: &mut PgConnection, host: Uuid, session: &crate::models::Session) -> Uuid {
+    let token = diesel::insert_into(tokens::table)
+        .values((
+            tokens::user_id.eq(session.user_id),
+            tokens::session_id.eq(session.id),
+            tokens::name.eq("test shared worker"),
+            tokens::token_hash.eq(Uuid::new_v4().to_string()),
+        ))
+        .returning(tokens::id)
+        .get_result::<Uuid>(conn)
+        .unwrap();
+    diesel::insert_into(workers::table)
+        .values((
+            workers::session_id.eq(session.id),
+            workers::host_id.eq(host),
+            workers::phase.eq("running"),
+            workers::token_id.eq(token),
+        ))
+        .execute(conn)
+        .unwrap();
+    token
+}
+
+#[tokio::test]
+async fn close_and_disabled_owner_cleanup_wait_for_ack_before_releasing_reservations() {
+    let Some(pool) = shared_pool() else { return };
+    let mut conn = pool.get().unwrap();
+    let user = insert_user(&mut conn, "shared-cleanup");
+    let host = create_host(
+        &mut conn,
+        HostOwner::User { id: user.id },
+        HostAudience::Private,
+    );
+    let owner_close = insert_session(&mut conn, user.id, "shared close");
+    let admin_close = insert_session(&mut conn, user.id, "shared banned cleanup");
+    let personal = insert_session(&mut conn, user.id, "personal cleanup");
+    use crate::schema::{scheduled_task_runs as runs, scheduled_tasks as tasks};
+    let task = diesel::insert_into(tasks::table)
+        .values(crate::models::NewScheduledTask {
+            user_id: user.id,
+            name: "shared cleanup schedule".into(),
+            cron_expression: "0 0 * * *".into(),
+            timezone: "UTC".into(),
+            hostname: "test kube".into(),
+            working_directory: "/workspace".into(),
+            prompt: "fixture".into(),
+            claude_args: Default::default(),
+            agent_type: "codex".into(),
+            max_runtime_minutes: 30,
+            session_mode: "fresh".into(),
+            worktree_mode: "reuse".into(),
+            worktree_branch: None,
+            session_name: None,
+        })
+        .returning(tasks::id)
+        .get_result::<Uuid>(&mut conn)
+        .unwrap();
+    let run = Uuid::new_v4();
+    diesel::insert_into(runs::table)
+        .values((
+            runs::id.eq(run),
+            runs::task_id.eq(task),
+            runs::user_id.eq(user.id),
+            runs::session_id.eq(owner_close.id),
+            runs::started_at.eq(Utc::now().naive_utc()),
+        ))
+        .execute(&mut conn)
+        .unwrap();
+    let owner_token = assignment(&mut conn, host, &owner_close);
+    let admin_token = assignment(&mut conn, host, &admin_close);
+    let state = test_app_state(pool.clone());
+    let manager = &state.session_manager;
+    let (tx, mut rx) = crate::handlers::websocket::conn_channel(2);
+    manager.register_session(owner_close.id.into(), tx, rx.cancellation_token());
+
+    // The schema guard also applies when a caller bypasses the normal DELETE
+    // handler and triggers the assignment foreign-key cascade directly.
+    assert!(diesel::delete(sessions::table.find(owner_close.id))
+        .execute(&mut conn)
+        .is_err());
+    let close = crate::handlers::sessions::close_session(&state, &owner_close)
+        .await
+        .unwrap();
+    use axum::response::IntoResponse;
+    assert_eq!(
+        close.into_response().status(),
+        axum::http::StatusCode::ACCEPTED
+    );
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        shared::ServerToProxy::SessionTerminated { .. }
+    ));
+    assert!(crate::handlers::shared_dispatch::resume(&mut conn, &owner_close, user.id).is_err());
+    assert_eq!(
+        runs::table
+            .find(run)
+            .select(runs::outcome)
+            .first::<Option<String>>(&mut conn)
+            .unwrap()
+            .as_deref(),
+        Some("cancelled")
+    );
+    let retry =
+        crate::handlers::shared_host_deletion::request(&mut conn, manager, owner_close.id, true)
+            .unwrap()
+            .unwrap();
+    assert!(retry.waiting);
+    assert!(retry.socket_generation.is_none());
+
+    diesel::update(users::table.find(user.id))
+        .set(users::disabled.eq(true))
+        .execute(&mut conn)
+        .unwrap();
+    let (deleted, _, _) =
+        crate::handlers::helpers::delete_user_sessions(&mut conn, user.id, manager).unwrap();
+    assert_eq!(deleted, 1);
+    assert!(
+        !diesel::select(diesel::dsl::exists(sessions::table.find(personal.id)))
+            .get_result::<bool>(&mut conn)
+            .unwrap()
+    );
+    for (session, token) in [(owner_close.id, owner_token), (admin_close.id, admin_token)] {
+        assert_eq!(
+            workers::table
+                .find(session)
+                .select((
+                    workers::generation,
+                    workers::phase,
+                    workers::delete_record_costs
+                ))
+                .first::<(i64, String, Option<bool>)>(&mut conn)
+                .unwrap(),
+            (2, "stopping".into(), Some(false))
+        );
+        assert!(tokens::table
+            .find(token)
+            .select(tokens::revoked)
+            .first::<bool>(&mut conn)
+            .unwrap());
+    }
+    assert_eq!(
+        running_users(&mut conn, host).unwrap().get(&user.id),
+        Some(&2)
+    );
+    crate::handlers::shared_host_deletion::finish_ready(&state, host)
+        .await
+        .unwrap();
+    assert_eq!(
+        running_users(&mut conn, host).unwrap().get(&user.id),
+        Some(&2)
+    );
+    diesel::update(workers::table.filter(workers::host_id.eq(host)))
+        .set(workers::phase.eq("stopped"))
+        .execute(&mut conn)
+        .unwrap();
+    crate::handlers::shared_host_deletion::finish_ready(&state, host)
+        .await
+        .unwrap();
+    crate::handlers::shared_host_deletion::finish_ready(&state, host)
+        .await
+        .unwrap();
+    assert_eq!(
+        sessions::table
+            .filter(sessions::user_id.eq(user.id))
+            .count()
+            .get_result::<i64>(&mut conn)
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        runs::table
+            .find(run)
+            .select(runs::outcome)
+            .first::<Option<String>>(&mut conn)
+            .unwrap()
+            .as_deref(),
+        Some("cancelled")
+    );
+    diesel::delete(hosts::table.find(host))
+        .execute(&mut conn)
+        .unwrap();
+    diesel::delete(users::table.find(user.id))
+        .execute(&mut conn)
+        .unwrap();
+}
+
+#[test]
+fn a_full_old_proxy_queue_does_not_cancel_its_replacement() {
+    let manager = SessionManager::new();
+    let session = Uuid::new_v4();
+    let (tx, rx) = crate::handlers::websocket::conn_channel(1);
+    let cancel = rx.cancellation_token();
+    let generation = manager.register_session(session.into(), tx.clone(), cancel.clone());
+    tx.send(shared::ServerToProxy::Heartbeat).unwrap();
+    manager.terminate_shared_proxy(session, generation);
+    assert!(cancel.is_cancelled());
+    let (replacement, receiver) = crate::handlers::websocket::conn_channel(1);
+    let fresh = receiver.cancellation_token();
+    manager.register_session(session.into(), replacement, fresh.clone());
+    manager.terminate_shared_proxy(session, generation);
+    assert!(!fresh.is_cancelled());
+}

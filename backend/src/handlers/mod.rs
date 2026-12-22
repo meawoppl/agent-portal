@@ -60,3 +60,4 @@ pub mod aperture;
 
 pub mod shared_dispatch;
 mod shared_dispatch_schedules;
+pub(crate) mod shared_host_deletion;

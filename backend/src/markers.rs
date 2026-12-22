@@ -233,6 +233,10 @@ pub const PLUGIN_COMMAND_RECORD_FAILED: &str = "PLUGIN_COMMAND_RECORD_FAILED";
 /// in progress. Collect the profiles and read them with `go tool pprof -top`.
 pub const HEAP_PROFILE_CAPTURED: &str = "HEAP_PROFILE_CAPTURED";
 
+/// A shared-host deletion could not finish after worker teardown. It remains
+/// queued for the controller's next reconcile. Check database and archive health.
+pub const SHARED_HOST_DELETE_FAILED: &str = "SHARED_HOST_DELETE_FAILED";
+
 /// The session list revision query or worker failed. Clients fall back to
 /// timed REST refresh until the next successful invalidation sweep.
 pub const SESSION_LIST_WATCH_FAILED: &str = "SESSION_LIST_WATCH_FAILED";
@@ -278,6 +282,7 @@ mod tests {
         PERMISSION_REQUEST_PERSIST_FAILED,
         PLUGIN_COMMAND_RECORD_FAILED,
         MEMBER_STATUS_FANOUT_FAILED,
+        SHARED_HOST_DELETE_FAILED,
         SESSION_LIST_WATCH_FAILED,
         SESSION_ATTENTION_WATCH_FAILED,
         SCHEDULED_REPORT_PERSIST_FAILED,

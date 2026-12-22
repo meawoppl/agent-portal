@@ -209,6 +209,8 @@ pub struct SharedHostSessionInfo {
     pub started_by: HostPrincipal,
     pub started_at: chrono::NaiveDateTime,
     pub agent_type: crate::AgentType,
+    pub phase: String,
+    pub failure_reason: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

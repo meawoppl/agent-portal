@@ -645,31 +645,57 @@ async fn workloads(
                 let rows = workers::table
                     .inner_join(sessions::table)
                     .filter(workers::host_id.eq(id))
-                    .filter(workers::desired_running.eq(true))
+                    .filter(
+                        workers::desired_running
+                            .eq(true)
+                            .or(workers::phase.eq_any(["stopping", "failed"])),
+                    )
                     .select((
                         sessions::id,
                         sessions::user_id,
                         sessions::created_at,
                         sessions::agent_type,
+                        workers::phase,
+                        workers::failure_reason,
                     ))
-                    .load::<(Uuid, Uuid, chrono::NaiveDateTime, String)>(conn)?;
+                    .order((
+                        workers::desired_running.desc(),
+                        workers::phase.eq("stopping").desc(),
+                        sessions::updated_at.desc(),
+                    ))
+                    .limit(1100)
+                    .load::<(
+                        Uuid,
+                        Uuid,
+                        chrono::NaiveDateTime,
+                        String,
+                        String,
+                        Option<String>,
+                    )>(conn)?;
                 let users = principals(
                     conn,
-                    &rows.iter().map(|(_, user, _, _)| *user).collect::<Vec<_>>(),
+                    &rows
+                        .iter()
+                        .map(|(_, user, _, _, _, _)| *user)
+                        .collect::<Vec<_>>(),
                 )?
                 .into_iter()
                 .map(|principal| (principal.id, principal))
                 .collect::<BTreeMap<_, _>>();
                 Ok(Json(
                     rows.into_iter()
-                        .filter_map(|(session_id, user, started_at, agent)| {
-                            Some(SharedHostSessionInfo {
-                                session_id,
-                                started_by: users.get(&user)?.clone(),
-                                started_at,
-                                agent_type: shared::AgentType::parse_or_default(&agent),
-                            })
-                        })
+                        .filter_map(
+                            |(session_id, user, started_at, agent, phase, failure_reason)| {
+                                Some(SharedHostSessionInfo {
+                                    session_id,
+                                    started_by: users.get(&user)?.clone(),
+                                    started_at,
+                                    agent_type: shared::AgentType::parse_or_default(&agent),
+                                    phase,
+                                    failure_reason,
+                                })
+                            },
+                        )
                         .collect(),
                 ))
             })

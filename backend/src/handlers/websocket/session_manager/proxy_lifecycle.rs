@@ -174,11 +174,16 @@ impl SessionManager {
             .sessions
             .get(&session)
             .filter(|connection| connection.gen == generation)
-            .map(|connection| connection.sender.clone());
-        if let Some(sender) = sender {
-            let _ = sender.send(ServerToProxy::SessionTerminated {
-                reason: "Shared host workload stopped".into(),
-            });
+            .map(|connection| (connection.sender.clone(), connection.cancel.clone()));
+        if let Some((sender, cancel)) = sender {
+            if sender
+                .send(ServerToProxy::SessionTerminated {
+                    reason: "Shared host workload stopped".into(),
+                })
+                .is_err()
+            {
+                cancel.cancel();
+            }
         }
     }
 

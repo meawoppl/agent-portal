@@ -272,17 +272,41 @@ pub async fn delete_session(
     )?;
 
     drop(conn);
-    close_session(&app_state, &session).await?;
-
-    Ok(EmptyResponse::NO_CONTENT)
+    close_session(&app_state, &session).await
 }
 
 /// Shared close path for owner and administrator endpoints.
 pub(crate) async fn close_session(
     app_state: &AppState,
     session: &crate::models::Session,
+) -> Result<EmptyResponse, AppError> {
+    let id = session.id;
+    let manager = app_state.session_manager.clone();
+    let request = app_state
+        .with_db(move |conn| {
+            super::shared_host_deletion::request(conn, &manager, id, true).map_err(Into::into)
+        })
+        .await?;
+    if let Some(request) = request {
+        if let Some(generation) = request.socket_generation {
+            app_state
+                .session_manager
+                .terminate_shared_proxy(id, generation);
+        }
+        if request.waiting {
+            return Ok(EmptyResponse::ACCEPTED);
+        }
+    }
+    archive_and_delete(app_state, session, true, request.is_none()).await?;
+    Ok(EmptyResponse::NO_CONTENT)
+}
+
+pub(super) async fn archive_and_delete(
+    app_state: &AppState,
+    session: &crate::models::Session,
+    record_costs: bool,
+    stop_personal: bool,
 ) -> Result<(), AppError> {
-    let session_id = session.id;
     // Close = archive-then-delete. When the archive is enabled, take a final
     // snapshot before destroying the hot rows so the session stays readable in
     // History even if the sweep never got to it (closed before the idle
@@ -290,7 +314,7 @@ pub(crate) async fn close_session(
     // invariant as retention's held trims (`RETENTION_TRIM_HELD`) — so an
     // archive outage never silently discards history. Runs on the blocking
     // pool: the object store blocks on a captured runtime handle.
-    if let Some(runtime) = app_state.archive.clone() {
+    if let Some(runtime) = app_state.archive.clone().filter(|_| record_costs) {
         let archive_session = session.clone();
         let pool = app_state.db_pool.clone();
         let archived = tokio::task::spawn_blocking(move || {
@@ -312,18 +336,24 @@ pub(crate) async fn close_session(
         }
     }
 
-    let mut conn = app_state.conn()?;
-    app_state.session_manager.disconnect_session(session_id);
-    app_state.session_manager.stop_session_on_launcher(
-        session_id,
-        session.launcher_id,
-        Some(session.working_directory.clone()),
-    );
-
-    super::helpers::delete_session_with_data(&mut conn, session, true, &app_state.session_manager)
-        .map_err(|e| AppError::Internal(format!("{:?}", e)))?;
-
-    Ok(())
+    let session = session.clone();
+    let manager = app_state.session_manager.clone();
+    app_state
+        .with_db(move |conn| {
+            if stop_personal {
+                manager.disconnect_session(session.id);
+                manager.stop_session_on_launcher(
+                    session.id,
+                    session.launcher_id,
+                    Some(session.working_directory.clone()),
+                );
+            }
+            super::helpers::delete_session_with_data(conn, &session, record_costs, &manager)
+                .map_err(|error| AppError::Internal(format!("{error:?}")))?;
+            manager.broadcast_to_user(&session.user_id, shared::ServerToClient::SessionListChanged);
+            Ok(())
+        })
+        .await
 }
 
 pub async fn stop_session(

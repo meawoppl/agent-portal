@@ -176,11 +176,18 @@ pub(super) fn resume(
             return Err(AppError::Forbidden);
         }
         let admission = super::shared_hosts::authorize_launch(conn, actor, host.id)?;
-        let (active, phase) = workers::table
+        let (active, phase, deleting) = workers::table
             .find(session.id)
-            .select((workers::desired_running, workers::phase))
+            .select((
+                workers::desired_running,
+                workers::phase,
+                workers::delete_record_costs,
+            ))
             .for_update()
-            .first::<(bool, String)>(conn)?;
+            .first::<(bool, String, Option<bool>)>(conn)?;
+        if deleting.is_some() {
+            return Err(AppError::Conflict("Shared session is closing"));
+        }
         if phase == "stopping" {
             return Err(AppError::Conflict("The previous worker is still stopping"));
         }
@@ -240,7 +247,8 @@ pub async fn reconcile(
     headers: HeaderMap,
     Json(report): Json<SharedWorkerReconcile>,
 ) -> Result<Json<SharedWorkerSnapshot>, AppError> {
-    state
+    let manager = state.session_manager.clone();
+    let (snapshot, stopped) = state
         .with_db(move |conn| {
             conn.transaction(|conn| {
                 super::shared_hosts::authenticate_controller(conn, host, &headers)?;
@@ -250,6 +258,7 @@ pub async fn reconcile(
                     &report.controller_version,
                     report.running,
                 )?;
+                let stopped = super::shared_host_deletion::fence_disabled(conn, &manager, host)?;
                 super::shared_dispatch_schedules::reconcile(conn, host)?;
                 let workers = diesel::sql_query(format!(
                     "{WORKERS} AND (w.desired_running OR w.phase='stopping')"
@@ -267,15 +276,25 @@ pub async fn reconcile(
                     session_name: w.session_name,
                 })
                 .collect();
-                Ok(Json(SharedWorkerSnapshot {
-                    draining: machine.draining,
-                    max_sessions: machine.max_sessions,
-                    restart_generation: machine.restart_generation,
-                    workers,
-                }))
+                Ok((
+                    Json(SharedWorkerSnapshot {
+                        draining: machine.draining,
+                        max_sessions: machine.max_sessions,
+                        restart_generation: machine.restart_generation,
+                        workers,
+                    }),
+                    stopped,
+                ))
             })
         })
-        .await
+        .await?;
+    for (id, generation) in stopped {
+        state.session_manager.terminate_shared_proxy(id, generation);
+    }
+    if let Err(error) = super::shared_host_deletion::finish_ready(&state, host).await {
+        tracing::warn!(?error, %host, "{}: shared host deferred deletion will retry", crate::markers::SHARED_HOST_DELETE_FAILED);
+    }
+    Ok(snapshot)
 }
 
 fn locked(
