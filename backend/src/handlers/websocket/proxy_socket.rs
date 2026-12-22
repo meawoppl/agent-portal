@@ -4,7 +4,10 @@ use super::message_handlers::{
     AgentOutputContext, AgentOutputFrame,
 };
 use super::permissions::{handle_permission_cancelled, handle_permission_request};
-use super::registration::{register_or_update_session, RegistrationParams};
+use super::registration::{
+    register_or_update_session, register_or_update_with_conn, RegistrationParams,
+    RegistrationResult,
+};
 use super::turn_metrics::handle_turn_metrics_report;
 use super::{ProxySender, SessionId, SessionManager};
 use crate::AppState;
@@ -23,6 +26,77 @@ fn mark_proxy_disconnected(
     session_id: Uuid,
 ) -> QueryResult<Option<String>> {
     crate::db::session_lifecycle::disconnect_if_active(conn, session_id)
+}
+
+/// Hold the shared-host lifecycle lock from final authorization through publication.
+/// A committed stop either makes this token invalid or observes the published socket.
+fn register_worker_socket(
+    state: &AppState,
+    params: &RegistrationParams<'_>,
+    tx: &ProxySender,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> (RegistrationResult, Option<u64>) {
+    use crate::errors::AppError;
+    use crate::schema::shared_host_sessions as workers;
+
+    let id = params.claude_session_id;
+    let mut published = None;
+    let result = (|| {
+        let mut conn = state.conn()?;
+        // Unauthenticated requests do not acquire another computer's lifecycle lock.
+        let bearer = params.auth_token.ok_or(AppError::Unauthorized)?;
+        crate::handlers::proxy_tokens::verify_worker(&mut conn, bearer, id)?;
+        conn.transaction::<_, AppError, _>(|conn| {
+            if !crate::handlers::shared_dispatch::lock_host_for_session(conn, id)? {
+                return Err(AppError::Unauthorized);
+            }
+            workers::table
+                .find(id)
+                .select(workers::session_id)
+                .for_update()
+                .first::<Uuid>(conn)
+                .optional()?
+                .ok_or(AppError::Unauthorized)?;
+            let result = register_or_update_with_conn(state, conn, params);
+            if result.success {
+                published = Some(state.session_manager.register_session(
+                    id.into(),
+                    tx.clone(),
+                    cancel.clone(),
+                ));
+            }
+            Ok(result)
+        })
+    })();
+    match result {
+        Ok(result) => (result, published),
+        Err(err) => {
+            if let Some(generation) = published {
+                state
+                    .session_manager
+                    .unregister_session(&id, Some(generation));
+                cancel.cancel();
+            }
+            let retryable = !matches!(err, AppError::Unauthorized);
+            (
+                RegistrationResult {
+                    success: false,
+                    session_id: None,
+                    owner_id: None,
+                    error: Some(
+                        if retryable {
+                            "Worker registration temporarily unavailable"
+                        } else {
+                            "Authentication failed - please re-authenticate"
+                        }
+                        .into(),
+                    ),
+                    retryable,
+                },
+                None,
+            )
+        }
+    }
 }
 
 #[tracing::instrument(
@@ -407,7 +481,14 @@ fn handle_proxy_message(
                 claude_args: &claude_args,
             };
             let lifecycle = lock_proxy_lifecycle(&key);
-            let result = register_or_update_session(app_state, &params);
+            let worker = auth_token.as_deref().is_some_and(|token| {
+                token.starts_with(crate::handlers::proxy_tokens::WORKER_PREFIX)
+            });
+            let (result, worker_socket) = if worker {
+                register_worker_socket(app_state, &params, tx, cancel)
+            } else {
+                (register_or_update_session(app_state, &params), None)
+            };
 
             // Data-plane ticket, minted only for proxies that advertise the
             // capability. Bound to this connection's generation (known only
@@ -424,13 +505,11 @@ fn handle_proxy_message(
                 if let (Some(id), Ok(mut conn)) = (result.session_id, db_pool.get()) {
                     crate::log_context::record_session(&mut conn, id);
                 }
-                // Only now do we expose the socket via SessionManager and
-                // bind cleanup state. The send_task in handle_session_socket
-                // owns the WS sender — replies (including the RegisterAck
-                // below) flow through `tx` regardless of session-manager
-                // registration, so the proxy still gets a response on
-                // failure even though we never registered the socket.
-                let gen = session_manager.register_session(key, tx.clone(), cancel.clone());
+                // Shared workers were published under the host lock. Publish
+                // personal sockets after their existing database authorization.
+                let gen = worker_socket.unwrap_or_else(|| {
+                    session_manager.register_session(key, tx.clone(), cancel.clone())
+                });
                 drop(lifecycle);
                 if let Some(id) = result.session_id {
                     super::permissions::retire_superseded_permissions(
@@ -1092,5 +1171,115 @@ mod disconnect_status_tests {
             );
             Ok(())
         });
+    }
+}
+
+#[cfg(test)]
+mod shared_worker_registration_tests {
+    use super::*;
+    use crate::handlers::{proxy_tokens, shared_dispatch};
+    use crate::schema::{sessions, shared_host_sessions as workers, shared_hosts as hosts, users};
+    use crate::test_support::{insert_session, insert_user, shared_pool, test_app_state};
+
+    #[test]
+    fn revoke_first_denies_publication_and_registration_first_exposes_exact_generation() {
+        let Some(pool) = shared_pool() else { return };
+        let mut conn = pool.get().unwrap();
+        let state = test_app_state(pool.clone());
+        let manager = &state.session_manager;
+        let owner = insert_user(&mut conn, "worker-registration-fence");
+        let host = diesel::insert_into(hosts::table)
+            .values((
+                hosts::owner_user_id.eq(owner.id),
+                hosts::name.eq("worker fence"),
+                hosts::max_sessions.eq(1),
+            ))
+            .returning(hosts::id)
+            .get_result::<Uuid>(&mut conn)
+            .unwrap();
+
+        for revoke_first in [true, false] {
+            let session = insert_session(&mut conn, owner.id, "worker fence");
+            let candidate = format!("{}{}", proxy_tokens::WORKER_PREFIX, Uuid::new_v4().simple());
+            let issued = proxy_tokens::issue_shared_worker_token(
+                &mut conn, owner.id, session.id, &candidate,
+            )
+            .unwrap();
+            diesel::insert_into(workers::table)
+                .values((
+                    workers::host_id.eq(host),
+                    workers::session_id.eq(session.id),
+                    workers::phase.eq("running"),
+                    workers::token_id.eq(issued.row_id),
+                ))
+                .execute(&mut conn)
+                .unwrap();
+
+            let (tx, mut rx) = super::super::session_manager::conn_channel(4);
+            let cancel = rx.cancellation_token();
+            let params = RegistrationParams {
+                claude_session_id: session.id,
+                session_name: "worker fence",
+                auth_token: Some(&candidate),
+                working_directory: "/workspace",
+                resuming: true,
+                git_branch: &None,
+                client_version: &None,
+                replaces_session_id: None,
+                hostname: "worker",
+                launcher_id: None,
+                agent_type: shared::AgentType::Claude,
+                repo_url: &None,
+                scheduled_task_id: None,
+                claude_args: &Vec::new(),
+            };
+
+            // A successful verification before a stop is insufficient for publication.
+            assert_eq!(
+                proxy_tokens::verify_worker(&mut conn, &candidate, session.id).unwrap(),
+                owner.id
+            );
+            if revoke_first {
+                assert!(shared_dispatch::pause_connected_shared_worker(
+                    &mut conn, manager, session.id
+                )
+                .unwrap());
+            }
+            let (result, generation) = register_worker_socket(&state, &params, &tx, &cancel);
+            if revoke_first {
+                assert!(!result.success);
+                assert!(generation.is_none());
+                assert!(!manager.is_proxy_connected(&session.id));
+            } else {
+                assert!(result.success, "{:?}", result.error);
+                let generation = generation.unwrap();
+                assert_eq!(
+                    manager.current_connection_gen(&session.id),
+                    Some(generation)
+                );
+                assert!(shared_dispatch::pause_connected_shared_worker(
+                    &mut conn, manager, session.id
+                )
+                .unwrap());
+                assert!(matches!(
+                    rx.try_recv().unwrap(),
+                    ServerToProxy::SessionTerminated { .. }
+                ));
+                manager.unregister_session(&session.id, Some(generation));
+            }
+            diesel::update(workers::table.find(session.id))
+                .set(workers::phase.eq("stopped"))
+                .execute(&mut conn)
+                .unwrap();
+            diesel::delete(sessions::table.find(session.id))
+                .execute(&mut conn)
+                .unwrap();
+        }
+        diesel::delete(hosts::table.find(host))
+            .execute(&mut conn)
+            .unwrap();
+        diesel::delete(users::table.find(owner.id))
+            .execute(&mut conn)
+            .unwrap();
     }
 }

@@ -122,7 +122,7 @@ pub(crate) fn enqueue(
     })
 }
 
-fn lock_host_for_session(conn: &mut PgConnection, session: Uuid) -> QueryResult<bool> {
+pub(super) fn lock_host_for_session(conn: &mut PgConnection, session: Uuid) -> QueryResult<bool> {
     diesel::sql_query("SELECT h.id FROM shared_hosts h JOIN shared_host_sessions w ON h.id=w.host_id WHERE w.session_id=$1 FOR UPDATE OF h")
         .bind::<SqlUuid, _>(session).get_result::<Host>(conn).optional().map(|host|host.is_some())
 }
