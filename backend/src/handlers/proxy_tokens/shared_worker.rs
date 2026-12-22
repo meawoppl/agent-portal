@@ -10,7 +10,15 @@ pub(crate) fn issue_shared_worker_token(
     conn: &mut diesel::PgConnection,
     user: Uuid,
     session: Uuid,
+    candidate: &str,
 ) -> Result<IssuedProxyToken, AppError> {
+    let valid = candidate
+        .strip_prefix(WORKER_PREFIX)
+        .and_then(|raw| Uuid::parse_str(raw).ok().map(|id| (id, raw)))
+        .is_some_and(|(id, raw)| id.get_version_num() == 4 && id.simple().to_string() == raw);
+    if !valid {
+        return Err(AppError::BadRequest("Invalid worker credential format"));
+    }
     let user_email = sessions::table
         .inner_join(users::table)
         .filter(sessions::id.eq(session))
@@ -20,7 +28,7 @@ pub(crate) fn issue_shared_worker_token(
         .first::<String>(conn)
         .optional()?
         .ok_or(AppError::Forbidden)?;
-    let token = format!("{WORKER_PREFIX}{}", Uuid::new_v4().simple());
+    let token = candidate.to_owned();
     let expires_at = chrono::Utc::now() + chrono::Duration::hours(24);
     let row_id = diesel::insert_into(proxy_auth_tokens::table)
         .values((
@@ -87,8 +95,10 @@ mod tests {
         let other = insert_user(&mut conn, "cluster-tenant");
         let worker = insert_session(&mut conn, owner.id, "running");
         let sibling = insert_session(&mut conn, owner.id, "private");
-        assert!(issue_shared_worker_token(&mut conn, other.id, worker.id).is_err());
-        let issued = issue_shared_worker_token(&mut conn, owner.id, worker.id).unwrap();
+        let candidate = format!("{WORKER_PREFIX}{}", Uuid::new_v4().simple());
+        assert!(issue_shared_worker_token(&mut conn, owner.id, worker.id, "invalid").is_err());
+        assert!(issue_shared_worker_token(&mut conn, other.id, worker.id, &candidate).is_err());
+        let issued = issue_shared_worker_token(&mut conn, owner.id, worker.id, &candidate).unwrap();
         // A minted credential is useless until dispatch commits it as the
         // active credential for this generation.
         assert!(verify_worker(&mut conn, &issued.token, worker.id).is_err());
