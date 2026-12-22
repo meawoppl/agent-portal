@@ -77,12 +77,20 @@ pub fn register_or_update_session(
         }
     };
 
+    register_or_update_with_conn(app_state, &mut conn, params)
+}
+
+pub(super) fn register_or_update_with_conn(
+    app_state: &AppState,
+    conn: &mut diesel::PgConnection,
+    params: &RegistrationParams,
+) -> RegistrationResult {
     // Resolve auth_token → user_id up front. Required for *both* new and
     // existing sessions so an attacker can't reactivate someone else's
     // session by knowing its UUID.
     let (requesting_user_id, bound_session) = match get_user_id_from_token(
         app_state,
-        &mut conn,
+        conn,
         params.auth_token,
         params.claude_session_id,
         params.replaces_session_id,
@@ -118,13 +126,44 @@ pub fn register_or_update_session(
 
     use crate::schema::sessions;
 
+    // A shared assignment is controlled by its generation-specific worker.
+    // Even an ordinary personal launcher of the same owner cannot take it over.
+    let worker = params
+        .auth_token
+        .is_some_and(|token| token.starts_with(crate::handlers::proxy_tokens::WORKER_PREFIX));
+    use crate::schema::shared_host_sessions as assignments;
+    let assigned = assignments::table
+        .find(params.claude_session_id)
+        .select(assignments::session_id)
+        .first::<Uuid>(conn)
+        .optional();
+    match assigned {
+        Ok(assignment) if assignment.is_some() == worker => {}
+        other => {
+            return RegistrationResult {
+                success: false,
+                session_id: None,
+                owner_id: None,
+                error: Some(
+                    if other.is_err() {
+                        TRANSIENT_REGISTRATION_ERROR
+                    } else {
+                        SESSION_NOT_FOUND_ERROR
+                    }
+                    .into(),
+                ),
+                retryable: other.is_err(),
+            }
+        }
+    }
+
     // If this session replaces a previous one, mark the old session — but
     // only if the requesting user is authorized for the old session.
     // Without this check, a valid-token-holding user could mark *anyone's*
     // session as `replaced`, a DoS / data-tamper bypass.
     if let Some(old_id) = params.replaces_session_id {
-        if user_is_authorized_for_session(&mut conn, old_id, requesting_user_id) {
-            match session_lifecycle::mark_replaced(&mut conn, old_id) {
+        if user_is_authorized_for_session(conn, old_id, requesting_user_id) {
+            match session_lifecycle::mark_replaced(conn, old_id) {
                 Ok(n) if n > 0 => {
                     info!(
                         "Marked old session {} as replaced (superseded by {})",
@@ -146,7 +185,7 @@ pub fn register_or_update_session(
 
     let existing: Option<crate::models::Session> = sessions::table
         .find(params.claude_session_id)
-        .first(&mut conn)
+        .first(conn)
         .optional()
         .unwrap_or(None);
 
@@ -163,7 +202,7 @@ pub fn register_or_update_session(
         // Authorization gate for reattach: the resolved user_id must be the
         // session's owner or a `session_members` row. Same error shape as
         // "session not found" so a probe can't distinguish the two cases.
-        if !user_is_authorized_for_session(&mut conn, existing_session.id, requesting_user_id) {
+        if !user_is_authorized_for_session(conn, existing_session.id, requesting_user_id) {
             warn!(
                 "Refusing reattach: user {} not authorized for session {} (owner={})",
                 requesting_user_id, existing_session.id, existing_session.user_id
@@ -187,7 +226,7 @@ pub fn register_or_update_session(
         }
 
         // A concurrent stop or replacement must win over a late proxy reconnect.
-        let reattach = RegistrationReattach {
+        let mut reattach = RegistrationReattach {
             allow_paused_override: bound_session.is_none(),
             working_directory: params.working_directory,
             git_branch: params.git_branch.as_deref(),
@@ -197,8 +236,15 @@ pub fn register_or_update_session(
             launcher_id: params.launcher_id,
             claude_args: params.claude_args,
         };
-        match session_lifecycle::activate_on_registration(&mut conn, existing_session.id, &reattach)
-        {
+        if worker {
+            // The pod can report git/client metadata. Routing and launch inputs
+            // come from the authorized reservation, including on resume.
+            reattach.working_directory = &existing_session.working_directory;
+            reattach.hostname = &existing_session.hostname;
+            reattach.launcher_id = existing_session.launcher_id;
+            reattach.claude_args = &existing_session.claude_args.0;
+        }
+        match session_lifecycle::activate_on_registration(conn, existing_session.id, &reattach) {
             Ok(0) => RegistrationResult {
                 success: false,
                 session_id: None,
@@ -208,7 +254,7 @@ pub fn register_or_update_session(
             },
             Ok(_) => {
                 if let Err(e) =
-                    crate::handlers::session_spawn::registered(&mut conn, existing_session.id)
+                    crate::handlers::session_spawn::registered(conn, existing_session.id)
                 {
                     error!(
                         "{}: child registration: {}",
@@ -258,7 +304,7 @@ pub fn register_or_update_session(
         let launcher_version = app_state
             .session_manager
             .launcher_version(params.launcher_id);
-        create_new_session(&mut conn, requesting_user_id, params, launcher_version)
+        create_new_session(conn, requesting_user_id, params, launcher_version)
     };
 
     // Bind the auth token to the session it just registered, and revoke any
@@ -268,7 +314,7 @@ pub fn register_or_update_session(
         if let (Some(session_id), Some(token)) = (result.session_id, params.auth_token) {
             if params.scheduled_task_id.is_some() {
                 match super::permissions::remove_permissions_before_scheduled_launch(
-                    &mut conn, session_id, token,
+                    conn, session_id, token,
                 ) {
                     Ok(Some(request_id)) => {
                         app_state.session_manager.broadcast_to_web_clients(
@@ -289,7 +335,7 @@ pub fn register_or_update_session(
                     }
                 }
             }
-            super::super::proxy_tokens::link_token_to_session(&mut conn, token, session_id);
+            super::super::proxy_tokens::link_token_to_session(conn, token, session_id);
         }
     }
 
@@ -400,6 +446,17 @@ fn get_user_id_from_token(
     replaces: Option<Uuid>,
 ) -> TokenAuth {
     if let Some(token) = auth_token {
+        use crate::handlers::proxy_tokens::{verify_worker, WORKER_PREFIX};
+        if token.starts_with(WORKER_PREFIX) {
+            if replaces.is_some() {
+                return TokenAuth::Rejected;
+            }
+            return match verify_worker(conn, token, session_id) {
+                Ok(owner) => TokenAuth::User(owner, Some(session_id)),
+                Err(crate::errors::AppError::ServiceUnavailable(_)) => TokenAuth::Unavailable,
+                Err(_) => TokenAuth::Rejected,
+            };
+        }
         match super::super::proxy_tokens::verify_and_get_user_with_token(app_state, conn, token) {
             Ok(verified) => {
                 if let Some(bound) = verified.token.session_id {

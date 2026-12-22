@@ -30,6 +30,9 @@ mod session_plugins;
 mod session_spawn;
 mod summarize;
 mod work_queue;
+// Worker pods run Linux; the worker relies on Unix signals.
+#[cfg(unix)]
+mod worker;
 mod worktree;
 
 use clap::{Parser, Subcommand};
@@ -225,6 +228,11 @@ enum Command {
     },
     /// Terminate the agent session this command is running inside.
     Seppuku,
+    /// Run exactly one session with a session-scoped credential, then exit.
+    /// The entrypoint of a shared-host worker pod; not for interactive use.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Worker(worker::WorkerArgs),
 }
 
 #[derive(Subcommand, Debug)]
@@ -661,6 +669,11 @@ async fn main() -> anyhow::Result<()> {
         Some(Command::Secret { action }) => {
             return secret::run(action, args.backend_url, args.dev).await;
         }
+        #[cfg(unix)]
+        Some(Command::Worker(worker_args)) => {
+            let code = worker::run(worker_args).await?;
+            std::process::exit(code);
+        }
         Some(Command::Login) => return cmd_login(&args).await,
         Some(Command::Update) => return cmd_update().await,
         Some(Command::Service { action }) => {
@@ -980,4 +993,36 @@ async fn cmd_update() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod worker_argv_tests {
+    use super::{Args, Command};
+    use clap::Parser;
+
+    /// The exact argv a shared-host controller gives a worker pod
+    /// (`shared-host-controller/src/pods.rs`) parses, whatever the
+    /// user-chosen session name looks like.
+    #[test]
+    fn controller_argv_parses_with_hyphenated_session_names() {
+        for name in ["-rf", "--resume", "-- spaced -x", "plain"] {
+            let argv = [
+                "agent-portal".to_owned(),
+                "worker".to_owned(),
+                "--session-id".to_owned(),
+                "00000000-0000-0000-0000-000000000001".to_owned(),
+                "--agent".to_owned(),
+                "codex".to_owned(),
+                format!("--session-name={name}"),
+                "--backend-url".to_owned(),
+                "wss://portal.example".to_owned(),
+            ];
+            let args = Args::try_parse_from(&argv).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let Some(Command::Worker(worker)) = args.command else {
+                panic!("{name}: not the worker command");
+            };
+            assert_eq!(worker.session_name.as_deref(), Some(name));
+            assert!(!worker.resume, "{name}");
+        }
+    }
 }

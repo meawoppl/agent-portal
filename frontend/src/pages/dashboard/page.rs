@@ -386,35 +386,13 @@ pub fn dashboard_page() -> Html {
         Callback::from(move |()| ui_state.dispatch(DashboardUiAction::ShowHelp))
     };
 
-    // Request deletion of a session (shows the confirm modal). Shared by the
-    // rail context menu and the nav-mode `d` shortcut.
-    // The rail menu confirms this itself (click once to arm, again to fire), so
-    // there is no modal round-trip: delete straight away and let the pill leave
-    // the rail when the refresh lands.
-    let on_delete = {
-        let refresh = sessions_hook.refresh.clone();
-        let sessions = sessions.clone();
-        Callback::from(move |key: SessionKey| {
-            let Some(portal) = find_session(&sessions, key).map(|s| s.portal.clone()) else {
-                return;
-            };
-            let refresh = refresh.clone();
-            spawn_local(async move {
-                let path = format!("/api/sessions/{}", key.id);
-                match portal.delete(&path).send().await {
-                    Ok(response) if response.status() == 204 => {
-                        refresh.emit(());
-                    }
-                    Ok(response) => {
-                        log::error!("Failed to delete session: status {}", response.status());
-                    }
-                    Err(e) => {
-                        log::error!("Failed to delete session: {:?}", e);
-                    }
-                }
-            });
-        })
-    };
+    // Close a session. Shared by the rail context menu, the nav-mode `d`
+    // shortcut and the mobile list. The rail menu confirms this itself (click
+    // once to arm, again to fire), so there is no modal round-trip; the pill
+    // leaves the rail when the refresh lands.
+    let session_close =
+        super::session_close::use_session_close(sessions.clone(), sessions_hook.refresh.clone());
+    let on_delete = session_close.on_delete.clone();
 
     // Open a new session (launch dialog). Shared by the nav-mode `n` shortcut.
     let on_new_session = {
@@ -973,6 +951,8 @@ pub fn dashboard_page() -> Html {
                     html! {}
                 }
             }
+
+            { session_close.banner.clone() }
 
             // Header. The collapse toggle shrinks it to a slim full-width
             // pull strip (title and actions hidden) for vertical space —

@@ -388,17 +388,20 @@ pub(crate) fn record_launch_failure(
 /// resurrect it as `Disconnected`.
 pub(crate) fn pause(conn: &mut PgConnection, id: Uuid) -> QueryResult<usize> {
     use crate::schema::sessions;
-    diesel::update(
-        sessions::table
-            .find(id)
-            .filter(sessions::status.ne(SessionStatus::Replaced.as_str())),
-    )
-    .set((
-        sessions::paused.eq(true),
-        sessions::status.eq(SessionStatus::Disconnected.as_str()),
-        sessions::updated_at.eq(diesel::dsl::now),
-    ))
-    .execute(conn)
+    conn.transaction(|conn| {
+        crate::handlers::shared_dispatch::stop(conn, id)?;
+        diesel::update(
+            sessions::table
+                .find(id)
+                .filter(sessions::status.ne(SessionStatus::Replaced.as_str())),
+        )
+        .set((
+            sessions::paused.eq(true),
+            sessions::status.eq(SessionStatus::Disconnected.as_str()),
+            sessions::updated_at.eq(diesel::dsl::now),
+        ))
+        .execute(conn)
+    })
 }
 
 /// Resume does not rewrite status, fork metadata or the launch lease.

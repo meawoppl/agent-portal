@@ -18,8 +18,10 @@ use web_sys::HtmlInputElement;
 use yew::prelude::*;
 
 use super::launch_target_picker::{
-    AgentTargetSelect, DirectoryTargetSelect, LauncherTargetSelect, CONNECT_NEW,
+    first_launchable, selected_shared, unavailable_reason, AgentTargetSelect,
+    DirectoryTargetSelect, LauncherTargetSelect, CONNECT_NEW, SHARED_AGENTS, SHARED_WORKSPACE,
 };
+use shared::api::shared_hosts::SharedHostInfo;
 
 /// Storage key for the last-used launcher (machine) in localStorage (#1326).
 const LAST_LAUNCHER_STORAGE_KEY: &str = "claude-portal-last-launcher";
@@ -297,6 +299,10 @@ pub struct LaunchDialogProps {
 #[function_component(LaunchDialog)]
 pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
     let launchers = use_state(Vec::<LauncherInfo>::new);
+    // Shared computers the caller can launch on now. A selected one is not a
+    // launcher: it has no directory listing, agent probe or plugin scan, and
+    // every session runs in its workspace without extra CLI arguments.
+    let shared_hosts = use_state(Vec::<SharedHostInfo>::new);
     let selected_launcher = use_state(|| None::<Uuid>);
     // When true the dialog shows ProxyTokenSetup instead of the launch form.
     // Auto-set to true when no launchers are connected; set by the dropdown sentinel.
@@ -317,6 +323,12 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
     // when a worktree is created, the worktree branch name.
     let session_name = use_state(String::new);
     let agent_type = use_state(|| shared::AgentType::Claude);
+    // The agent for a shared computer, kept apart from the personal draft so
+    // switching machines restores each one's choice.
+    let shared_agent = use_state(|| shared::AgentType::Claude);
+    // The machine the directory browser's state belongs to: returning to it
+    // from a shared computer keeps the path being edited.
+    let dir_owner = use_state(|| None::<Uuid>);
     // Model selector value — the CLI model argument, or "" for the agent's
     // own default. Reset on agent switch since the catalogs don't overlap.
     let model_arg = use_state(String::new);
@@ -345,6 +357,8 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
     // auto-select install mode when none are connected.
     {
         let launchers = launchers.clone();
+        let shared_hosts = shared_hosts.clone();
+        let dir_owner = dir_owner.clone();
         let selected_launcher = selected_launcher.clone();
         let show_install = show_install.clone();
         let dir = dir.clone();
@@ -353,24 +367,49 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
         use_effect_with(props.launcher_refresh, move |_| {
             spawn_local(async move {
                 if let Ok(data) = utils::fetch_launchers().await {
+                    // A Portal without shared computers, or one whose control
+                    // plane is unreachable, still offers personal launchers.
+                    // Computers that can't take a session now are still listed,
+                    // with the reason, but are never picked automatically.
+                    let shared = crate::shared_hosts_api::list().await.unwrap_or_default();
+                    let known = |id: Uuid| {
+                        data.iter().any(|l| l.launcher_id == id)
+                            || shared.iter().any(|h| h.id == id)
+                    };
+                    let launchable = |id: Uuid| {
+                        data.iter().any(|l| l.launcher_id == id)
+                            || shared.iter().any(|h| h.id == id && h.can_launch)
+                    };
                     // A live refresh must not yank a selection that is
                     // still valid — but a selection whose launcher just
                     // dropped off the list is stale, and launching against
                     // it would send a dead launcher_id (codex review on
                     // this PR). Re-steer whenever the current selection
                     // isn't in the fresh list.
-                    let selection_valid = selected_launcher
-                        .is_some_and(|id| data.iter().any(|l| l.launcher_id == id));
+                    let selection_valid = selected_launcher.is_some_and(known);
                     if !selection_valid {
-                        // Prefer the last-used launcher (machine) if it is still
-                        // connected (#1326); otherwise fall back to the first.
+                        // Prefer the last-used machine if it is still
+                        // available (#1326); otherwise fall back to the first
+                        // personal launcher, then the first shared computer
+                        // that can take a session. With only unavailable
+                        // shared computers, select one so its reason shows
+                        // rather than the connect-a-host panel.
                         let chosen = load_last_launcher()
-                            .filter(|id| data.iter().any(|l| l.launcher_id == *id))
-                            .or_else(|| data.first().map(|l| l.launcher_id));
+                            .filter(|id| launchable(*id))
+                            .or_else(|| data.first().map(|l| l.launcher_id))
+                            .or_else(|| first_launchable(&shared))
+                            .or_else(|| shared.first().map(|h| h.id));
                         if let Some(lid) = chosen {
                             selected_launcher.set(Some(lid));
-                            dir.fetch_initial(lid, load_last_launch_dir_for(lid));
-                            probe_agents_for(lid, agent_installs.clone(), probing_agents.clone());
+                            if selected_shared(&shared, Some(lid)).is_none() {
+                                dir_owner.set(Some(lid));
+                                dir.fetch_initial(lid, load_last_launch_dir_for(lid));
+                                probe_agents_for(
+                                    lid,
+                                    agent_installs.clone(),
+                                    probing_agents.clone(),
+                                );
+                            }
                             show_install.set(false);
                         } else {
                             selected_launcher.set(None);
@@ -378,20 +417,28 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
                         }
                     }
                     launchers.set(data);
+                    shared_hosts.set(shared);
                 }
             });
             || ()
         });
     }
 
+    let on_shared = selected_shared(&shared_hosts, *selected_launcher).is_some();
+    // A shared computer the latest list reports as unable to take a session
+    // can't be launched on; the picker says why. A block the list hasn't
+    // caught up with is still refused by the server, keeping the draft.
+    let shared_blocked = selected_shared(&shared_hosts, *selected_launcher)
+        .and_then(unavailable_reason)
+        .is_some();
     {
-        let target = (*selected_launcher, (*dir.path).clone());
+        let target = (*selected_launcher, (*dir.path).clone(), on_shared);
         let plugin_suggestions = plugin_suggestions.clone();
         let plugin_suggestion_error = plugin_suggestion_error.clone();
         let plugin_choices = plugin_choices.clone();
         let plugin_target = plugin_target.clone();
-        use_effect_with(target, move |(launcher, path)| {
-            let (launcher, path) = (*launcher, path.clone());
+        use_effect_with(target, move |(launcher, path, on_shared)| {
+            let (launcher, path) = ((!*on_shared).then_some(*launcher).flatten(), path.clone());
             // Suggestions for a directory the user has already moved past must
             // not overwrite the current ones.
             let current = std::rc::Rc::new(std::cell::Cell::new(true));
@@ -472,6 +519,18 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
                     _ => shared::AgentType::Claude,
                 });
                 model_arg.set(String::new());
+            }
+        })
+    };
+
+    let on_shared_agent_change = {
+        let shared_agent = shared_agent.clone();
+        Callback::from(move |e: Event| {
+            if let Some(select) = e.target_dyn_into::<web_sys::HtmlSelectElement>() {
+                shared_agent.set(match select.value().as_str() {
+                    "codex" => shared::AgentType::Codex,
+                    _ => shared::AgentType::Claude,
+                });
             }
         })
     };
@@ -567,6 +626,9 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
         let dir = dir.clone();
         let agent_installs = agent_installs.clone();
         let probing_agents = probing_agents.clone();
+        let shared_hosts = shared_hosts.clone();
+        let importing = importing.clone();
+        let dir_owner = dir_owner.clone();
         Callback::from(move |e: Event| {
             if let Some(select) = e.target_dyn_into::<web_sys::HtmlSelectElement>() {
                 if select.value() == CONNECT_NEW {
@@ -575,9 +637,19 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
                 } else if let Ok(id) = select.value().parse::<Uuid>() {
                     show_install.set(false);
                     selected_launcher.set(Some(id));
-                    // Switching to a machine re-establishes its home_root and
-                    // restores that machine's remembered directory (#1326).
-                    dir.fetch_initial(id, load_last_launch_dir_for(id));
+                    if selected_shared(&shared_hosts, Some(id)).is_some() {
+                        // Nothing to browse; importing is a launcher feature.
+                        importing.set(false);
+                        return;
+                    }
+                    // Switching to another machine re-establishes its
+                    // home_root and restores that machine's remembered
+                    // directory (#1326). Returning from a shared computer to
+                    // the machine already browsed keeps the path in progress.
+                    if *dir_owner != Some(id) {
+                        dir_owner.set(Some(id));
+                        dir.fetch_initial(id, load_last_launch_dir_for(id));
+                    }
                     probe_agents_for(id, agent_installs.clone(), probing_agents.clone());
                 }
             }
@@ -588,9 +660,10 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
     // non-button field (#1384). `Callback<()>` so both call sites can fire it.
     let launch: Callback<()> = {
         let launch_target = (*selected_launcher, (*dir.path).clone());
-        let plugin_selection = (plugin_target.as_ref() == Some(&launch_target))
+        let plugin_selection = (plugin_target.as_ref() == Some(&launch_target) && !on_shared)
             .then(|| plugin_overrides(&plugin_suggestions, &plugin_choices))
             .flatten();
+        let shared_agent = shared_agent.clone();
         let dir_path = dir.path.clone();
         let home_root = dir.home_root.clone();
         let extra_args = extra_args.clone();
@@ -606,35 +679,48 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
         let on_close = props.on_close.clone();
         let on_launched = props.on_launched.clone();
         Callback::from(move |_: ()| {
-            let working_dir = (*dir_path).clone();
-            if working_dir.is_empty() {
-                error_msg.set(Some("Working directory is required".to_string()));
+            if shared_blocked {
                 return;
             }
-            if !is_path_home_scoped(&working_dir, (*home_root).as_deref()) {
-                error_msg.set(Some(
-                    "Choose a directory under the launcher's home folder".to_string(),
-                ));
-                return;
-            }
-
-            // Picker args go first so an explicit --model / -c model=… in the
-            // extra-args field still wins (both CLIs take the last occurrence).
-            let mut claude_args: Vec<String> = model_cli_args(*agent_type, &model_arg);
-            claude_args.extend((*extra_args).split_whitespace().map(|s| s.to_string()));
-            if *skip_permissions {
-                claude_args.extend(
-                    skip_permissions_args(*agent_type)
-                        .iter()
-                        .map(|arg| arg.to_string()),
-                );
-            } else if let Some(args) = auto_mode_args(*agent_type).filter(|_| *auto_mode) {
-                claude_args.extend(args.iter().map(|arg| arg.to_string()));
-            }
+            // A shared computer takes its managed defaults: the fixed
+            // workspace and no CLI arguments. The personal draft stays as it
+            // was, for switching back.
+            let (working_dir, claude_args, selected_agent_type, want_worktree) = if on_shared {
+                (
+                    SHARED_WORKSPACE.to_owned(),
+                    Vec::new(),
+                    *shared_agent,
+                    false,
+                )
+            } else {
+                let working_dir = (*dir_path).clone();
+                if working_dir.is_empty() {
+                    error_msg.set(Some("Working directory is required".to_string()));
+                    return;
+                }
+                if !is_path_home_scoped(&working_dir, (*home_root).as_deref()) {
+                    error_msg.set(Some(
+                        "Choose a directory under the launcher's home folder".to_string(),
+                    ));
+                    return;
+                }
+                // Picker args go first so an explicit --model / -c model=… in the
+                // extra-args field still wins (both CLIs take the last occurrence).
+                let mut claude_args: Vec<String> = model_cli_args(*agent_type, &model_arg);
+                claude_args.extend((*extra_args).split_whitespace().map(|s| s.to_string()));
+                if *skip_permissions {
+                    claude_args.extend(
+                        skip_permissions_args(*agent_type)
+                            .iter()
+                            .map(|arg| arg.to_string()),
+                    );
+                } else if let Some(args) = auto_mode_args(*agent_type).filter(|_| *auto_mode) {
+                    claude_args.extend(args.iter().map(|arg| arg.to_string()));
+                }
+                (working_dir, claude_args, *agent_type, *create_worktree)
+            };
 
             let launcher_id = *selected_launcher;
-            let selected_agent_type = *agent_type;
-            let want_worktree = *create_worktree;
             let name = utils::owned_non_blank(&session_name);
             let launching = launching.clone();
             let error_msg = error_msg.clone();
@@ -671,7 +757,9 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
                         // this launcher + directory next time (#1326).
                         if let Some(lid) = launcher_id {
                             save_last_launcher(lid);
-                            save_last_launch_dir_for(lid, &working_dir);
+                            if !on_shared {
+                                save_last_launch_dir_for(lid, &working_dir);
+                            }
                         }
                         on_launched.emit(launched.session_id);
                         on_close.emit(());
@@ -762,6 +850,7 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
     let launcher_select_html = html! {
         <LauncherTargetSelect
             launchers={(*launchers).clone()}
+            shared_hosts={(*shared_hosts).clone()}
             selected={*selected_launcher}
             on_change={on_launcher_change}
             include_connect_new={true}
@@ -779,7 +868,7 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
                 <div class="launch-session-body">
                     { launcher_select_html }
 
-                    if !*show_install {
+                    if !*show_install && !on_shared {
                         <div class="launch-source-tabs" role="group" aria-label="Session source">
                             <button type="button" class="launch-button-cancel" aria-pressed={(!*importing).to_string()} onclick={let importing = importing.clone(); Callback::from(move |_| importing.set(false))}>{"New session"}</button>
                             <button type="button" class="launch-button-cancel" aria-pressed={importing.to_string()} onclick={let importing = importing.clone(); Callback::from(move |_| importing.set(true))}>{"Import existing"}</button>
@@ -798,6 +887,31 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
                                 on_open={let opened = props.on_launched.clone(); let close = props.on_close.clone(); Callback::from(move |id| { opened.emit(id); close.emit(()); })}
                             />
                         }
+                    } else if on_shared {
+                        // A shared computer runs its managed defaults; only the
+                        // agent and the session name are the launcher's choice.
+                        <AgentTargetSelect
+                            selected={*shared_agent}
+                            installs={Vec::new()}
+                            probing={false}
+                            agents={&SHARED_AGENTS[..]}
+                            on_change={on_shared_agent_change}
+                        />
+                        <div class="launch-note shared-launch-note">
+                            { format!(
+                                "Runs in {SHARED_WORKSPACE} with this computer's managed defaults: \
+                                 the agent's default model and permissions, no extra CLI arguments."
+                            ) }
+                        </div>
+                        <div class="launch-field">
+                            <label>{ "Session name (optional)" }</label>
+                            <input
+                                type="text"
+                                placeholder="defaults to workspace"
+                                value={(*session_name).clone()}
+                                oninput={on_session_name_input.clone()}
+                            />
+                        </div>
                     } else {
                         // Launch mode: agent selector, directory browser, args, actions
                         <div class="launch-session-pickers">
@@ -958,7 +1072,7 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
                                 let launch = launch.clone();
                                 Callback::from(move |_: MouseEvent| launch.emit(()))
                             }
-                            disabled={*launching}
+                            disabled={*launching || shared_blocked}
                         >
                             { if *launching { "Launching..." } else { "Launch" } }
                         </button>

@@ -1,0 +1,1 @@
+ALTER TABLE shared_host_sessions DROP CONSTRAINT shared_host_sessions_host_fk;

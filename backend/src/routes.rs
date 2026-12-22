@@ -227,6 +227,7 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
     Ok(Router::new()
         // Legacy exhibit links stay valid without embedding its marketing media.
         .merge(handlers::aperture::router())
+        .merge(handlers::shared_hosts::routes())
         // Health check endpoint
         .route(
             "/api/health",
@@ -259,6 +260,18 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         .route(
             "/api/plugins",
             get(handlers::plugins::list_plugins).patch(handlers::plugins::set_session_plugin),
+        )
+        .route(
+            "/api/shared-hosts/{host}/reconcile",
+            post(handlers::shared_dispatch::reconcile),
+        )
+        .route(
+            "/api/shared-hosts/{host}/workers/{session}/claim",
+            post(handlers::shared_dispatch::claim),
+        )
+        .route(
+            "/api/shared-hosts/{host}/workers/{session}/status",
+            post(handlers::shared_dispatch::status),
         )
         // Session API routes
         .route("/api/sessions", get(handlers::sessions::list_sessions))

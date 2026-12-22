@@ -2074,3 +2074,205 @@
     white-space: nowrap;
     text-overflow: ellipsis;
 }
+
+/* Shared computers (Settings → Computers) */
+.shared-hosts-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.shared-host-owner,
+.shared-host-audience {
+    display: block;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
+.shared-host-modal {
+    width: min(640px, 94vw);
+}
+
+.shared-host-summary,
+.shared-host-hint {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
+.shared-host-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.75rem 0;
+    border-top: 1px solid var(--border);
+}
+
+.shared-host-block h3 {
+    margin: 0;
+    font-size: 0.95rem;
+}
+
+.shared-host-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.shared-host-create {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+.shared-host-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+
+.shared-host-field input,
+.shared-host-field select,
+.shared-host-add-person input,
+.shared-host-add-person select,
+.shared-host-transfer select,
+.shared-host-grant select {
+    padding: 0.35rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-darker);
+    color: var(--text-primary);
+    font: inherit;
+}
+
+.shared-host-add-person input {
+    flex: 1 1 12rem;
+    min-width: 0;
+}
+
+.shared-host-audience-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
+
+.shared-host-audience-option {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    cursor: pointer;
+}
+
+.shared-host-audience-option.is-disabled {
+    color: var(--text-muted);
+    cursor: not-allowed;
+}
+
+.shared-host-preview,
+.shared-host-revoke {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-darker);
+}
+
+.shared-host-preview p,
+.shared-host-revoke p {
+    margin: 0;
+}
+
+.shared-host-gained {
+    color: var(--success);
+}
+
+.shared-host-lost,
+.shared-host-failure {
+    color: var(--warning);
+}
+
+.shared-host-terms {
+    margin: 0;
+    padding-left: 1.2rem;
+    font-size: 0.85rem;
+}
+
+.shared-host-grants {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.shared-host-grant {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0;
+}
+
+.shared-host-grant-name {
+    flex: 1 1 10rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.shared-host-grant-running {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
+.shared-host-inherited .shared-host-grant-name {
+    color: var(--text-secondary);
+}
+
+.shared-host-enrollment {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.shared-host-enrollment-code {
+    overflow-wrap: anywhere;
+    user-select: all;
+}
+
+.shared-host-offers {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+}
+
+.shared-host-offer {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 0.75rem;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+}
+
+.shared-host-offer p {
+    margin: 0;
+}
+
+@media (width <= 600px) {
+    .shared-hosts-table .shared-host-access {
+        display: none;
+    }
+
+    .shared-host-actions > button {
+        flex: 1 1 auto;
+    }
+}
