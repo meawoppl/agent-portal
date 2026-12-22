@@ -265,6 +265,9 @@ async fn close_and_disabled_owner_cleanup_wait_for_ack_before_releasing_reservat
         HostOwner::User { id: user.id },
         HostAudience::Private,
     );
+    let enrollment = machine::issue_enrollment(&mut conn, host, user.id).unwrap();
+    machine::redeem_enrollment(&mut conn, &enrollment.code).unwrap();
+    machine::record_machine_heartbeat(&mut conn, host, "test-controller", 0).unwrap();
     let owner_close = insert_session(&mut conn, user.id, "shared close");
     let admin_close = insert_session(&mut conn, user.id, "shared banned cleanup");
     let personal = insert_session(&mut conn, user.id, "personal cleanup");
@@ -334,7 +337,10 @@ async fn close_and_disabled_owner_cleanup_wait_for_ack_before_releasing_reservat
         rx.try_recv().unwrap(),
         shared::ServerToProxy::SessionTerminated { .. }
     ));
-    assert!(crate::handlers::shared_dispatch::resume(&mut conn, &owner_close, user.id).is_err());
+    assert!(matches!(
+        crate::handlers::shared_dispatch::resume(&mut conn, &owner_close, user.id),
+        Err(AppError::Conflict("Shared session is closing"))
+    ));
     assert_eq!(
         runs::table
             .find(run)
