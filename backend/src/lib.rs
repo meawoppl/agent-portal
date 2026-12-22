@@ -307,6 +307,14 @@ pub async fn run() -> anyhow::Result<()> {
         operational_metrics::snapshot,
     );
 
+    background::spawn_periodic(
+        &mut maintenance,
+        "shared host schedules",
+        Duration::from_secs(15),
+        app_state.clone(),
+        handlers::scheduled_tasks::shared_host::tick,
+    );
+
     // Build our application with routes
     let app = routes::build_router(app_state.clone())?;
 

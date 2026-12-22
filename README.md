@@ -295,6 +295,7 @@ the typed Rust parsers for the agent CLIs' JSON protocols.
 | [Codex Support](docs/CODEX_SUPPORT.md) | Codex integration notes |
 | [Self-Hosting](docs/SELF_HOSTING.md) | Run your own portal: one host, released image, HTTPS, backups, upgrades |
 | [Deployment Guide](docs/DEPLOYING.md) | Production deployment and OAuth setup |
+| [Shared Kubernetes launchers](docs/KUBERNETES.md) | Install a shared session host and configure user workspaces and access |
 | [Docker Guide](docs/DOCKER.md) | Docker and Kubernetes with 1Password |
 | [VS Code Setup](docs/VSCODE_SETUP.md) | Portal integration for the VS Code extension |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Common issues and solutions |
