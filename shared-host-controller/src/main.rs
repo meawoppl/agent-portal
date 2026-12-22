@@ -8,6 +8,11 @@
 //! lifecycle. Worker pods don't depend on the controller while they run, so
 //! a controller restart or upgrade never interrupts a session.
 
+/// The release this binary was built as: `major.minor.<commit count>`, the
+/// version its images are tagged with. Reported by `--version`, in the
+/// User-Agent, and to Portal at enrollment and on every reconcile.
+pub(crate) const BUILD_INFO: shared::build_info::BuildInfo = shared::build_info!();
+
 mod api;
 mod cluster;
 mod pods;
@@ -39,7 +44,7 @@ const START_ATTEMPTS: u32 = 5;
 const STALE_CLAIMS: u32 = 3;
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(name = "agent-portal-controller", version = BUILD_INFO.version, about)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -111,6 +116,8 @@ async fn main() -> Result<()> {
         )
         .json()
         .init();
+    shared::build_info::register(BUILD_INFO)
+        .map_err(|actual| anyhow::anyhow!("build identity already set to {actual:?}"))?;
     rustls::crypto::ring::default_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("installing the rustls crypto provider"))?;
@@ -417,6 +424,23 @@ async fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
+
+    /// `--version` prints the release version the images are tagged with.
+    #[test]
+    fn version_flag_reports_the_release_version() {
+        let cli = Cli::command();
+        assert_eq!(cli.get_name(), "agent-portal-controller");
+        assert_eq!(cli.get_version(), Some(env!("PORTAL_VERSION")));
+        let Err(error) = Cli::try_parse_from(["agent-portal-controller", "--version"]) else {
+            panic!("--version must not parse as a command");
+        };
+        assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
+        assert_eq!(
+            error.to_string().trim(),
+            format!("agent-portal-controller {}", env!("PORTAL_VERSION"))
+        );
+    }
 
     fn phase(status: Option<SharedWorkerStatus>) -> Option<(SharedWorkerPhase, String)> {
         status.map(|s| (s.status, s.reason.unwrap()))
