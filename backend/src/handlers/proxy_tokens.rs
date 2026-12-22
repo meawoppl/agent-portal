@@ -3,6 +3,9 @@
 //! CRUD endpoints for managing proxy authentication tokens.
 //! These allow users to create, list, and revoke tokens for CLI access.
 
+mod shared_worker;
+pub(crate) use shared_worker::{issue_shared_worker_token, verify_worker, WORKER_PREFIX};
+
 use axum::{
     extract::{Path, State},
     Json,
