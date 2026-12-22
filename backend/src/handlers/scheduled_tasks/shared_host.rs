@@ -236,5 +236,30 @@ mod tests {
                 .unwrap(),
             1
         );
+
+        // A scheduled task does not retain a right to launch when the host
+        // moves out of the user's audience or is drained, even with spare slots.
+        use diesel::sql_types::Uuid as DbUuid;
+        let other = insert_user(&mut conn, "schedule-new-owner").id;
+        diesel::sql_query("UPDATE shared_hosts SET owner_user_id=$1,max_sessions=10 WHERE id=$2")
+            .bind::<DbUuid, _>(other)
+            .bind::<DbUuid, _>(host)
+            .execute(&mut conn)
+            .unwrap();
+        assert!(fire(&mut conn, &state, owner, task, false).is_err());
+        diesel::sql_query("UPDATE shared_hosts SET owner_user_id=$1,draining=true WHERE id=$2")
+            .bind::<DbUuid, _>(owner)
+            .bind::<DbUuid, _>(host)
+            .execute(&mut conn)
+            .unwrap();
+        assert!(fire(&mut conn, &state, owner, task, false).is_err());
+        assert_eq!(
+            scheduled_task_runs::table
+                .filter(scheduled_task_runs::task_id.eq(task))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            1
+        );
     }
 }
