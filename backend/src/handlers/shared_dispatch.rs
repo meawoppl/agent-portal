@@ -176,11 +176,14 @@ pub(super) fn resume(
             return Err(AppError::Forbidden);
         }
         let admission = super::shared_hosts::authorize_launch(conn, actor, host.id)?;
-        let active = workers::table
+        let (active, phase) = workers::table
             .find(session.id)
-            .select(workers::desired_running)
+            .select((workers::desired_running, workers::phase))
             .for_update()
-            .first::<bool>(conn)?;
+            .first::<(bool, String)>(conn)?;
+        if phase == "stopping" {
+            return Err(AppError::Conflict("The previous worker is still stopping"));
+        }
         if active {
             return Ok(true);
         }
@@ -562,6 +565,14 @@ mod tests {
         );
         crate::db::session_lifecycle::pause(&mut conn, id).unwrap();
         assert!(super::super::proxy_tokens::verify_worker(&mut conn, &token, id).is_err());
+        let stopped_session = crate::schema::sessions::table
+            .find(id)
+            .first::<Session>(&mut conn)
+            .unwrap();
+        assert!(matches!(
+            resume(&mut conn, &stopped_session, owner),
+            Err(AppError::Conflict(_))
+        ));
         status(
             State(state.clone()),
             Path((h, id)),
