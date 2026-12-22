@@ -1621,8 +1621,18 @@
     border-radius: 10px;
 }
 
-.schedule-frequent summary { cursor: pointer; font-weight: 600; }
-.schedule-frequent label { display: flex; align-items: baseline; gap: 0.5rem; padding: 0.4rem 0; overflow-wrap: anywhere; }
+.schedule-frequent summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.schedule-frequent label {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    padding: 0.4rem 0;
+    overflow-wrap: anywhere;
+}
 .schedule-calendar {
     position: relative;
     max-height: min(65vh, 40rem);
