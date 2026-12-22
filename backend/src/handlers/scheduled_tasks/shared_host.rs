@@ -17,6 +17,11 @@ pub(super) fn validate(task: &ScheduledTask) -> Result<(), AppError> {
     if target(&task.hostname)?.is_none() {
         return Ok(());
     }
+    if !matches!(task.agent_type.as_str(), "claude" | "codex") {
+        return Err(AppError::BadRequest(
+            "Shared schedules support Claude and Codex",
+        ));
+    }
     if task.session_mode != "fresh"
         || task.working_directory != "/workspace"
         || task.worktree_mode != "none"
