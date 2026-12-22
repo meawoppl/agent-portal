@@ -7,4 +7,3 @@ build-output/**
 !build-output/backend
 !build-output/agent-portal-controller
 !build-output/agent-portal
-!build-output/claude-portal

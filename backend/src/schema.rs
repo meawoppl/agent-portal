@@ -833,6 +833,8 @@ diesel::table! {
         desired_running -> Bool,
         resume -> Bool,
         token_id -> Nullable<Uuid>,
+        phase -> Text,
+        failure_reason -> Nullable<Text>,
     }
 }
 

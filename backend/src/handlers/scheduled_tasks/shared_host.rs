@@ -13,9 +13,14 @@ pub(super) fn target(hostname: &str) -> Result<Option<Uuid>, AppError> {
         .transpose()
 }
 
-pub(super) fn validate(task: &ScheduledTask) -> Result<(), AppError> {
+fn validate(task: &ScheduledTask) -> Result<(), AppError> {
     if target(&task.hostname)?.is_none() {
         return Ok(());
+    }
+    if !matches!(task.agent_type.as_str(), "claude" | "codex") {
+        return Err(AppError::BadRequest(
+            "Shared schedules support Claude and Codex",
+        ));
     }
     if task.session_mode != "fresh"
         || task.working_directory != "/workspace"
@@ -29,6 +34,20 @@ pub(super) fn validate(task: &ScheduledTask) -> Result<(), AppError> {
     task.timezone
         .parse::<chrono_tz::Tz>()
         .map_err(|_| AppError::BadRequest("Invalid time zone"))?;
+    Ok(())
+}
+
+/// Configuration never reserves capacity. Re-check the grant at execution too.
+pub(super) fn validate_configuration(
+    conn: &mut PgConnection,
+    task: &ScheduledTask,
+) -> Result<(), AppError> {
+    validate(task)?;
+    if task.enabled {
+        if let Some(host) = target(&task.hostname)? {
+            crate::handlers::shared_hosts::authorize_worker_user(conn, task.user_id, host)?;
+        }
+    }
     Ok(())
 }
 
@@ -69,8 +88,14 @@ pub(super) fn fire(
         if !task.enabled {
             return Err(AppError::Conflict("Enable this task before running it"));
         }
-        if automatic && !due(&task, Utc::now()) {
-            return Ok(());
+        if automatic {
+            // record_started persists PostgreSQL NOW() as the receipt. Use
+            // that same transaction timestamp even if acquiring the task lock
+            // spanned a minute boundary or a backend clock is skewed.
+            let now = diesel::select(diesel::dsl::now).get_result::<NaiveDateTime>(conn)?;
+            if !due(&task, now.and_utc()) {
+                return Ok(());
+            }
         }
         validate(&task)?;
         let req = LaunchRequest {
@@ -187,6 +212,79 @@ mod tests {
                 .get_result::<i64>(&mut conn)
                 .unwrap(),
             0
+        );
+    }
+    #[tokio::test]
+    async fn successful_firing_records_one_worker_one_run_and_one_input() {
+        use crate::schema::{pending_inputs, scheduled_task_runs};
+        use crate::test_support::{insert_user, shared_pool, test_app_state};
+        let Some(pool) = shared_pool() else { return };
+        let state = test_app_state(pool.clone());
+        let mut conn = pool.get().unwrap();
+        let owner = insert_user(&mut conn, "shared-schedule-positive").id;
+        let host = Uuid::new_v4();
+        diesel::sql_query("INSERT INTO shared_hosts (id,name,owner_user_id,max_sessions,machine_token_hash,last_seen_at) VALUES ($1,'schedule fixture',$2,1,$3,now())")
+            .bind::<diesel::sql_types::Uuid,_>(host).bind::<diesel::sql_types::Uuid,_>(owner).bind::<diesel::sql_types::Text,_>(host.to_string()).execute(&mut conn).unwrap();
+        let task = diesel::insert_into(scheduled_tasks::table)
+            .values((
+                scheduled_tasks::user_id.eq(owner),
+                scheduled_tasks::name.eq("Test"),
+                scheduled_tasks::cron_expression.eq("* * * * *"),
+                scheduled_tasks::hostname.eq(format!("shared/{host}")),
+                scheduled_tasks::working_directory.eq("/workspace"),
+                scheduled_tasks::prompt.eq("Run daily checks"),
+            ))
+            .returning(scheduled_tasks::id)
+            .get_result(&mut conn)
+            .unwrap();
+        fire(&mut conn, &state, owner, task, false).unwrap();
+        // At capacity the next manual attempt must roll back without creating a second session.
+        assert!(fire(&mut conn, &state, owner, task, false).is_err());
+        let session = sessions::table
+            .filter(sessions::scheduled_task_id.eq(task))
+            .select(sessions::id)
+            .get_result::<Uuid>(&mut conn)
+            .unwrap();
+        assert_eq!(
+            scheduled_task_runs::table
+                .filter(scheduled_task_runs::task_id.eq(task))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            pending_inputs::table
+                .filter(pending_inputs::session_id.eq(session))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            1
+        );
+
+        // A scheduled task does not retain a right to launch when the host
+        // moves out of the user's audience or is drained, even with spare slots.
+        use diesel::sql_types::Uuid as DbUuid;
+        let other = insert_user(&mut conn, "schedule-new-owner").id;
+        diesel::sql_query("UPDATE shared_hosts SET owner_user_id=$1,max_sessions=10 WHERE id=$2")
+            .bind::<DbUuid, _>(other)
+            .bind::<DbUuid, _>(host)
+            .execute(&mut conn)
+            .unwrap();
+        assert!(fire(&mut conn, &state, owner, task, false).is_err());
+        diesel::sql_query("UPDATE shared_hosts SET owner_user_id=$1,draining=true WHERE id=$2")
+            .bind::<DbUuid, _>(owner)
+            .bind::<DbUuid, _>(host)
+            .execute(&mut conn)
+            .unwrap();
+        assert!(fire(&mut conn, &state, owner, task, false).is_err());
+        assert_eq!(
+            scheduled_task_runs::table
+                .filter(scheduled_task_runs::task_id.eq(task))
+                .count()
+                .get_result::<i64>(&mut conn)
+                .unwrap(),
+            1
         );
     }
 }

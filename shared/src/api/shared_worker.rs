@@ -1,4 +1,4 @@
-//! Reconciliation protocol for cluster controllers. Session credentials travel only in claim replies.
+//! Reconciliation protocol for cluster controllers. Credentials are confined to authenticated claims.
 use crate::AgentType;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -13,6 +13,7 @@ pub struct SharedWorkerSnapshot {
     pub draining: bool,
     pub max_sessions: i32,
     pub workers: Vec<SharedWorkerSpec>,
+    pub restart_generation: Option<i64>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SharedWorkerSpec {
@@ -24,9 +25,10 @@ pub struct SharedWorkerSpec {
     pub resume: bool,
     pub session_name: String,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct SharedWorkerClaim {
     pub generation: i64,
+    pub auth_token: String,
 }
 #[derive(Serialize, Deserialize)]
 pub struct SharedWorkerCredential {

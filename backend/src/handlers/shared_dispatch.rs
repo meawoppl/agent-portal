@@ -31,15 +31,14 @@ pub(super) fn is_shared_host(conn: &mut PgConnection, host: Uuid) -> QueryResult
         .map(|row| row.is_some())
 }
 
-fn admit(conn: &mut PgConnection, user: Uuid, host: Uuid) -> Result<(), AppError> {
-    let admission = super::shared_hosts::authorize_launch(conn, user, host)?;
+fn ensure_capacity(conn: &mut PgConnection, host: Uuid, max_sessions: i32) -> Result<(), AppError> {
     let count = diesel::sql_query(
-        "SELECT count(*) AS n FROM shared_host_sessions WHERE host_id=$1 AND desired_running",
+        "SELECT count(*) AS n FROM shared_host_sessions WHERE host_id=$1 AND (desired_running OR phase='stopping')",
     )
     .bind::<SqlUuid, _>(host)
     .get_result::<Count>(conn)?
     .n;
-    if count >= i64::from(admission.max_sessions) {
+    if count >= i64::from(max_sessions) {
         return Err(AppError::Conflict("Shared computer is at capacity"));
     }
     Ok(())
@@ -66,6 +65,14 @@ pub(crate) fn enqueue(
     host: Uuid,
     req: &LaunchRequest,
 ) -> Result<LaunchResponse, AppError> {
+    if !matches!(
+        req.launch.agent_type,
+        shared::AgentType::Claude | shared::AgentType::Codex
+    ) {
+        return Err(AppError::BadRequest(
+            "Shared computers support Claude and Codex sessions",
+        ));
+    }
     if req.launch.working_directory != "/workspace"
         || !req.launch.claude_args.is_empty()
         || req.create_worktree
@@ -77,15 +84,14 @@ pub(crate) fn enqueue(
         ));
     }
     let id = Uuid::new_v4();
-    let name = req
-        .name
-        .as_deref()
-        .or(req.launch.session_name.as_deref())
-        .and_then(shared::strings::trimmed_non_blank)
-        .unwrap_or("Workspace")
-        .to_owned();
+    let name = shared::strings::trimmed_non_blank(
+        req.name.as_deref().or(req.launch.session_name.as_deref()),
+    )
+    .unwrap_or("Workspace")
+    .to_owned();
     conn.transaction::<_, AppError, _>(|conn| {
-        admit(conn, user, host)?;
+        let admission = super::shared_hosts::authorize_launch(conn, user, host)?;
+        ensure_capacity(conn, host, admission.max_sessions)?;
         create_desired_session(
             conn,
             DesiredSessionDraft {
@@ -117,8 +123,40 @@ pub(crate) fn enqueue(
 }
 
 pub(crate) fn stop(conn: &mut PgConnection, session: Uuid) -> QueryResult<usize> {
-    diesel::sql_query("UPDATE proxy_auth_tokens SET revoked=true WHERE id=(SELECT token_id FROM shared_host_sessions WHERE session_id=$1 FOR UPDATE)").bind::<SqlUuid,_>(session).execute(conn)?;
-    diesel::sql_query("UPDATE shared_host_sessions SET desired_running=false,generation=generation+1,token_id=NULL WHERE session_id=$1 AND desired_running").bind::<SqlUuid,_>(session).execute(conn)
+    use crate::schema::{proxy_auth_tokens as tokens, shared_host_sessions as workers};
+    let worker = workers::table
+        .find(session)
+        .filter(workers::desired_running.eq(true))
+        .select(workers::token_id)
+        .for_update()
+        .first::<Option<Uuid>>(conn)
+        .optional()?;
+    let Some(prior) = worker else {
+        return Ok(0);
+    };
+    super::shared_dispatch_schedules::finish_session(
+        conn,
+        session,
+        shared::api::ScheduledRunOutcome::Cancelled,
+        None,
+    )?;
+    if let Some(id) = prior {
+        diesel::update(tokens::table.find(id))
+            .set(tokens::revoked.eq(true))
+            .execute(conn)?;
+    }
+    diesel::update(workers::table.find(session))
+        .set((
+            workers::phase.eq(if prior.is_some() {
+                "stopping"
+            } else {
+                "stopped"
+            }),
+            workers::desired_running.eq(false),
+            workers::generation.eq(workers::generation + 1),
+            workers::token_id.eq(None::<Uuid>),
+        ))
+        .execute(conn)
 }
 
 pub(super) fn resume(
@@ -132,11 +170,36 @@ pub(super) fn resume(
             .get_result::<Host>(conn)
             .optional()?;
     let Some(host) = host else { return Ok(false) };
-    conn.transaction::<_,AppError,_>(|conn|{
-        if actor!=session.user_id{return Err(AppError::Forbidden);}
-        admit(conn,actor,host.id)?;
-        if crate::db::session_lifecycle::resume(conn,session.id)?==0{return Err(AppError::Conflict("Session has been replaced"))}
-        diesel::sql_query("UPDATE shared_host_sessions SET desired_running=true,resume=true,generation=generation+1 WHERE session_id=$1 AND NOT desired_running").bind::<SqlUuid,_>(session.id).execute(conn)?;
+    use crate::schema::shared_host_sessions as workers;
+    conn.transaction::<_, AppError, _>(|conn| {
+        if actor != session.user_id {
+            return Err(AppError::Forbidden);
+        }
+        let admission = super::shared_hosts::authorize_launch(conn, actor, host.id)?;
+        let (active, phase) = workers::table
+            .find(session.id)
+            .select((workers::desired_running, workers::phase))
+            .for_update()
+            .first::<(bool, String)>(conn)?;
+        if phase == "stopping" {
+            return Err(AppError::Conflict("The previous worker is still stopping"));
+        }
+        if active {
+            return Ok(true);
+        }
+        ensure_capacity(conn, host.id, admission.max_sessions)?;
+        if crate::db::session_lifecycle::resume(conn, session.id)? == 0 {
+            return Err(AppError::Conflict("Session has been replaced"));
+        }
+        diesel::update(workers::table.find(session.id))
+            .set((
+                workers::phase.eq("pending"),
+                workers::failure_reason.eq(None::<String>),
+                workers::desired_running.eq(true),
+                workers::resume.eq(true),
+                workers::generation.eq(workers::generation + 1),
+            ))
+            .execute(conn)?;
         Ok(true)
     })
 }
@@ -180,25 +243,34 @@ pub async fn reconcile(
     state
         .with_db(move |conn| {
             conn.transaction(|conn| {
-                let machine = super::shared_hosts::authenticate_controller(conn, host, &headers)?;
-                let _ = report;
-                let workers = diesel::sql_query(WORKERS)
-                    .bind::<SqlUuid, _>(host)
-                    .load::<WorkerRow>(conn)?
-                    .into_iter()
-                    .map(|w| SharedWorkerSpec {
-                        session_id: w.session_id,
-                        user_id: w.user_id,
-                        generation: w.generation,
-                        agent_type: shared::AgentType::parse_or_default(&w.agent_type),
-                        desired_running: w.desired_running,
-                        resume: w.resume,
-                        session_name: w.session_name,
-                    })
-                    .collect();
+                super::shared_hosts::authenticate_controller(conn, host, &headers)?;
+                let machine = super::shared_hosts::record_machine_heartbeat(
+                    conn,
+                    host,
+                    &report.controller_version,
+                    report.running,
+                )?;
+                super::shared_dispatch_schedules::reconcile(conn, host)?;
+                let workers = diesel::sql_query(format!(
+                    "{WORKERS} AND (w.desired_running OR w.phase='stopping')"
+                ))
+                .bind::<SqlUuid, _>(host)
+                .load::<WorkerRow>(conn)?
+                .into_iter()
+                .map(|w| SharedWorkerSpec {
+                    session_id: w.session_id,
+                    user_id: w.user_id,
+                    generation: w.generation,
+                    agent_type: shared::AgentType::parse_or_default(&w.agent_type),
+                    desired_running: w.desired_running,
+                    resume: w.resume,
+                    session_name: w.session_name,
+                })
+                .collect();
                 Ok(Json(SharedWorkerSnapshot {
                     draining: machine.draining,
                     max_sessions: machine.max_sessions,
+                    restart_generation: machine.restart_generation,
                     workers,
                 }))
             })
@@ -224,12 +296,18 @@ fn locked(
     Ok(w)
 }
 
+type WorkerClaimResponse = (
+    [(axum::http::HeaderName, &'static str); 1],
+    Json<SharedWorkerCredential>,
+);
+
 pub async fn claim(
     State(state): State<Arc<AppState>>,
     Path((host, session)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
     Json(req): Json<SharedWorkerClaim>,
-) -> Result<Json<SharedWorkerCredential>, AppError> {
+) -> Result<WorkerClaimResponse, AppError> {
+    use crate::schema::proxy_auth_tokens as t;
     state
         .with_db(move |conn| {
             conn.transaction(|conn| {
@@ -238,24 +316,49 @@ pub async fn claim(
                 if !w.desired_running {
                     return Err(AppError::Forbidden);
                 }
-                super::shared_hosts::authorize_launch(conn, w.user_id, host)?;
+                super::shared_hosts::authorize_worker_user(conn, w.user_id, host).map_err(|e| {
+                    match e {
+                        AppError::NotFound(_) => AppError::Forbidden,
+                        other => other,
+                    }
+                })?;
                 if let Some(prior) = w.token_id {
-                    use crate::schema::proxy_auth_tokens as t;
-                    diesel::update(t::table.find(prior))
-                        .set(t::revoked.eq(true))
-                        .execute(conn)?;
+                    t::table
+                        .find(prior)
+                        .filter(t::session_id.eq(session))
+                        .filter(t::token_hash.eq(crate::jwt::hash_token(&req.auth_token)))
+                        .filter(
+                            t::expires_at
+                                .is_null()
+                                .or(t::expires_at.gt(chrono::Utc::now().naive_utc())),
+                        )
+                        .filter(t::revoked.eq(false))
+                        .select(t::id)
+                        .first::<Uuid>(conn)
+                        .optional()?
+                        .ok_or(AppError::Conflict(
+                            "This worker generation already has a different or expired credential",
+                        ))?;
+                } else {
+                    let issued = super::proxy_tokens::issue_shared_worker_token(
+                        conn,
+                        w.user_id,
+                        session,
+                        &req.auth_token,
+                    )?;
+                    diesel::sql_query(
+                        "UPDATE shared_host_sessions SET token_id=$2 WHERE session_id=$1",
+                    )
+                    .bind::<SqlUuid, _>(session)
+                    .bind::<SqlUuid, _>(issued.row_id)
+                    .execute(conn)?;
                 }
-                let token =
-                    super::proxy_tokens::issue_shared_worker_token(conn, w.user_id, session)?;
-                diesel::sql_query(
-                    "UPDATE shared_host_sessions SET token_id=$2 WHERE session_id=$1",
-                )
-                .bind::<SqlUuid, _>(session)
-                .bind::<SqlUuid, _>(token.row_id)
-                .execute(conn)?;
-                Ok(Json(SharedWorkerCredential {
-                    auth_token: token.token,
-                }))
+                Ok((
+                    [(axum::http::header::CACHE_CONTROL, "no-store")],
+                    Json(SharedWorkerCredential {
+                        auth_token: req.auth_token,
+                    }),
+                ))
             })
         })
         .await
@@ -272,15 +375,241 @@ pub async fn status(
             conn.transaction(|conn| {
                 super::shared_hosts::authenticate_controller(conn, host, &headers)?;
                 let w = locked(conn, host, session, req.generation)?;
+                let phase=match req.status {
+                    SharedWorkerPhase::Pending=>"pending",
+                    SharedWorkerPhase::Running=>"running",
+                    SharedWorkerPhase::Stopped=>"stopped",
+                    SharedWorkerPhase::Failed=>"failed"
+                };
+                if !w.desired_running && matches!(req.status,SharedWorkerPhase::Running|SharedWorkerPhase::Pending) {
+                    return Err(AppError::Conflict("Worker stop has been requested"));
+                }
                 if matches!(
                     req.status,
                     SharedWorkerPhase::Stopped | SharedWorkerPhase::Failed
                 ) && w.desired_running
                 {
+                    super::shared_dispatch_schedules::finish_session(
+                        conn,
+                        session,
+                        if matches!(req.status, SharedWorkerPhase::Failed)
+                            || req.exit_code.is_some_and(|c| c != 0)
+                        {
+                            shared::api::ScheduledRunOutcome::Crashed
+                        } else {
+                            shared::api::ScheduledRunOutcome::Finished
+                        },
+                        req.exit_code,
+                    )?;
                     crate::db::session_lifecycle::pause(conn, session)?;
                 }
+                // Persist only a bounded operational category; provider output can contain credentials.
+                let reason=matches!(req.status,SharedWorkerPhase::Failed).then(||match req.reason.as_deref() {
+                    Some("OOMKilled")=>"Memory limit exceeded",
+                    Some("ImagePullBackOff"|"ErrImagePull")=>"Could not pull worker image",
+                    Some("Unschedulable"|"FailedScheduling")=>"No capacity to schedule pod",
+                    Some("CreateContainerConfigError")=>"Worker configuration failed",
+                    _=>"Worker process failed",
+                });
+                diesel::sql_query("UPDATE shared_host_sessions SET phase=$2,failure_reason=$3 WHERE session_id=$1")
+                    .bind::<SqlUuid,_>(session).bind::<Text,_>(phase).bind::<Nullable<Text>,_>(reason).execute(conn)?;
                 Ok(super::responses::EmptyResponse::NO_CONTENT)
             })
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{insert_user, shared_pool, test_app_state};
+
+    fn request(host: Uuid) -> LaunchRequest {
+        LaunchRequest {
+            launch: shared::LaunchSpec {
+                working_directory: "/workspace".into(),
+                session_name: None,
+                claude_args: vec![],
+                agent_type: shared::AgentType::Codex,
+                worktree: shared::WorktreeMode::None,
+            },
+            launcher_id: Some(host),
+            name: Some("Scratchpad".into()),
+            create_worktree: false,
+            plugin_selection: None,
+        }
+    }
+
+    fn host(conn: &mut PgConnection, owner: Uuid, token: &str) -> Uuid {
+        diesel::sql_query("INSERT INTO shared_hosts (owner_user_id,name,max_sessions,machine_token_hash) VALUES ($1,'Test workspace',1,$2) RETURNING id")
+        .bind::<SqlUuid,_>(owner).bind::<Text,_>(crate::jwt::hash_token(token)).get_result::<Host>(conn).unwrap().id
+    }
+
+    #[tokio::test]
+    async fn shared_workers_preserve_tenant_scope_and_generation_across_restarts() {
+        let Some(pool) = shared_pool() else { return };
+        let state = Arc::new(test_app_state(pool.clone()));
+        let mut conn = pool.get().unwrap();
+        let owner = insert_user(&mut conn, "shared-dispatch-owner").id;
+        let outsider = insert_user(&mut conn, "shared-dispatch-outsider").id;
+        let machine = format!(
+            "ap_machine_{}{}",
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        );
+        let h = host(&mut conn, owner, &machine);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {machine}").parse().unwrap(),
+        );
+        let req = request(h);
+        assert!(enqueue(&mut conn, outsider, h, &req).is_err());
+        for agent in [shared::AgentType::Muse, shared::AgentType::Antigravity] {
+            let mut unsupported = req.clone();
+            unsupported.launch.agent_type = agent;
+            assert!(matches!(
+                enqueue(&mut conn, owner, h, &unsupported),
+                Err(AppError::BadRequest(_))
+            ));
+        }
+        let mut unsafe_req = req.clone();
+        unsafe_req
+            .launch
+            .claude_args
+            .push("--dangerously-skip-permissions".into());
+        assert!(enqueue(&mut conn, owner, h, &unsafe_req).is_err());
+        let id = enqueue(&mut conn, owner, h, &req).unwrap().session_id;
+        assert!(matches!(
+            enqueue(&mut conn, owner, h, &req),
+            Err(AppError::Conflict(_))
+        ));
+        let report = || {
+            Json(SharedWorkerReconcile {
+                controller_version: "test".into(),
+                running: 0,
+            })
+        };
+        assert!(reconcile(
+            State(state.clone()),
+            Path(Uuid::new_v4()),
+            headers.clone(),
+            report()
+        )
+        .await
+        .is_err());
+        let snap = reconcile(State(state.clone()), Path(h), headers.clone(), report())
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(snap.workers.len(), 1);
+        assert_eq!(snap.workers[0].user_id, owner);
+        assert!(claim(
+            State(state.clone()),
+            Path((h, id)),
+            headers.clone(),
+            Json(SharedWorkerClaim {
+                generation: 7,
+                auth_token: format!("ap_worker_{}", Uuid::new_v4().simple())
+            })
+        )
+        .await
+        .is_err());
+        let (cache_headers, Json(credential)) = claim(
+            State(state.clone()),
+            Path((h, id)),
+            headers.clone(),
+            Json(SharedWorkerClaim {
+                generation: 1,
+                auth_token: format!("ap_worker_{}", Uuid::new_v4().simple()),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cache_headers[0].1, "no-store");
+        let token = credential.auth_token;
+        let (_, Json(duplicate)) = claim(
+            State(state.clone()),
+            Path((h, id)),
+            headers.clone(),
+            Json(SharedWorkerClaim {
+                generation: 1,
+                auth_token: token.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(duplicate.auth_token, token);
+        assert!(claim(
+            State(state.clone()),
+            Path((h, id)),
+            headers.clone(),
+            Json(SharedWorkerClaim {
+                generation: 1,
+                auth_token: format!("ap_worker_{}", Uuid::new_v4().simple())
+            })
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            super::super::proxy_tokens::verify_worker(&mut conn, &token, id).unwrap(),
+            owner
+        );
+        assert!(
+            super::super::proxy_tokens::verify_worker(&mut conn, &token, Uuid::new_v4()).is_err()
+        );
+        assert!(
+            crate::handlers::websocket::launcher_socket::load_desired_sessions(&mut conn, owner, h)
+                .unwrap()
+                .is_empty()
+        );
+        crate::db::session_lifecycle::pause(&mut conn, id).unwrap();
+        assert!(super::super::proxy_tokens::verify_worker(&mut conn, &token, id).is_err());
+        let stopped_session = crate::schema::sessions::table
+            .find(id)
+            .first::<Session>(&mut conn)
+            .unwrap();
+        assert!(matches!(
+            resume(&mut conn, &stopped_session, owner),
+            Err(AppError::Conflict(_))
+        ));
+        status(
+            State(state.clone()),
+            Path((h, id)),
+            headers.clone(),
+            Json(SharedWorkerStatus {
+                generation: 2,
+                status: SharedWorkerPhase::Stopped,
+                reason: None,
+                exit_code: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let session = crate::schema::sessions::table
+            .find(id)
+            .first::<Session>(&mut conn)
+            .unwrap();
+        assert!(resume(&mut conn, &session, outsider).is_err());
+        assert!(resume(&mut conn, &session, owner).unwrap());
+        let snap = reconcile(State(state.clone()), Path(h), headers.clone(), report())
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(snap.workers[0].generation, 3);
+        assert!(snap.workers[0].resume);
+        assert!(status(
+            State(state.clone()),
+            Path((h, id)),
+            headers.clone(),
+            Json(SharedWorkerStatus {
+                generation: 1,
+                status: SharedWorkerPhase::Failed,
+                reason: None,
+                exit_code: Some(1)
+            })
+        )
+        .await
+        .is_err());
+    }
 }

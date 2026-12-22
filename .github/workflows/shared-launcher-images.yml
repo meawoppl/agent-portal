@@ -29,11 +29,11 @@ jobs:
         with:
           cache-key: shared-launcher-images
           protoc: "true"
-      - name: Build controller, worker and in-session CLI
+      - name: Build controller and worker CLI
         run: |
-          cargo build --release --locked -p shared-host-controller -p agent-portal -p claude-portal
+          cargo build --release --locked -p shared-host-controller -p agent-portal
           mkdir -p build-output
-          cp target/release/{agent-portal-controller,agent-portal,claude-portal} build-output/
+          cp target/release/{agent-portal-controller,agent-portal} build-output/
       - name: Prepare image references
         id: refs
         shell: bash
