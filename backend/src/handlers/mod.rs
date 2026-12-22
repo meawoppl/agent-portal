@@ -56,3 +56,5 @@ pub mod secrets;
 pub(crate) mod session_stop;
 
 pub mod aperture;
+
+pub mod shared_dispatch;
