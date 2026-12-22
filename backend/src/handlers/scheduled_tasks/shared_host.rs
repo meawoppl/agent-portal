@@ -69,8 +69,14 @@ pub(super) fn fire(
         if !task.enabled {
             return Err(AppError::Conflict("Enable this task before running it"));
         }
-        if automatic && !due(&task, Utc::now()) {
-            return Ok(());
+        if automatic {
+            // record_started persists PostgreSQL NOW() as the receipt. Use
+            // that same transaction timestamp even if acquiring the task lock
+            // spanned a minute boundary or a backend clock is skewed.
+            let now = diesel::select(diesel::dsl::now).get_result::<NaiveDateTime>(conn)?;
+            if !due(&task, now.and_utc()) {
+                return Ok(());
+            }
         }
         validate(&task)?;
         let req = LaunchRequest {
