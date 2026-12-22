@@ -243,8 +243,12 @@ pub async fn reconcile(
         .with_db(move |conn| {
             conn.transaction(|conn| {
                 super::shared_hosts::authenticate_controller(conn, host, &headers)?;
-                let machine =
-                    super::shared_hosts::record_machine_heartbeat(conn, host, report.running)?;
+                let machine = super::shared_hosts::record_machine_heartbeat(
+                    conn,
+                    host,
+                    &report.controller_version,
+                    report.running,
+                )?;
                 super::shared_dispatch_schedules::reconcile(conn, host)?;
                 let workers = diesel::sql_query(format!(
                     "{WORKERS} AND (w.desired_running OR w.phase='stopping')"
