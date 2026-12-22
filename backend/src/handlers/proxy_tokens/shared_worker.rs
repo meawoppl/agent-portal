@@ -29,7 +29,6 @@ pub(crate) fn issue_shared_worker_token(
         .optional()?
         .ok_or(AppError::Forbidden)?;
     let token = candidate.to_owned();
-    let expires_at = chrono::Utc::now() + chrono::Duration::hours(24);
     let row_id = diesel::insert_into(proxy_auth_tokens::table)
         .values((
             proxy_auth_tokens::user_id.eq(user),
@@ -37,14 +36,14 @@ pub(crate) fn issue_shared_worker_token(
             proxy_auth_tokens::name.eq("Shared launcher worker"),
             proxy_auth_tokens::scope.eq(SCOPE),
             proxy_auth_tokens::token_hash.eq(hash_token(&token)),
-            proxy_auth_tokens::expires_at.eq(expires_at.naive_utc()),
+            proxy_auth_tokens::expires_at.eq(None::<chrono::NaiveDateTime>),
         ))
         .returning(proxy_auth_tokens::id)
         .get_result(conn)?;
     Ok(IssuedProxyToken {
         row_id,
         token,
-        expires_at: Some(expires_at),
+        expires_at: None,
         user_email,
     })
 }
@@ -69,7 +68,11 @@ pub(crate) fn verify_worker(
         .filter(proxy_auth_tokens::token_hash.eq(hash_token(bearer)))
         .filter(proxy_auth_tokens::scope.eq(SCOPE))
         .filter(proxy_auth_tokens::session_id.eq(session))
-        .filter(proxy_auth_tokens::expires_at.gt(chrono::Utc::now().naive_utc()))
+        .filter(
+            proxy_auth_tokens::expires_at
+                .is_null()
+                .or(proxy_auth_tokens::expires_at.gt(chrono::Utc::now().naive_utc())),
+        )
         .filter(proxy_auth_tokens::revoked.eq(false))
         .filter(users::disabled.eq(false))
         .select(users::id)
@@ -99,6 +102,7 @@ mod tests {
         assert!(issue_shared_worker_token(&mut conn, owner.id, worker.id, "invalid").is_err());
         assert!(issue_shared_worker_token(&mut conn, other.id, worker.id, &candidate).is_err());
         let issued = issue_shared_worker_token(&mut conn, owner.id, worker.id, &candidate).unwrap();
+        assert!(issued.expires_at.is_none());
         // A minted credential is useless until dispatch commits it as the
         // active credential for this generation.
         assert!(verify_worker(&mut conn, &issued.token, worker.id).is_err());
