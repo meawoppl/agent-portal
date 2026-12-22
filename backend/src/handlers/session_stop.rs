@@ -11,6 +11,9 @@ pub(crate) fn persist_and_stop(
     manager: &SessionManager,
     session: &Session,
 ) -> QueryResult<()> {
+    if super::shared_dispatch::pause_connected_shared_worker(conn, manager, session.id)? {
+        return Ok(());
+    }
     crate::db::session_lifecycle::pause(conn, session.id)?;
     manager.disconnect_session(session.id);
     manager.stop_session_on_launcher(
