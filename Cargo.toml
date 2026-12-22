@@ -12,6 +12,7 @@ members = [
     "muse-session-lib",
     "antigravity-session-lib",
     "launcher",
+    "shared-host-controller",
     "portal-auth",
     "portal-stt",
     "portal-update",
