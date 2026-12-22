@@ -25,6 +25,7 @@ mod secrets;
 mod service_stats;
 mod sessions;
 mod settings;
+pub mod shared_hosts;
 mod spawn;
 mod users;
 mod working_groups;
