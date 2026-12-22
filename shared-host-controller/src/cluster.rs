@@ -17,6 +17,15 @@ use crate::pods::{
 };
 use crate::reconcile::{ObservedPod, PodState};
 
+/// Container waiting reasons that will not clear on their own. A pod stuck
+/// on one is treated as a failed start rather than left pending forever.
+const STUCK_START_REASONS: &[&str] = &[
+    "ImagePullBackOff",
+    "InvalidImageName",
+    "CreateContainerConfigError",
+    "CreateContainerError",
+];
+
 /// The controller's view of its worker namespace.
 pub struct Cluster {
     pods: Api<Pod>,
@@ -209,11 +218,16 @@ pub fn observe_pod(pod: &Pod) -> Option<ObservedPod> {
                     .or_else(|| status.and_then(|s| s.reason.clone())),
             }
         }
-        _ => PodState::Pending {
-            reason: state
-                .and_then(|s| s.waiting.as_ref())
-                .and_then(|w| w.reason.clone())
-                .or_else(|| {
+        _ => match state
+            .and_then(|s| s.waiting.as_ref())
+            .and_then(|w| w.reason.clone())
+        {
+            Some(reason) if STUCK_START_REASONS.contains(&reason.as_str()) => PodState::Exited {
+                exit_code: None,
+                reason: Some(reason),
+            },
+            waiting => PodState::Pending {
+                reason: waiting.or_else(|| {
                     status
                         .and_then(|s| s.conditions.as_ref())
                         .and_then(|conditions| {
@@ -223,6 +237,7 @@ pub fn observe_pod(pod: &Pod) -> Option<ObservedPod> {
                         })
                         .and_then(|c| c.reason.clone())
                 }),
+            },
         },
     };
     Some(ObservedPod {
@@ -259,15 +274,29 @@ mod tests {
         assert_eq!(running.state, PodState::Running);
         assert_eq!(running.generation, 3);
 
-        let pulling = observe_pod(&pod(json!({
+        let creating = observe_pod(&pod(json!({
+            "phase": "Pending",
+            "containerStatuses": [{"name": "worker", "image": "i", "imageID": "", "ready": false,
+                "restartCount": 0, "state": {"waiting": {"reason": "ContainerCreating"}}}],
+        })))
+        .unwrap();
+        assert_eq!(
+            creating.state,
+            PodState::Pending {
+                reason: Some("ContainerCreating".into())
+            }
+        );
+
+        let pull_failed = observe_pod(&pod(json!({
             "phase": "Pending",
             "containerStatuses": [{"name": "worker", "image": "i", "imageID": "", "ready": false,
                 "restartCount": 0, "state": {"waiting": {"reason": "ImagePullBackOff"}}}],
         })))
         .unwrap();
         assert_eq!(
-            pulling.state,
-            PodState::Pending {
+            pull_failed.state,
+            PodState::Exited {
+                exit_code: None,
                 reason: Some("ImagePullBackOff".into())
             }
         );

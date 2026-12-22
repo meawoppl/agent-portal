@@ -15,19 +15,12 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use reqwest::StatusCode;
-use serde::{Deserialize, Serialize};
-pub use shared::api::shared_hosts::{EnrollSharedHost, EnrolledSharedHost};
+pub use shared::api::shared_hosts::{AcknowledgeHostRestart, EnrollSharedHost, EnrolledSharedHost};
 pub use shared::api::{
     SharedWorkerClaim, SharedWorkerCredential, SharedWorkerPhase, SharedWorkerReconcile,
     SharedWorkerSnapshot, SharedWorkerSpec, SharedWorkerStatus,
 };
 use uuid::Uuid;
-
-/// Asks Portal to record that the controller reinitialized.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct AcknowledgeHostRestart {
-    pub generation: i64,
-}
 
 /// Outcome of a per-session call Portal may refuse.
 #[derive(Debug, PartialEq, Eq)]

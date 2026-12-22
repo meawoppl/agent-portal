@@ -1,0 +1,196 @@
+# Shared computers on Kubernetes
+
+A Kubernetes cluster can serve as one Portal **shared computer**. A single
+controller per cluster asks Portal which sessions should run there and
+starts one worker pod for each. Every user gets a private persistent
+workspace. Only Claude and Codex sessions run on shared computers.
+
+```
+Portal ──reconcile/claim/status (machine credential)── agent-portal-controller
+   ▲                                                         │ creates / deletes
+   └──── session proxy (one worker credential per pod) ── worker pod per session
+                                                             │ mounts
+                                                    portal-ws-<user-id> PVC
+```
+
+## What is installed
+
+All manifests are in [`deploy/kubernetes/`](../deploy/kubernetes):
+
+| File | Contents |
+|---|---|
+| `namespaces.yaml` | `agent-portal-system` (controller) and `agent-portal-workers` (workers), both enforcing the `restricted` Pod Security Standard |
+| `controller.yaml` | Controller ServiceAccount, its Role in the worker namespace, and a single-replica `Recreate` Deployment |
+| `workers.yaml` | `agent-portal-worker` ServiceAccount (no bindings, token never mounted) and the worker NetworkPolicy |
+| `kustomization.yaml` | Image tag and controller settings; the only file you edit |
+
+Images are built by `.github/workflows/shared-launcher-images.yml` from
+[`controller.Dockerfile`](../deploy/kubernetes/controller.Dockerfile) and
+[`worker.Dockerfile`](../deploy/kubernetes/worker.Dockerfile). Every main
+build publishes:
+
+- `ghcr.io/meawoppl/agent-portal-controller:<portal-version>` and `:<full-commit>`
+- `ghcr.io/meawoppl/agent-portal-worker:<portal-version>` and `:<full-commit>`
+
+`<portal-version>` is `<major>.<minor>.<commit count>`, the same version the
+Portal backend reports. Always run a controller and workers from the same
+release, ideally the one your Portal server runs.
+
+### Privileges
+
+- The controller can only get/list/create/delete pods, get/list/create/patch/delete
+  Secrets, and get/create PersistentVolumeClaims, all in `agent-portal-workers`. It
+  has no cluster-scoped access.
+- Workers run as uid 1001 with no capabilities, a read-only root filesystem,
+  no privilege escalation, no ServiceAccount token, and no service-link
+  environment. They cannot reach the Kubernetes API, the node network, cloud
+  metadata or other private addresses, and accept no inbound connections.
+- Neither the controller's machine credential nor any cluster credential is
+  ever given to a worker. A worker holds only its own session credential,
+  which is valid for that session's current run and fenced by Portal when the
+  run stops, is replaced, or its owner loses access.
+
+## Install
+
+You need `kubectl` access to create namespaces and RBAC, a default
+StorageClass (or one you name), and owner rights on the shared computer in
+Portal.
+
+1. **Create the shared computer in Portal** and generate an enrollment code
+   from its settings. The code is single-use and expires.
+
+2. **Enroll.** Exchange the code for the host's machine credential:
+
+   ```bash
+   docker run --rm ghcr.io/meawoppl/agent-portal-controller:<version> \
+     enroll --backend-url https://portal.example.com --code <enrollment-code>
+   ```
+
+   This prints `host_id=<uuid>` and `machine_token=ap_machine_…`. The token is
+   shown once. An invalid, expired or already used code is rejected.
+
+3. **Store the credential** (never commit it):
+
+   ```bash
+   kubectl apply -f deploy/kubernetes/namespaces.yaml
+   kubectl -n agent-portal-system create secret generic portal-controller-machine \
+     --from-literal=machine-token='ap_machine_…'
+   ```
+
+4. **Configure** `deploy/kubernetes/kustomization.yaml`: set the controller
+   `newTag`, `PORTAL_BACKEND_URL`, `PORTAL_HOST_ID` and `WORKER_IMAGE` (same
+   tag). Adjust worker resources and workspace size if needed.
+
+5. **Apply:**
+
+   ```bash
+   kubectl apply -k deploy/kubernetes
+   kubectl -n agent-portal-system logs deploy/agent-portal-controller -f
+   ```
+
+   The controller exits at startup if it cannot read its credential or list
+   pods in the worker namespace. Once it reconciles, the shared computer shows
+   as online in Portal.
+
+If Portal runs inside the same cluster, add an egress rule to
+`workers.yaml` that allows the Portal Service; private addresses are
+otherwise blocked.
+
+## Provider credentials
+
+There are no cluster-wide provider credentials. Each session uses only its
+owner's own Claude or Codex login, provided in one of two ways:
+
+- **Login from a session.** The user logs in to Claude or Codex from a
+  session on the shared computer. The login is stored in their workspace and
+  persists across their later sessions there.
+- **Operator-provisioned Secret.** Create a Secret named
+  `portal-provider-<portal-user-id>` in `agent-portal-workers`. Only that
+  user's worker pods mount it. Recognized keys:
+
+  | Key | Installed as |
+  |---|---|
+  | `claude-credentials.json` | `~/.claude/.credentials.json` |
+  | `codex-auth.json` | `~/.codex/auth.json` |
+
+  ```bash
+  kubectl -n agent-portal-workers create secret generic \
+    portal-provider-<portal-user-id> \
+    --from-file=claude-credentials.json=./credentials.json \
+    --from-file=codex-auth.json=./auth.json
+  ```
+
+  At session start a file is copied into the workspace home only if that
+  file does not already exist there, so a login refreshed during a session
+  is never overwritten. To force a new credential, remove the file from the
+  workspace (or the workspace itself) as well as updating the Secret.
+
+The Portal user id is the opaque UUID shown in the shared computer's
+roster; it is the only mapping from Portal user to Secret and workspace.
+
+## Workspaces
+
+Each user gets one PersistentVolumeClaim, `portal-ws-<portal-user-id>`, which
+is mounted as `/workspace` (`$HOME`) in each of their sessions. It is created
+on first use and **never deleted by the controller**. Remove it yourself when a
+user leaves.
+
+With the default `ReadWriteOnce` access mode, a user's concurrent sessions
+are scheduled onto the node that holds their volume. With an RWX
+StorageClass set `WORKSPACE_ACCESS_MODE=ReadWriteMany` to spread them out.
+
+## Operating
+
+**Capacity and drain** are set in Portal, not in the cluster. Portal tells the
+controller how many sessions may run and whether the computer is draining.
+Over capacity, new sessions report "pending (capacity)". While draining,
+running sessions continue and new ones stay pending.
+
+**Lifecycle.** Each session runs in one pod named `pw-<session>-g<generation>`.
+The controller never runs two pods for one session, never restarts an exited
+pod, and deletes pods Portal no longer wants. When Portal stops a session, the
+pod gets 30 seconds to shut down gracefully. Start failures are reported to
+Portal with a bounded reason (out of memory, image pull, unschedulable,
+configuration).
+
+**Restarting the controller** from Portal reinitializes the controller (it
+re-reads its credential and the cluster) without touching running workers.
+Deleting the controller pod has the same effect.
+
+**Upgrading.** Change both image tags in `kustomization.yaml` and re-apply.
+The controller is replaced in place (`Recreate`), and running sessions are not
+interrupted. They keep their current image until their next start.
+
+**Rotating the machine credential.** Portal only revokes an enrollment once
+the computer is idle:
+
+1. Turn on drain in Portal, then stop the remaining sessions or wait for them
+   to finish, until Portal shows no running sessions.
+2. Revoke the enrollment, generate a new code and enroll again (step 2 of
+   Install).
+3. Replace the Secret and restart the controller, which reads its credential
+   only at startup or on a Portal restart:
+
+   ```bash
+   kubectl -n agent-portal-system create secret generic portal-controller-machine \
+     --from-literal=machine-token='ap_machine_…' --dry-run=client -o yaml | kubectl apply -f -
+   kubectl -n agent-portal-system rollout restart deploy/agent-portal-controller
+   ```
+
+4. Turn drain off. Workspaces are unaffected throughout.
+
+**Uninstalling.** `kubectl delete -k deploy/kubernetes` deletes the
+namespaces, **including every workspace**. To keep the workspaces, delete only
+the controller Deployment and worker pods, or back up the PVCs first.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Computer offline in Portal | Controller logs; `PORTAL_BACKEND_URL` reachable; Secret `portal-controller-machine` present |
+| Session pending "capacity" / "draining" | Capacity and drain settings in Portal |
+| Session pending "Unschedulable" | Node resources vs. `WORKER_*_REQUEST`; for RWO workspaces, the node holding the user's volume |
+| Failed "Could not pull worker image" | `WORKER_IMAGE` tag exists and the cluster can pull from ghcr.io |
+| Session starts but the agent cannot authenticate | The user's login in their workspace, or `portal-provider-<user-id>` |
+
+Pod state: `kubectl -n agent-portal-workers get pods -L agent-portal.dev/session-id,agent-portal.dev/user-id`.

@@ -1,0 +1,35 @@
+# One shared computer = one install of this kustomization in one cluster.
+# Edit the values marked CHANGE-ME, then: kubectl apply -k deploy/kubernetes
+# Full runbook: docs/KUBERNETES.md
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespaces.yaml
+  - controller.yaml
+  - workers.yaml
+
+# Controller and worker images must come from the same release:
+# <portal-version> (e.g. 2.15.4821) or the full commit SHA.
+images:
+  - name: ghcr.io/meawoppl/agent-portal-controller
+    newTag: CHANGE-ME
+
+configMapGenerator:
+  - name: agent-portal-controller
+    namespace: agent-portal-system
+    literals:
+      - PORTAL_BACKEND_URL=https://CHANGE-ME.example.com
+      - PORTAL_HOST_ID=CHANGE-ME
+      - WORKER_IMAGE=ghcr.io/meawoppl/agent-portal-worker:CHANGE-ME
+      - WORKER_NAMESPACE=agent-portal-workers
+      # Optional tuning, shown with defaults:
+      # - WORKER_IMAGE_PULL_POLICY=IfNotPresent
+      # - WORKER_CPU_REQUEST=250m
+      # - WORKER_CPU_LIMIT=2
+      # - WORKER_MEMORY_REQUEST=1Gi
+      # - WORKER_MEMORY_LIMIT=4Gi
+      # - WORKSPACE_SIZE=20Gi
+      # - WORKSPACE_STORAGE_CLASS=<cluster default>
+      # - WORKSPACE_ACCESS_MODE=ReadWriteOnce
+      # - RECONCILE_INTERVAL_SECS=10

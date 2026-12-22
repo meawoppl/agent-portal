@@ -1,0 +1,106 @@
+# The shared-host controller: exactly one replica per enrolled host.
+#
+# It holds the host's machine credential (Secret portal-controller-machine,
+# created at enrollment, see docs/KUBERNETES.md) and may only manage worker
+# pods, worker credentials and workspace claims in agent-portal-workers.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agent-portal-controller
+  namespace: agent-portal-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agent-portal-controller
+  namespace: agent-portal-workers
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agent-portal-controller
+  namespace: agent-portal-workers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agent-portal-controller
+subjects:
+  - kind: ServiceAccount
+    name: agent-portal-controller
+    namespace: agent-portal-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-portal-controller
+  namespace: agent-portal-system
+  labels:
+    app.kubernetes.io/name: agent-portal-controller
+spec:
+  replicas: 1
+  # Never run two controllers for one host, even during an upgrade.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agent-portal-controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agent-portal-controller
+    spec:
+      serviceAccountName: agent-portal-controller
+      enableServiceLinks: false
+      # Workers keep running while the controller stops; there is nothing to drain.
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # Secret files are root-owned; fsGroup makes the token group-readable.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: ghcr.io/meawoppl/agent-portal-controller
+          args: ["run"]
+          envFrom:
+            - configMapRef:
+                name: agent-portal-controller
+          env:
+            - name: PORTAL_MACHINE_TOKEN_FILE
+              value: /var/run/portal-controller/machine-token
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: machine-token
+              mountPath: /var/run/portal-controller
+              readOnly: true
+      volumes:
+        - name: machine-token
+          secret:
+            secretName: portal-controller-machine
+            defaultMode: 0440
+            items:
+              - key: machine-token
+                path: machine-token

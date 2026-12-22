@@ -194,11 +194,11 @@ pub fn worker_pod(template: &WorkerTemplate, spec: &SharedWorkerSpec) -> Option<
             }],
             "volumes": [
                 {"name": "workspace", "persistentVolumeClaim": {"claimName": workspace_name(spec.user_id)}},
-                {"name": "credential", "secret": {"secretName": name, "defaultMode": 0o400}},
+                {"name": "credential", "secret": {"secretName": name, "defaultMode": 0o440}},
                 {"name": "provider", "secret": {
                     "secretName": provider_secret_name(spec.user_id),
                     "optional": true,
-                    "defaultMode": 0o400,
+                    "defaultMode": 0o440,
                 }},
                 {"name": "tmp", "emptyDir": {}},
             ],

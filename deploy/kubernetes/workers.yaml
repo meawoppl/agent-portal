@@ -1,0 +1,46 @@
+# Identity and network fence for worker pods.
+#
+# Workers run as agent-portal-worker, which is bound to no Role and whose
+# token is never mounted, so a session holds no cluster privileges.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agent-portal-worker
+  namespace: agent-portal-workers
+automountServiceAccountToken: false
+---
+# No inbound traffic. Outbound: cluster DNS, plus the public internet for
+# Portal, provider APIs, package registries and git remotes. Private ranges
+# (the node network, cluster services, cloud metadata) are blocked; if Portal
+# itself runs inside this cluster, add an egress rule for its Service.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agent-portal-workers
+  namespace: agent-portal-workers
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: agent-portal-controller
+  policyTypes: ["Ingress", "Egress"]
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+              - 127.0.0.0/8
