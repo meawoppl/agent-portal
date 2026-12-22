@@ -5,7 +5,7 @@ mod confirm_modal;
 pub mod copy_button;
 mod copy_command;
 mod count_up;
-mod cron_describe;
+pub(crate) mod cron_describe;
 mod diff;
 mod dismissible_backdrop;
 pub mod expandable;

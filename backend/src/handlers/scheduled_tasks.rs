@@ -308,6 +308,10 @@ pub async fn upcoming_tasks_handler(
         starts_at: starts_at.to_rfc3339(),
         ends_at: ends_at.to_rfc3339(),
         occurrences,
+        schedules: tasks
+            .into_iter()
+            .map(|task| (task.id, (task.cron_expression, task.timezone)))
+            .collect(),
         truncated,
     }))
 }

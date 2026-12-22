@@ -29,7 +29,10 @@ fn expand_element(elem: &str, lo: u32, hi: u32) -> Option<Vec<u32>> {
         let mut v = start;
         while v <= end {
             vals.push(v);
-            v += step;
+            let Some(next) = v.checked_add(step) else {
+                break;
+            };
+            v = next;
         }
         Some(vals)
     } else if let Some((a, b)) = elem.split_once('-') {
@@ -66,6 +69,52 @@ fn parse_field(field: &str, lo: u32, hi: u32) -> Option<Option<Vec<u32>>> {
     all.sort_unstable();
     all.dedup();
     Some(Some(all))
+}
+
+/// Inspect the times within a scheduled day, including schedules restricted to
+/// weekdays or business hours. A single daily firing is never an hourly series.
+pub(crate) fn hourly_or_more(expr: &str) -> bool {
+    let fields: Vec<_> = expr.split_whitespace().collect();
+    if fields.len() != 5 {
+        return false;
+    }
+    let (Some(minutes), Some(hours)) =
+        (parse_field(fields[0], 0, 59), parse_field(fields[1], 0, 23))
+    else {
+        return false;
+    };
+    let minutes = minutes.unwrap_or_else(|| (0..60).collect());
+    let hours = hours.unwrap_or_else(|| (0..24).collect());
+    let mut times = hours
+        .into_iter()
+        .flat_map(|h| minutes.iter().map(move |m| h * 60 + m));
+    let Some(mut previous) = times.next() else {
+        return false;
+    };
+    let mut repeated = false;
+    for time in times {
+        if time - previous > 60 {
+            return false;
+        }
+        previous = time;
+        repeated = true;
+    }
+    repeated
+}
+
+#[test]
+fn frequency_respects_active_hours_and_minute_offsets() {
+    for expr in [
+        "0 * * * *",
+        "*/15 * * * *",
+        "17 9-17 * * MON-FRI",
+        "* 9 * * *",
+    ] {
+        assert!(hourly_or_more(expr), "{expr}");
+    }
+    for expr in ["0 */2 * * *", "0 9 * * *", "0 8,17 * * *", "invalid"] {
+        assert!(!hourly_or_more(expr), "{expr}");
+    }
 }
 
 fn format_hour_min(h: u32, m: u32) -> String {
