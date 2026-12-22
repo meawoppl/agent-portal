@@ -175,12 +175,11 @@ Deleting the controller pod has the same effect.
 The controller is replaced in place (`Recreate`), and running sessions are not
 interrupted. They keep their current image until their next start.
 
-**Rotating the machine credential.** Portal only revokes an enrollment once
-the computer is idle:
+**Rotating the machine credential.** For routine rotation, retire the enrollment once the computer is idle:
 
 1. Turn on drain in Portal, then stop the remaining sessions or wait for them
    to finish, until Portal shows no running sessions.
-2. Revoke the enrollment, generate a new code and enroll again (step 2 of
+2. Retire the enrollment, generate a new code and enroll again (step 2 of
    Install).
 3. Replace the Secret and restart the controller, which reads its credential
    only at startup or on a Portal restart:
@@ -193,11 +192,19 @@ the computer is idle:
 
 4. Turn drain off. Workspaces are unaffected throughout.
 
-**Transferring ownership.** Transferring the shared computer in Portal moves
-Portal management authority (audience, grants, capacity, drain) to the new
-owner and invalidates the current enrollment. The controller stops being
-accepted until the new owner enrolls again and the operator swaps the Secret
-and restarts the controller, as in rotation above. A transfer changes nothing
+**Emergency revocation.** The owner can revoke a machine credential while
+the controller is offline. Portal drains the computer, invalidates outstanding
+enrollment codes and worker credentials, and requests worker teardown. Enroll
+a replacement controller to reconcile the stopped workloads. The computer
+stays drained until the controller reports zero running workers, Portal has
+received all pending stop acknowledgments, and an operator turns drain off.
+
+**Transferring ownership.** The current owner sends a transfer offer in Portal.
+The invited user or a current administrator of the recipient organization must
+accept while the computer is drained and teardown is complete. Acceptance
+resets the audience to Private, removes old grants and invalidates enrollment.
+The recipient can then enroll again and ask the cluster operator to replace
+the controller credential as in rotation above. A transfer changes nothing
 in the cluster: its administrators keep full infrastructure access, and every
 `portal-ws-<user-id>` PVC and its data stays on that cluster. The new owner
 should agree with the cluster operator on which workspaces to keep. Workspace
