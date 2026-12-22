@@ -311,6 +311,27 @@ pub fn delete_user_sessions(
     }
     let (sessions_to_clear, deleted_sessions, deleted_messages, deleted_members) =
         conn.transaction::<_, DeleteSessionError, _>(|conn| {
+            use crate::schema::shared_hosts as hosts;
+            let assignments = workers::table
+                .inner_join(sessions::table)
+                .filter(sessions::user_id.eq(user_id))
+                .select((workers::host_id, workers::session_id))
+                .order((workers::host_id, workers::session_id))
+                .load::<(Uuid, Uuid)>(conn)?;
+            let host_ids: Vec<_> = assignments.iter().map(|(host, _)| *host).collect();
+            let shared_ids: Vec<_> = assignments.iter().map(|(_, session)| *session).collect();
+            hosts::table
+                .filter(hosts::id.eq_any(host_ids))
+                .select(hosts::id)
+                .order(hosts::id)
+                .for_update()
+                .load::<Uuid>(conn)?;
+            workers::table
+                .filter(workers::session_id.eq_any(&shared_ids))
+                .select(workers::session_id)
+                .order((workers::host_id, workers::session_id))
+                .for_update()
+                .load::<Uuid>(conn)?;
             // Lock the exact roster being deleted.
             let session_ids: Vec<Uuid> = sessions::table
                 .filter(sessions::user_id.eq(user_id))
@@ -320,7 +341,8 @@ pub fn delete_user_sessions(
                         .filter(
                             workers::desired_running
                                 .eq(true)
-                                .or(workers::phase.eq("stopping")),
+                                .or(workers::phase.eq("stopping"))
+                                .or(workers::session_id.ne_all(&shared_ids)),
                         ),
                 )))
                 .select(sessions::id)

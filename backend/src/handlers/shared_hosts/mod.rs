@@ -36,6 +36,7 @@ struct Host {
     last_seen_at: Option<DateTime<Utc>>,
     observed_running: Option<i32>,
     controller_version: Option<String>,
+    recovery_required: bool,
 }
 
 impl Host {
@@ -80,7 +81,7 @@ impl Host {
         };
         let running = running_users(conn, self.id)?.values().copied().sum();
         let max_sessions = self.max_sessions as u32;
-        let online = self.online();
+        let online = self.online() && machine::enrolled(conn, self.id)?;
         let ineligible_reason = if self.draining {
             Some(HostLaunchBlock::Draining)
         } else if !online {
@@ -230,6 +231,9 @@ pub(crate) fn authorize_launch(
     require_access(conn, &host, user)?;
     if host.draining {
         return Err(AppError::Conflict("Shared host is draining"));
+    }
+    if !host.online() || !machine::enrolled(conn, host.id)? {
+        return Err(AppError::Conflict("Shared host is offline"));
     }
     Ok(SharedHostAdmission {
         max_sessions: host.max_sessions,

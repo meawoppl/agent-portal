@@ -96,13 +96,18 @@ pub(crate) fn record_machine_heartbeat(
     policy(conn, host)
 }
 
-pub(super) fn ready_to_retire(conn: &mut PgConnection, host: &Host) -> Result<(), AppError> {
-    let enrolled = hosts::table
-        .find(host.id)
+pub(super) fn enrolled(conn: &mut PgConnection, host: Uuid) -> QueryResult<bool> {
+    hosts::table
+        .find(host)
         .select(hosts::machine_token_hash.is_not_null())
-        .first::<bool>(conn)?;
+        .first(conn)
+}
+
+pub(super) fn ready_to_retire(conn: &mut PgConnection, host: &Host) -> Result<(), AppError> {
+    let enrolled = enrolled(conn, host.id)?;
     if !running_users(conn, host.id)?.is_empty()
-        || enrolled && !(host.draining && host.online() && host.observed_running == Some(0))
+        || (enrolled || host.recovery_required)
+            && !(enrolled && host.draining && host.online() && host.observed_running == Some(0))
     {
         return Err(AppError::Conflict(
             "Drain the host and wait for all workloads to stop",
@@ -121,7 +126,9 @@ pub(super) fn issue_enrollment(
         if require_access(conn, &row, user)?.role != HostRole::Owner {
             return Err(AppError::Forbidden);
         }
-        ready_to_retire(conn, &row)?;
+        if enrolled(conn, row.id)? || !row.draining {
+            ready_to_retire(conn, &row)?;
+        }
         let code = opaque(ENROLLMENT_PREFIX);
         let expires_at = Utc::now() + Duration::minutes(15);
         diesel::update(hosts::table.find(host))
@@ -154,7 +161,9 @@ pub(super) fn redeem_enrollment(
         }
         // Capacity and drain may have changed after the code was issued.
         let host = locked_host(conn, host_id)?;
-        ready_to_retire(conn, &host)?;
+        if enrolled(conn, host.id)? || !host.draining {
+            ready_to_retire(conn, &host)?;
+        }
         let machine_token = opaque(MACHINE_PREFIX);
         diesel::update(hosts::table.find(host_id))
             .set((
@@ -185,6 +194,7 @@ pub(super) fn clear_enrollment(conn: &mut PgConnection, id: Uuid) -> QueryResult
             hosts::controller_version.eq(None::<String>),
             hosts::machine_token_hash.eq(None::<String>),
             hosts::restart_ack_generation.eq(hosts::restart_generation),
+            hosts::recovery_required.eq(false),
         ))
         .execute(conn)?;
     Ok(())

@@ -52,6 +52,13 @@ fn audiences_and_direct_grants_are_live_and_never_share_a_transcript() {
                 HostOwner::Organization { id: organization },
                 HostAudience::Private,
             );
+            assert!(matches!(
+                authorize_launch(conn, owner.id, host),
+                Err(AppError::Conflict(_))
+            ));
+            let enrollment = machine::issue_enrollment(conn, host, owner.id)?;
+            machine::redeem_enrollment(conn, &enrollment.code)?;
+            machine::record_machine_heartbeat(conn, host, "test-controller", 0)?;
             for (id, role) in [(manager.id, "manager"), (outsider.id, "member")] {
                 diesel::insert_into(grants::table)
                     .values((
@@ -119,8 +126,16 @@ fn transfer_serializes_with_admission_and_retires_old_machine_authority() {
     let id = create_host(
         &mut conn,
         HostOwner::User { id: old_owner.id },
-        HostAudience::Private,
+        HostAudience::Selected,
     );
+    diesel::insert_into(grants::table)
+        .values((
+            grants::host_id.eq(id),
+            grants::user_id.eq(new_owner.id),
+            grants::role.eq("manager"),
+        ))
+        .execute(&mut conn)
+        .unwrap();
     let first = machine::issue_enrollment(&mut conn, id, old_owner.id).unwrap();
     let enrolled = machine::redeem_enrollment(&mut conn, &first.code).unwrap();
     assert!(matches!(
@@ -135,12 +150,25 @@ fn transfer_serializes_with_admission_and_retires_old_machine_authority() {
     let outstanding = machine::issue_enrollment(&mut conn, id, old_owner.id).unwrap();
     conn.transaction::<_, AppError, _>(|conn| {
         let host = locked_host(conn, id)?;
-        control::transfer_owner(
+        let offer = control::offer_transfer(
             conn,
             &host,
             old_owner.id,
             HostOwner::User { id: new_owner.id },
         )?;
+        assert!(matches!(
+            control::transfer_owner(conn, &host, old_owner.id, offer),
+            Err(AppError::Forbidden)
+        ));
+        assert!(matches!(
+            control::transfer_owner(conn, &host, new_owner.id, Uuid::new_v4()),
+            Err(AppError::NotFound(_))
+        ));
+        assert_eq!(
+            require_access(conn, &host, new_owner.id)?.role,
+            HostRole::Manager
+        );
+        control::transfer_owner(conn, &host, new_owner.id, offer)?;
         let pool = pool.clone();
         let blocked = std::thread::spawn(move || {
             pool.get().unwrap().transaction::<_, AppError, _>(|conn| {
@@ -162,6 +190,18 @@ fn transfer_serializes_with_admission_and_retires_old_machine_authority() {
         machine::redeem_enrollment(&mut conn, &outstanding.code),
         Err(AppError::Unauthorized)
     ));
+    assert_eq!(
+        locked_host(&mut conn, id).unwrap().audience(),
+        HostAudience::Private
+    );
+    assert_eq!(
+        grants::table
+            .filter(grants::host_id.eq(id))
+            .count()
+            .get_result::<i64>(&mut conn)
+            .unwrap(),
+        0
+    );
     assert!(machine::issue_enrollment(&mut conn, id, old_owner.id).is_err());
     let enrollment = machine::issue_enrollment(&mut conn, id, new_owner.id).unwrap();
     let recipient_machine = machine::redeem_enrollment(&mut conn, &enrollment.code).unwrap();
@@ -177,6 +217,11 @@ fn transfer_serializes_with_admission_and_retires_old_machine_authority() {
         .set(hosts::draining.eq(false))
         .execute(&mut conn)
         .unwrap();
+    assert!(matches!(
+        authorize_launch(&mut conn, new_owner.id, id),
+        Err(AppError::Conflict(_))
+    ));
+    machine::record_machine_heartbeat(&mut conn, id, "test-controller", 0).unwrap();
     assert!(authorize_launch(&mut conn, new_owner.id, id).is_ok());
     assert!(authorize_launch(&mut conn, old_owner.id, id).is_err());
     diesel::delete(hosts::table.find(id))
@@ -223,6 +268,16 @@ async fn close_and_disabled_owner_cleanup_wait_for_ack_before_releasing_reservat
     let owner_close = insert_session(&mut conn, user.id, "shared close");
     let admin_close = insert_session(&mut conn, user.id, "shared banned cleanup");
     let personal = insert_session(&mut conn, user.id, "personal cleanup");
+    let stopped = insert_session(&mut conn, user.id, "already stopped shared worker");
+    diesel::insert_into(workers::table)
+        .values((
+            workers::session_id.eq(stopped.id),
+            workers::host_id.eq(host),
+            workers::phase.eq("stopped"),
+            workers::desired_running.eq(false),
+        ))
+        .execute(&mut conn)
+        .unwrap();
     use crate::schema::{scheduled_task_runs as runs, scheduled_tasks as tasks};
     let task = diesel::insert_into(tasks::table)
         .values(crate::models::NewScheduledTask {
@@ -302,7 +357,7 @@ async fn close_and_disabled_owner_cleanup_wait_for_ack_before_releasing_reservat
         .unwrap();
     let (deleted, _, _) =
         crate::handlers::helpers::delete_user_sessions(&mut conn, user.id, manager).unwrap();
-    assert_eq!(deleted, 1);
+    assert_eq!(deleted, 2);
     assert!(
         !diesel::select(diesel::dsl::exists(sessions::table.find(personal.id)))
             .get_result::<bool>(&mut conn)
@@ -388,4 +443,219 @@ fn a_full_old_proxy_queue_does_not_cancel_its_replacement() {
     manager.register_session(session.into(), replacement, fresh.clone());
     manager.terminate_shared_proxy(session, generation);
     assert!(!fresh.is_cancelled());
+}
+
+#[tokio::test]
+async fn offline_emergency_recovery_requires_stopped_workers_and_fresh_heartbeat() {
+    use axum::{
+        body::Body,
+        extract::{Path, State},
+        http::{header, HeaderMap, Request, StatusCode},
+        Json,
+    };
+    use shared::api::shared_worker::{SharedWorkerPhase, SharedWorkerStatus};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let Some(pool) = shared_pool() else { return };
+    let mut conn = pool.get().unwrap();
+    let owner = insert_user(&mut conn, "shared recovery owner");
+    let other = insert_user(&mut conn, "shared recovery manager");
+    let host = create_host(
+        &mut conn,
+        HostOwner::User { id: owner.id },
+        HostAudience::Selected,
+    );
+    diesel::insert_into(grants::table)
+        .values((
+            grants::host_id.eq(host),
+            grants::user_id.eq(other.id),
+            grants::role.eq("manager"),
+        ))
+        .execute(&mut conn)
+        .unwrap();
+    let first = machine::issue_enrollment(&mut conn, host, owner.id).unwrap();
+    let old = machine::redeem_enrollment(&mut conn, &first.code).unwrap();
+    machine::record_machine_heartbeat(&mut conn, host, "test-controller", 0).unwrap();
+    diesel::update(hosts::table.find(host))
+        .set(hosts::draining.eq(true))
+        .execute(&mut conn)
+        .unwrap();
+    let outstanding = machine::issue_enrollment(&mut conn, host, owner.id).unwrap();
+    diesel::update(hosts::table.find(host))
+        .set((
+            hosts::draining.eq(false),
+            hosts::last_seen_at.eq(Utc::now() - Duration::minutes(2)),
+        ))
+        .execute(&mut conn)
+        .unwrap();
+    assert!(matches!(
+        authorize_launch(&mut conn, owner.id, host),
+        Err(AppError::Conflict(_))
+    ));
+    let session = insert_session(&mut conn, owner.id, "recovery workload");
+    let token = assignment(&mut conn, host, &session);
+    let state = Arc::new(test_app_state(pool.clone()));
+    let app = crate::routes::build_router(state.clone()).unwrap();
+    let request = |who, action: &str, body: &'static str| {
+        let jar = tower_cookies::Cookies::default();
+        jar.signed(&state.cookie_key)
+            .add(crate::auth::web_session::cookie(who, true));
+        let cookie = jar.get(shared::protocol::SESSION_COOKIE_NAME).unwrap();
+        Request::builder()
+            .method(if action == "drain" { "PUT" } else { "POST" })
+            .uri(format!("/api/shared-hosts/{host}/{action}"))
+            .header(
+                header::COOKIE,
+                format!("{}={}", cookie.name(), cookie.value()),
+            )
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    for (actor, expected) in [
+        (other.id, StatusCode::FORBIDDEN),
+        (owner.id, StatusCode::NO_CONTENT),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request(actor, "enrollment/revoke", ""))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    assert!(matches!(
+        machine::authenticate_machine(&mut conn, &old.machine_token),
+        Err(AppError::Unauthorized)
+    ));
+    assert!(matches!(
+        machine::redeem_enrollment(&mut conn, &outstanding.code),
+        Err(AppError::Unauthorized)
+    ));
+    assert!(tokens::table
+        .find(token)
+        .select(tokens::revoked)
+        .first::<bool>(&mut conn)
+        .unwrap());
+    let recovery = machine::issue_enrollment(&mut conn, host, owner.id).unwrap();
+    let fresh = machine::redeem_enrollment(&mut conn, &recovery.code).unwrap();
+    machine::record_machine_heartbeat(&mut conn, host, "test-controller", 0).unwrap();
+    assert_eq!(
+        running_users(&mut conn, host).unwrap().get(&owner.id),
+        Some(&1)
+    );
+    let undrain = || request(owner.id, "drain", r#"{"draining":false}"#);
+    assert_eq!(
+        app.clone().oneshot(undrain()).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {}", fresh.machine_token).parse().unwrap(),
+    );
+    crate::handlers::shared_dispatch::status(
+        State(state.clone()),
+        Path((host, session.id)),
+        headers,
+        Json(SharedWorkerStatus {
+            generation: 2,
+            status: SharedWorkerPhase::Stopped,
+            reason: None,
+            exit_code: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(running_users(&mut conn, host).unwrap().is_empty());
+    assert!(matches!(
+        authorize_launch(&mut conn, owner.id, host),
+        Err(AppError::Conflict(_))
+    ));
+    assert_eq!(
+        app.oneshot(undrain()).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(authorize_launch(&mut conn, owner.id, host).is_ok());
+    diesel::delete(sessions::table.find(session.id))
+        .execute(&mut conn)
+        .unwrap();
+    diesel::delete(hosts::table.find(host))
+        .execute(&mut conn)
+        .unwrap();
+    diesel::delete(users::table.filter(users::id.eq_any([owner.id, other.id])))
+        .execute(&mut conn)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn archive_failure_reports_durable_shared_close_as_accepted() {
+    use crate::archive::{ArchiveBackendConfig, ArchiveConfig, ArchiveRuntime};
+    use axum::response::IntoResponse;
+    use std::sync::Arc;
+    let Some(pool) = shared_pool() else { return };
+    let mut conn = pool.get().unwrap();
+    let owner = insert_user(&mut conn, "shared archive failure");
+    let host = create_host(
+        &mut conn,
+        HostOwner::User { id: owner.id },
+        HostAudience::Private,
+    );
+    let session = insert_session(&mut conn, owner.id, "already stopped shared session");
+    diesel::insert_into(workers::table)
+        .values((
+            workers::session_id.eq(session.id),
+            workers::host_id.eq(host),
+            workers::phase.eq("stopped"),
+            workers::desired_running.eq(false),
+        ))
+        .execute(&mut conn)
+        .unwrap();
+
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("archive");
+    std::fs::File::create(&root).unwrap();
+    let mut state = test_app_state(pool.clone());
+    state.archive = Some(Arc::new(
+        ArchiveRuntime::new(ArchiveConfig {
+            backend: ArchiveBackendConfig::Local { root },
+            transcripts: true,
+            media: false,
+        })
+        .unwrap(),
+    ));
+    let response = crate::handlers::sessions::close_session(&state, &session)
+        .await
+        .unwrap();
+    assert_eq!(
+        response.into_response().status(),
+        axum::http::StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        workers::table
+            .find(session.id)
+            .select(workers::delete_record_costs)
+            .first::<Option<bool>>(&mut conn)
+            .unwrap(),
+        Some(true)
+    );
+
+    state.archive = None;
+    crate::handlers::shared_host_deletion::finish_ready(&state, host)
+        .await
+        .unwrap();
+    assert!(sessions::table
+        .find(session.id)
+        .select(sessions::id)
+        .first::<Uuid>(&mut conn)
+        .optional()
+        .unwrap()
+        .is_none());
+    diesel::delete(hosts::table.find(host))
+        .execute(&mut conn)
+        .unwrap();
+    diesel::delete(users::table.find(owner.id))
+        .execute(&mut conn)
+        .unwrap();
 }

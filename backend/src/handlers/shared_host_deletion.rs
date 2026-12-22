@@ -13,6 +13,7 @@ use uuid::Uuid;
 #[derive(Clone, Copy)]
 pub(super) struct Request {
     pub waiting: bool,
+    pub record_costs: bool,
     pub socket_generation: Option<u64>,
 }
 
@@ -50,8 +51,9 @@ pub(super) fn request(
         let socket_generation = desired
             .then(|| manager.current_connection_gen(&session))
             .flatten();
+        let record_costs = record_costs && previous.unwrap_or(true);
         diesel::update(workers::table.find(session))
-            .set(workers::delete_record_costs.eq(Some(record_costs && previous.unwrap_or(true))))
+            .set(workers::delete_record_costs.eq(Some(record_costs)))
             .execute(conn)?;
         if desired {
             crate::db::session_lifecycle::pause(conn, session)?;
@@ -63,6 +65,7 @@ pub(super) fn request(
             == "stopping";
         Ok(Some(Request {
             waiting,
+            record_costs,
             socket_generation,
         }))
     })
@@ -115,12 +118,16 @@ pub(super) async fn finish_ready(state: &AppState, host: Uuid) -> Result<(), App
         })
         .await?;
     for (session, record_costs) in rows {
-        if let Err(error) =
-            super::sessions::archive_and_delete(state, &session, record_costs == Some(true), false)
-                .await
-        {
-            tracing::warn!(?error, session_id = %session.id, "{}: shared session deletion will retry", crate::markers::SHARED_HOST_DELETE_FAILED);
-        }
+        finish_one(state, &session, record_costs == Some(true)).await;
     }
     Ok(())
+}
+pub(super) async fn finish_one(state: &AppState, session: &Session, record_costs: bool) -> bool {
+    match super::sessions::archive_and_delete(state, session, record_costs, false).await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(?error, session_id = %session.id, "{}: shared session deletion will retry", crate::markers::SHARED_HOST_DELETE_FAILED);
+            false
+        }
+    }
 }

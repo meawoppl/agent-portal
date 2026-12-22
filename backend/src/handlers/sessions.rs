@@ -293,11 +293,15 @@ pub(crate) async fn close_session(
                 .session_manager
                 .terminate_shared_proxy(id, generation);
         }
-        if request.waiting {
+        if request.waiting
+            || !super::shared_host_deletion::finish_one(app_state, session, request.record_costs)
+                .await
+        {
             return Ok(EmptyResponse::ACCEPTED);
         }
+        return Ok(EmptyResponse::NO_CONTENT);
     }
-    archive_and_delete(app_state, session, true, request.is_none()).await?;
+    archive_and_delete(app_state, session, true, true).await?;
     Ok(EmptyResponse::NO_CONTENT)
 }
 
