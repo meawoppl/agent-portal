@@ -30,6 +30,7 @@ mod session_plugins;
 mod session_spawn;
 mod summarize;
 mod work_queue;
+mod worker;
 mod worktree;
 
 use clap::{Parser, Subcommand};
@@ -225,6 +226,10 @@ enum Command {
     },
     /// Terminate the agent session this command is running inside.
     Seppuku,
+    /// Run exactly one session with a session-scoped credential, then exit.
+    /// The entrypoint of a shared-host worker pod; not for interactive use.
+    #[command(hide = true)]
+    Worker(worker::WorkerArgs),
 }
 
 #[derive(Subcommand, Debug)]
@@ -660,6 +665,10 @@ async fn main() -> anyhow::Result<()> {
     match args.command {
         Some(Command::Secret { action }) => {
             return secret::run(action, args.backend_url, args.dev).await;
+        }
+        Some(Command::Worker(worker_args)) => {
+            let code = worker::run(worker_args).await?;
+            std::process::exit(code);
         }
         Some(Command::Login) => return cmd_login(&args).await,
         Some(Command::Update) => return cmd_update().await,
