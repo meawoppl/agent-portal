@@ -153,8 +153,12 @@ StorageClass set `WORKSPACE_ACCESS_MODE=ReadWriteMany` to spread them out.
 
 **Capacity and drain** are set in Portal, not in the cluster. Portal tells the
 controller how many sessions may run and whether the computer is draining.
-Over capacity, new sessions report "pending (capacity)". While draining,
-running sessions continue and new ones stay pending.
+Portal enforces both at launch: while the computer is draining or full, a new
+launch is refused (shown as draining or at capacity) and is never assigned to
+the cluster. Running sessions are unaffected by either setting. Only sessions
+already assigned when a limit is lowered or drain is turned on can be held by
+the controller; they report "pending (capacity)" or "pending (draining)"
+until room frees or drain is turned off.
 
 **Lifecycle.** Each session runs in one pod named `pw-<session>-g<generation>`.
 The controller never runs two pods for one session, never restarts an exited
@@ -209,7 +213,8 @@ the controller Deployment and worker pods, or back up the PVCs first.
 | Symptom | Check |
 |---|---|
 | Computer offline in Portal | Controller logs; `PORTAL_BACKEND_URL` reachable; Secret `portal-controller-machine` present |
-| Session pending "capacity" / "draining" | Capacity and drain settings in Portal |
+| Launch refused "at capacity" / "draining" | Capacity and drain settings in Portal |
+| Session pending "capacity" / "draining" | A limit was lowered or drain turned on after it was assigned |
 | Session pending "Unschedulable" | Node resources vs. `WORKER_*_REQUEST`; for RWO workspaces, the node holding the user's volume |
 | Failed "Could not pull worker image" | `WORKER_IMAGE` tag exists and the cluster can pull from ghcr.io |
 | Session starts but the agent cannot authenticate | The user's login in their workspace, or `portal-provider-<user-id>` |
