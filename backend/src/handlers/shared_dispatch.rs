@@ -276,7 +276,14 @@ struct WorkerRow {
     #[diesel(sql_type=Nullable<SqlUuid>)]
     token_id: Option<Uuid>,
 }
-const WORKERS:&str="SELECT w.session_id,w.generation,w.desired_running,w.resume,w.token_id,s.user_id,s.agent_type,s.session_name FROM shared_host_sessions w JOIN sessions s ON s.id=w.session_id WHERE w.host_id=$1";
+// A session that has never been sent input has no native conversation to
+// resume: Claude writes its transcript and Codex its rollout only on the first
+// turn, so resuming one fails with "no rollout found". Start it fresh under the
+// same Portal session instead, as the personal launcher does
+// (`reconcile_resume_flag`). Any input at all keeps `resume`, so a conversation
+// that may hold history is never replaced; the launcher also upgrades a fresh
+// Claude start to a resume if a transcript exists.
+const WORKERS:&str="SELECT w.session_id,w.generation,w.desired_running,(w.resume AND s.input_seq>0) AS resume,w.token_id,s.user_id,s.agent_type,s.session_name FROM shared_host_sessions w JOIN sessions s ON s.id=w.session_id WHERE w.host_id=$1";
 
 pub async fn reconcile(
     State(state): State<Arc<AppState>>,
@@ -688,6 +695,17 @@ mod tests {
             .unwrap();
         assert!(resume(&mut conn, &session, outsider).is_err());
         assert!(resume(&mut conn, &session, owner).unwrap());
+        let snap = reconcile(State(state.clone()), Path(h), headers.clone(), report())
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(snap.workers[0].generation, 3);
+        // Never sent input: nothing native to resume, so it starts fresh.
+        assert!(!snap.workers[0].resume);
+        diesel::update(crate::schema::sessions::table.find(id))
+            .set(crate::schema::sessions::input_seq.eq(1_i64))
+            .execute(&mut conn)
+            .unwrap();
         let snap = reconcile(State(state.clone()), Path(h), headers.clone(), report())
             .await
             .unwrap()
