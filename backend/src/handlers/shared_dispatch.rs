@@ -185,14 +185,6 @@ struct WorkerRow {
 }
 const WORKERS:&str="SELECT w.session_id,w.generation,w.desired_running,w.resume,w.token_id,s.user_id,s.agent_type,s.session_name FROM shared_host_sessions w JOIN sessions s ON s.id=w.session_id WHERE w.host_id=$1";
 
-fn authenticate(conn: &mut PgConnection, host: Uuid, headers: &HeaderMap) -> Result<(), AppError> {
-    let bearer = crate::auth::bearer_token(headers).ok_or(AppError::Unauthorized)?;
-    if super::shared_hosts::authenticate_machine(conn, bearer)? != host {
-        return Err(AppError::Forbidden);
-    }
-    Ok(())
-}
-
 /// A mounted worker Secret is immutable for one pod generation. Advance expired
 /// leases under the host lock so the controller replaces that pod before claiming
 /// another credential. A keep-running revocation cannot authorize a replacement.
@@ -250,9 +242,9 @@ pub async fn reconcile(
     let (snapshot, replaced) = state
         .with_db(move |conn| {
             conn.transaction(|conn| {
-                authenticate(conn, host, &headers)?;
-                let machine = super::shared_hosts::record_machine_heartbeat(conn, host)?;
-                let _ = report;
+                super::shared_hosts::authenticate_controller(conn, host, &headers)?;
+                let machine =
+                    super::shared_hosts::record_machine_heartbeat(conn, host, report.running)?;
                 let replaced = expire_credentials(conn, host, &online)?;
                 super::shared_dispatch_schedules::reconcile(conn, host)?;
                 let workers = diesel::sql_query(format!(
@@ -317,7 +309,7 @@ pub async fn claim(
     state
         .with_db(move |conn| {
             conn.transaction(|conn| {
-                authenticate(conn, host, &headers)?;
+                super::shared_hosts::authenticate_controller(conn, host, &headers)?;
                 let w = locked(conn, host, session, req.generation)?;
                 if !w.desired_running {
                     return Err(AppError::Forbidden);
@@ -378,7 +370,7 @@ pub async fn status(
     state
         .with_db(move |conn| {
             conn.transaction(|conn| {
-                authenticate(conn, host, &headers)?;
+                super::shared_hosts::authenticate_controller(conn, host, &headers)?;
                 let w = locked(conn, host, session, req.generation)?;
                 let phase=match req.status {
                     SharedWorkerPhase::Pending=>"pending",
