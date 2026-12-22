@@ -222,9 +222,14 @@ mod tests {
             Some(release)
         );
         assert_eq!(user_agent(), format!("agent-portal-controller/{release}"));
-        // The release patch is the commit count; only a build without git
-        // history falls back to the package placeholder.
-        if crate::BUILD_INFO.git_hash != "unknown" {
+        // The release patch is the commit count; a build without git, or
+        // from a shallow clone, falls back to the package placeholder.
+        let shallow = std::process::Command::new("git")
+            .args(["rev-parse", "--is-shallow-repository"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "true");
+        if crate::BUILD_INFO.git_hash != "unknown" && !shallow {
             assert_ne!(
                 release,
                 env!("CARGO_PKG_VERSION"),
