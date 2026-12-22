@@ -31,15 +31,14 @@ pub(super) fn is_shared_host(conn: &mut PgConnection, host: Uuid) -> QueryResult
         .map(|row| row.is_some())
 }
 
-fn admit(conn: &mut PgConnection, user: Uuid, host: Uuid) -> Result<(), AppError> {
-    let admission = super::shared_hosts::authorize_launch(conn, user, host)?;
+fn ensure_capacity(conn: &mut PgConnection, host: Uuid, max_sessions: i32) -> Result<(), AppError> {
     let count = diesel::sql_query(
         "SELECT count(*) AS n FROM shared_host_sessions WHERE host_id=$1 AND (desired_running OR phase='stopping')",
     )
     .bind::<SqlUuid, _>(host)
     .get_result::<Count>(conn)?
     .n;
-    if count >= i64::from(admission.max_sessions) {
+    if count >= i64::from(max_sessions) {
         return Err(AppError::Conflict("Shared computer is at capacity"));
     }
     Ok(())
@@ -85,7 +84,8 @@ pub(crate) fn enqueue(
         .unwrap_or("Workspace")
         .to_owned();
     conn.transaction::<_, AppError, _>(|conn| {
-        admit(conn, user, host)?;
+        let admission = super::shared_hosts::authorize_launch(conn, user, host)?;
+        ensure_capacity(conn, host, admission.max_sessions)?;
         create_desired_session(
             conn,
             DesiredSessionDraft {
@@ -117,14 +117,40 @@ pub(crate) fn enqueue(
 }
 
 pub(crate) fn stop(conn: &mut PgConnection, session: Uuid) -> QueryResult<usize> {
+    use crate::schema::{proxy_auth_tokens as tokens, shared_host_sessions as workers};
+    let worker = workers::table
+        .find(session)
+        .filter(workers::desired_running.eq(true))
+        .select(workers::token_id)
+        .for_update()
+        .first::<Option<Uuid>>(conn)
+        .optional()?;
+    let Some(prior) = worker else {
+        return Ok(0);
+    };
     super::shared_dispatch_schedules::finish_session(
         conn,
         session,
         shared::api::ScheduledRunOutcome::Cancelled,
         None,
     )?;
-    diesel::sql_query("UPDATE proxy_auth_tokens SET revoked=true WHERE id=(SELECT token_id FROM shared_host_sessions WHERE session_id=$1 FOR UPDATE)").bind::<SqlUuid,_>(session).execute(conn)?;
-    diesel::sql_query("UPDATE shared_host_sessions SET phase=CASE WHEN token_id IS NULL THEN 'stopped' ELSE 'stopping' END,desired_running=false,generation=generation+1,token_id=NULL WHERE session_id=$1 AND desired_running").bind::<SqlUuid,_>(session).execute(conn)
+    if let Some(id) = prior {
+        diesel::update(tokens::table.find(id))
+            .set(tokens::revoked.eq(true))
+            .execute(conn)?;
+    }
+    diesel::update(workers::table.find(session))
+        .set((
+            workers::phase.eq(if prior.is_some() {
+                "stopping"
+            } else {
+                "stopped"
+            }),
+            workers::desired_running.eq(false),
+            workers::generation.eq(workers::generation + 1),
+            workers::token_id.eq(None::<Uuid>),
+        ))
+        .execute(conn)
 }
 
 pub(super) fn resume(
@@ -138,19 +164,33 @@ pub(super) fn resume(
             .get_result::<Host>(conn)
             .optional()?;
     let Some(host) = host else { return Ok(false) };
+    use crate::schema::shared_host_sessions as workers;
     conn.transaction::<_, AppError, _>(|conn| {
-        if actor != session.user_id { return Err(AppError::Forbidden); }
-        // Take the host before the worker and its session, as in reconcile/stop.
-        super::shared_hosts::authorize_launch(conn, actor, host.id)?;
-        let current = diesel::sql_query("SELECT count(*) AS n FROM shared_host_sessions WHERE session_id=$1 AND desired_running")
-            .bind::<SqlUuid,_>(session.id).get_result::<Count>(conn)?;
-        if current.n != 0 {return Ok(true);}
-        admit(conn, actor, host.id)?;
-        if crate::db::session_lifecycle::resume(conn,session.id)? == 0 {
+        if actor != session.user_id {
+            return Err(AppError::Forbidden);
+        }
+        let admission = super::shared_hosts::authorize_launch(conn, actor, host.id)?;
+        let active = workers::table
+            .find(session.id)
+            .select(workers::desired_running)
+            .for_update()
+            .first::<bool>(conn)?;
+        if active {
+            return Ok(true);
+        }
+        ensure_capacity(conn, host.id, admission.max_sessions)?;
+        if crate::db::session_lifecycle::resume(conn, session.id)? == 0 {
             return Err(AppError::Conflict("Session has been replaced"));
         }
-        diesel::sql_query("UPDATE shared_host_sessions SET phase='pending',failure_reason=NULL,desired_running=true,resume=true,generation=generation+1 WHERE session_id=$1")
-            .bind::<SqlUuid,_>(session.id).execute(conn)?;
+        diesel::update(workers::table.find(session.id))
+            .set((
+                workers::phase.eq("pending"),
+                workers::failure_reason.eq(None::<String>),
+                workers::desired_running.eq(true),
+                workers::resume.eq(true),
+                workers::generation.eq(workers::generation + 1),
+            ))
+            .execute(conn)?;
         Ok(true)
     })
 }

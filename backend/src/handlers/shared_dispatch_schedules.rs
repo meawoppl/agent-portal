@@ -78,9 +78,11 @@ pub(super) fn finish_session(
 }
 
 pub(super) fn reconcile(conn: &mut PgConnection, host: Uuid) -> QueryResult<()> {
-    let active = diesel::sql_query(format!("{ACTIVE} AND w.host_id=$1 AND w.desired_running"))
-        .bind::<SqlUuid, _>(host)
-        .load::<ActiveRun>(conn)?;
+    let active = diesel::sql_query(format!(
+        "{ACTIVE} AND w.host_id=$1 AND w.desired_running FOR UPDATE OF w"
+    ))
+    .bind::<SqlUuid, _>(host)
+    .load::<ActiveRun>(conn)?;
     for r in active {
         let max = u64::try_from(r.max_runtime_minutes).unwrap_or(0) * 60;
         let outcome = if max > 0 && r.duration() >= max {
