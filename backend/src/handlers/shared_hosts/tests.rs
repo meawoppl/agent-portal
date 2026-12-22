@@ -667,6 +667,9 @@ async fn only_current_organization_admin_can_accept_an_organization_offer() {
         body::Body,
         http::{header, Request, StatusCode},
     };
+    use shared::api::shared_hosts::{
+        AcceptSharedHostTransfer, RunningSessions, TransferSharedHost,
+    };
     use std::sync::Arc;
     use tower::ServiceExt;
 
