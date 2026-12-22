@@ -420,6 +420,12 @@ async fn close_and_disabled_owner_cleanup_wait_for_ack_before_releasing_reservat
             .as_deref(),
         Some("cancelled")
     );
+    diesel::delete(runs::table.find(run))
+        .execute(&mut conn)
+        .unwrap();
+    diesel::delete(tasks::table.find(task))
+        .execute(&mut conn)
+        .unwrap();
     diesel::delete(hosts::table.find(host))
         .execute(&mut conn)
         .unwrap();
