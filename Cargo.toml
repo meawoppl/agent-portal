@@ -94,7 +94,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 claude-codes = { version = "2.1.355", default-features = false, features = ["types"] }
 
 # Muse CLI integration
-muse-codes = { version = "1.5.1", default-features = false, features = ["types"] }
+muse-codes = { version = "1.5.4", default-features = false, features = ["types"] }
 codex-codes = { version = "0.169.44", default-features = false, features = ["types"] }
 antigravity-codes = { version = "0.1.25", default-features = false, features = ["types"] }
 

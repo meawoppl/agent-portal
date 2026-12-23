@@ -88,17 +88,20 @@ fn muse_fixture_payloads_round_trip_value_equal_through_sdk() {
     );
 
     let usage = fixture_json("usage_and_terminal.json");
-    let raw_usage: MuseRecord =
-        serde_json::from_value(usage["raw_run_usage"].clone()).expect("decode raw run.usage");
-    assert_eq!(
-        serde_json::to_value(&raw_usage).expect("re-encode MuseRecord"),
-        usage["raw_run_usage"],
-        "raw run.usage MuseRecord decode -> re-encode not Value-equal"
-    );
-    assert!(matches!(
-        raw_usage.typed_payload().expect("typed run.usage"),
-        MusePayload::RunUsage(_)
-    ));
+    // Muse 1.5.4 sends explicit null even when older journals omit children.
+    let legacy = &usage["raw_run_usage"];
+    let mut current = legacy.clone();
+    current["payload"]["children"] = Value::Null;
+    for frame in [legacy, &current] {
+        let record: MuseRecord =
+            serde_json::from_value(frame.clone()).expect("decode raw run.usage");
+        assert_eq!(serde_json::to_value(&record).unwrap(), *frame);
+        let MusePayload::RunUsage(snapshot) = record.typed_payload().expect("typed run.usage")
+        else {
+            panic!("expected run.usage");
+        };
+        assert_eq!(serde_json::to_value(snapshot).unwrap(), frame["payload"]);
+    }
     assert_muse_record_value_roundtrip(&usage["terminal_with_counts"]);
 }
 
