@@ -1858,3 +1858,79 @@ async fn continuation_receipt_replays_after_lost_ack_without_requeueing_input() 
         .execute(&mut test_pool().get().unwrap())
         .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_attachment_stream_waits_for_workspace_commit() {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    if std::env::var("DATABASE_URL").is_err() {
+        return;
+    }
+    let addr = spawn_test_app().await;
+    let fields = test_register_fields();
+    let target = fields.session_id;
+    let mut proxy = connect::<SessionEndpoint>(&format!("ws://{addr}"))
+        .await
+        .unwrap();
+    proxy.send(ProxyToServer::Register(fields)).await.unwrap();
+    receive::<SessionEndpoint>(&mut proxy, |frame| {
+        matches!(frame, ServerToProxy::RegisterAck { success: true, .. })
+    })
+    .await;
+    let payload: Vec<u8> = (0..=255)
+        .cycle()
+        .take(shared::protocol::UPLOAD_CHUNK_SIZE + 19)
+        .collect();
+    let digest = format!("{:x}", Sha256::digest(&payload));
+    let request = reqwest::Client::new()
+        .post(format!(
+            "http://{addr}/api/agent/sessions/{target}/attachments?filename=example.bin"
+        ))
+        .header("x-portal-sha256", &digest)
+        .header("content-type", "application/octet-stream")
+        .body(payload.clone());
+    let pending = tokio::spawn(request.send());
+    let ServerToProxy::FileUploadStart(start) = receive::<SessionEndpoint>(&mut proxy, |f| {
+        matches!(f, ServerToProxy::FileUploadStart(_))
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    assert_eq!(start.sha256.as_deref(), Some(digest.as_str()));
+    assert_eq!(start.total_size, payload.len() as u64);
+    assert_eq!(start.total_chunks, 2);
+    let mut received = Vec::new();
+    for index in 0..start.total_chunks {
+        let ServerToProxy::FileUploadChunk(chunk) = receive::<SessionEndpoint>(&mut proxy, |f| {
+            matches!(f, ServerToProxy::FileUploadChunk(_))
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        assert_eq!(chunk.upload_id, start.upload_id);
+        assert_eq!(chunk.chunk_index, index);
+        received.extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.data)
+                .unwrap(),
+        );
+    }
+    assert_eq!(received, payload);
+    assert!(!pending.is_finished());
+    proxy
+        .send(ProxyToServer::FileUploadResult(
+            shared::FileUploadResultFields {
+                upload_id: start.upload_id,
+                success: true,
+                error: None,
+                path: None,
+            },
+        ))
+        .await
+        .unwrap();
+    let response = pending.await.unwrap().unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.json::<String>().await.unwrap(), start.filename);
+}

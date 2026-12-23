@@ -5,12 +5,14 @@ use super::{
     ws_reader::{FileDownloadEvent, FileUploadEvent},
     SharedWsWrite,
 };
+use sha2::{Digest, Sha256};
 use shared::{fmt::truncate_str as truncate, ProxyToServer};
 use std::{collections::HashMap, time::Instant};
 use tracing::{error, info, warn};
 
 /// Tracks state for a file being received in chunks
 pub struct FileReceiveState {
+    digest: Option<(String, Sha256)>,
     pub filename: String,
     pub total_chunks: u32,
     pub total_size: u64,
@@ -202,6 +204,7 @@ fn upload_milestone_percent(received_bytes: u64, total_size: u64) -> u32 {
 async fn handle_file_upload(upload_event: FileUploadEvent, state: &mut FileTransferBridge) {
     match upload_event {
         FileUploadEvent::Start {
+            sha256,
             upload_id,
             filename,
             total_chunks,
@@ -268,6 +271,7 @@ async fn handle_file_upload(upload_event: FileUploadEvent, state: &mut FileTrans
                         upload_id,
                         FileReceiveState {
                             filename: safe_name,
+                            digest: sha256.map(|expected| (expected, Sha256::new())),
                             total_chunks,
                             total_size,
                             received_chunks: 0,
@@ -317,6 +321,9 @@ async fn handle_file_upload(upload_event: FileUploadEvent, state: &mut FileTrans
                 }
             }
 
+            if let Some((_, digest)) = &mut recv_state.digest {
+                digest.update(&decoded);
+            }
             recv_state.received_chunks += 1;
             recv_state.received_bytes += decoded.len() as u64;
 
@@ -359,7 +366,9 @@ async fn handle_file_upload(upload_event: FileUploadEvent, state: &mut FileTrans
                 let received_bytes = recv_state.received_bytes;
                 // Every chunk arrived, but an empty or short file must not be
                 // committed and reported as delivered.
-                if received_bytes == 0 || received_bytes != recv_state.total_size {
+                if received_bytes != recv_state.total_size
+                    || (received_bytes == 0 && recv_state.digest.is_none())
+                {
                     let reason = format!(
                         "received {received_bytes} of {} declared bytes",
                         recv_state.total_size
@@ -367,15 +376,31 @@ async fn handle_file_upload(upload_event: FileUploadEvent, state: &mut FileTrans
                     fail_upload(state, upload_id, reason).await;
                     return;
                 }
+                let peer_attachment = recv_state.digest.is_some();
+                if let Some((expected, digest)) = recv_state.digest.take() {
+                    if format!("{:x}", digest.finalize()) != expected {
+                        fail_upload(state, upload_id, "attachment checksum mismatch".into()).await;
+                        return;
+                    }
+                }
                 let final_path = recv_state.final_path.clone();
                 let temp_path = recv_state.temp_path.clone();
-                if let Err(e) = tokio::fs::rename(&temp_path, &final_path).await {
+                // A peer cannot overwrite an existing workspace file. Publishing a
+                // link is atomic and fails if the destination already exists.
+                let publish = if peer_attachment {
+                    tokio::fs::hard_link(&temp_path, &final_path).await
+                } else {
+                    tokio::fs::rename(&temp_path, &final_path).await
+                };
+                if let Err(e) = publish {
                     let reason = format!("rename to {} failed: {e}", final_path.display());
                     fail_upload(state, upload_id, reason).await;
                     return;
                 }
 
-                recv_state.partial.disarm();
+                if !peer_attachment || tokio::fs::remove_file(&temp_path).await.is_ok() {
+                    recv_state.partial.disarm();
+                }
                 info!(
                     "[upload {}] Complete: {} ({} bytes in {:.1}s, avg {:.1} KB/s)",
                     upload_id_short, filename, received_bytes, elapsed, rate_kb
@@ -647,6 +672,7 @@ mod tests {
 
     fn start() -> FileUploadEvent {
         FileUploadEvent::Start {
+            sha256: None,
             upload_id: "upload".into(),
             filename: "report.txt".into(),
             total_chunks: 2,
@@ -705,9 +731,54 @@ mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn peer_attachments_check_digest_and_never_replace_a_destination() {
+        use base64::Engine;
+        let root = tempfile::tempdir().unwrap();
+        let (mut bridge, server) = bridge(root.path()).await;
+        for (name, bytes, checksum_ok, existing) in [
+            ("empty", &b""[..], true, false),
+            ("binary", &b"\0\xff"[..], true, false),
+            ("invalid", &b"bad"[..], false, false),
+            ("existing", &b"new"[..], true, true),
+        ] {
+            let path = root.path().join(name);
+            if existing {
+                tokio::fs::write(&path, b"keep").await.unwrap();
+            }
+            let expected = if checksum_ok { bytes } else { b"wrong" };
+            bridge
+                .handle_upload(FileUploadEvent::Start {
+                    upload_id: name.into(),
+                    filename: name.into(),
+                    sha256: Some(format!("{:x}", Sha256::digest(expected))),
+                    total_chunks: 1,
+                    total_size: bytes.len() as u64,
+                    disposition: shared::FileUploadDisposition::Workspace,
+                })
+                .await;
+            bridge
+                .handle_upload(FileUploadEvent::Chunk {
+                    upload_id: name.into(),
+                    data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                })
+                .await;
+            assert!(bridge.active_uploads.is_empty());
+            if existing {
+                assert_eq!(tokio::fs::read(path).await.unwrap(), b"keep");
+            } else if checksum_ok {
+                assert_eq!(tokio::fs::read(path).await.unwrap(), bytes);
+            } else {
+                assert!(!path.exists());
+            }
+        }
+        server.abort();
+    }
+
     async fn upload(bridge: &mut FileTransferBridge, upload_id: &str, filename: &str, b64: &str) {
         bridge
             .handle_upload(FileUploadEvent::Start {
+                sha256: None,
                 upload_id: upload_id.into(),
                 filename: filename.into(),
                 total_chunks: 1,

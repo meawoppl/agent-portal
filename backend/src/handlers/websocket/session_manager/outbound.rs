@@ -118,6 +118,23 @@ impl<T: OutboundMessage> ConnSender<T> {
             })
     }
 
+    /// File streams may be larger than the connection's queue budget. Pace
+    /// their producer while keeping the same byte accounting as live traffic.
+    pub(crate) async fn send_paced(&self, value: T) -> Result<(), ()> {
+        let size = u32::try_from(value.outbound_bytes()?).map_err(|_| ())?;
+        tokio::select! {
+            _ = self.cancel.cancelled() => Err(()),
+            _ = self.tx.closed() => Err(()),
+            result = async {
+                let permits = (
+                    self.bytes.clone().acquire_many_owned(size).await.map_err(|_| ())?,
+                    self.process.clone().acquire_many_owned(size).await.map_err(|_| ())?,
+                );
+                self.tx.send(Queued {value: Delivery::Owned(value), permits}).await.map_err(|_| ())
+            } => result
+        }
+    }
+
     pub(crate) fn send_shared(&self, value: Arc<T>, json: Utf8Bytes) -> Result<(), ()> {
         // Count each outstanding delivery even when the backing bytes are
         // shared. Many stalled viewers can all require redacted copies later.

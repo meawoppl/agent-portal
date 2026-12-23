@@ -141,6 +141,13 @@ enum Command {
         #[command(subcommand)]
         action: ServiceAction,
     },
+    /// Shorthand for message send
+    Msg {
+        agent_id: String,
+        #[arg(long, value_name = "FILE")]
+        attach: Vec<PathBuf>,
+        message: String,
+    },
     /// Message your other agent sessions
     Message {
         #[command(subcommand)]
@@ -371,6 +378,9 @@ enum MessageAction {
     Send {
         /// Target session: id, unique id prefix, or exact session name
         agent_id: String,
+        /// Files to deliver to the target workspace before the message
+        #[arg(long, value_name = "FILE")]
+        attach: Vec<PathBuf>,
         /// Message text
         message: String,
     },
@@ -689,12 +699,19 @@ async fn main() -> anyhow::Result<()> {
             };
         }
         Some(Command::Session { action }) => return session_spawn::run(action).await,
+        Some(Command::Msg {
+            agent_id,
+            message,
+            attach,
+        }) => return message::send(&agent_id, &message, &attach).await,
         Some(Command::Message { action }) => {
             return match action {
                 MessageAction::List => message::list().await,
-                MessageAction::Send { agent_id, message } => {
-                    message::send(&agent_id, &message).await
-                }
+                MessageAction::Send {
+                    agent_id,
+                    message,
+                    attach,
+                } => message::send(&agent_id, &message, &attach).await,
                 MessageAction::Follow { agent_id, options } => {
                     message::follow::run(&agent_id, options).await
                 }

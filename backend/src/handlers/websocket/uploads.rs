@@ -111,6 +111,7 @@ pub(super) fn handle_file_upload_start(
         return;
     };
     let fields = shared::FileUploadStartFields {
+        sha256: None,
         upload_id: upload_id.clone(),
         filename: safe_filename,
         content_type,

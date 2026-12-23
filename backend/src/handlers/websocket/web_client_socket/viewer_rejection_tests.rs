@@ -68,6 +68,7 @@ fn managed_decisions_require_home_browser_credentials_and_enabled_server() {
 
 fn start(upload_id: &str) -> ClientToServer {
     ClientToServer::FileUploadStart(shared::FileUploadStartFields {
+        sha256: None,
         upload_id: upload_id.into(),
         filename: "notes.txt".into(),
         content_type: "text/plain".into(),

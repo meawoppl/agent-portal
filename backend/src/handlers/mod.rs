@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod admin_subdomains;
+pub mod agent_attachments;
 pub mod agent_comms;
 pub mod attention;
 pub mod auth;

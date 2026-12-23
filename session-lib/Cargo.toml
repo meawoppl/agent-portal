@@ -6,6 +6,7 @@ description = "Agent-agnostic session management primitives (Agent trait, Sessio
 license = "MIT"
 
 [dependencies]
+sha2 = "0.10"
 shared = { path = "../shared" }
 # Wire types used by the proxy connection loop. Provider clients belong to adapters.
 claude-codes = { workspace = true }

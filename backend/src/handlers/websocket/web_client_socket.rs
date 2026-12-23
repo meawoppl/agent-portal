@@ -674,6 +674,7 @@ fn handle_web_client_message(
             false
         }
         ClientToServer::FileUploadStart(shared::FileUploadStartFields {
+            sha256: _,
             upload_id,
             filename,
             content_type,

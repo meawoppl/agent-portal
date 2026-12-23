@@ -360,6 +360,10 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             get(handlers::agent_comms::list_agent_sessions),
         )
         .route(
+            "/api/agent/sessions/{id}/attachments",
+            post(handlers::agent_attachments::upload),
+        )
+        .route(
             "/api/agent/sessions/{id}/message",
             post(handlers::agent_comms::send_agent_message),
         )

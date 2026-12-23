@@ -287,6 +287,9 @@ fn agent_message_reply_reminder(event: &AgentMessageEvent) -> Option<String> {
 }
 
 pub(crate) fn render_agent_message_body(text: &str, session_id: Uuid) -> Html {
+    if let Some(notice) = crate::components::split_upload_notice(text) {
+        return super::user::render_upload_notice(&notice, session_id);
+    }
     html! {
         <div class="user-text">
             { render_markdown_for_session(&text.replace('\n', "  \n"), session_id) }
