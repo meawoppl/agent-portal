@@ -10,7 +10,7 @@
 FROM ubuntu:24.04
 
 # Provider CLI versions the Portal SDKs are tested against.
-ARG CLAUDE_CODE_VERSION=2.1.355
+ARG CLAUDE_CODE_VERSION=2.1.357
 ARG CODEX_VERSION=0.179.0
 
 # Tools the agents expect to find in a development workspace.
