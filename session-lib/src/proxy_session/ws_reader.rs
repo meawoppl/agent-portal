@@ -11,6 +11,7 @@ use shared::fmt::truncate_str as truncate;
 pub enum FileUploadEvent {
     /// A new file upload is starting
     Start {
+        sha256: Option<String>,
         upload_id: String,
         filename: String,
         total_chunks: u32,
@@ -325,6 +326,7 @@ async fn handle_ws_message(
             return WsMessageResult::SessionTerminated;
         }
         ServerToProxy::FileUploadStart(shared::FileUploadStartFields {
+            sha256,
             upload_id,
             filename,
             content_type: _,
@@ -341,6 +343,7 @@ async fn handle_ws_message(
             );
             if file_upload_tx
                 .send(FileUploadEvent::Start {
+                    sha256,
                     upload_id,
                     filename,
                     total_chunks,
@@ -354,6 +357,7 @@ async fn handle_ws_message(
             }
         }
         ServerToProxy::SecretDropStart(shared::FileUploadStartFields {
+            sha256,
             upload_id,
             filename,
             content_type: _,
@@ -369,6 +373,7 @@ async fn handle_ws_message(
             );
             if file_upload_tx
                 .send(FileUploadEvent::Start {
+                    sha256,
                     upload_id,
                     filename,
                     total_chunks,

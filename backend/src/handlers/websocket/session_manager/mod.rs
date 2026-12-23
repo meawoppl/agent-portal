@@ -173,6 +173,7 @@ pub struct SessionManager {
     /// `try_register_launcher`, removed by `unregister_launcher`.
     launcher_dedup: Arc<DashMap<(Uuid, String), Uuid>>,
     pending_launcher_requests: Arc<LauncherRequests>,
+    pending_attachment_receipts: Arc<DashMap<(Uuid, String), oneshot::Sender<bool>>>,
     pending_file_downloads: Arc<DashMap<Uuid, oneshot::Sender<FileDownloadResponseFields>>>,
     pub forwards: ForwardPlane,
     pending_launch_sessions: Arc<DashMap<Uuid, Uuid>>,
@@ -228,6 +229,7 @@ impl Default for SessionManager {
             launchers: Arc::new(DashMap::new()),
             launcher_dedup: Arc::new(DashMap::new()),
             pending_launcher_requests: Arc::new(DashMap::new()),
+            pending_attachment_receipts: Arc::default(),
             pending_file_downloads: Arc::new(DashMap::new()),
             forwards: ForwardPlane::default(),
             pending_launch_sessions: Arc::new(DashMap::new()),

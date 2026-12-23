@@ -5,6 +5,7 @@
 //! credentials. The message is delivered to the target session's agent as an
 //! input turn, attributed with the sender's session id.
 
+mod attachments;
 pub mod follow;
 
 use anyhow::{anyhow, Context, Result};
@@ -353,7 +354,7 @@ pub(crate) async fn fetch_sessions(
 
 /// `agent-portal message send <agent-id> <message>` — deliver a message into a
 /// session as an input turn.
-pub async fn send(agent_id: &str, message: &str) -> Result<()> {
+pub async fn send(agent_id: &str, message: &str, attachments: &[PathBuf]) -> Result<()> {
     let (base, token) = api_base()?;
     let client = reqwest::Client::new();
     let sessions = fetch_sessions(&client, &base, &token).await?;
@@ -381,19 +382,35 @@ pub async fn send(agent_id: &str, message: &str) -> Result<()> {
     // Non-idempotent POST: retry the pre-delivery transient (404 target lookup
     // against a stale session index) and transport errors, but NOT 5xx — the
     // server may already have delivered, and a replay would double-send.
-    let resp = request_with_retry(false, || {
+    if message.trim().is_empty() {
+        return Err(anyhow!("message is empty"));
+    }
+    let mut files = Vec::new();
+    for path in attachments {
+        files.push(attachments::upload(&client, &base, &token, resolved_agent_id, path).await?);
+    }
+    let text = if files.is_empty() {
+        message.to_string()
+    } else {
+        shared::upload_notice::build_upload_message(message, &files)
+    };
+    let post = || {
         client
             .post(format!(
                 "{base}/api/agent/sessions/{resolved_agent_id}/message"
             ))
             .bearer_auth(&token)
             .json(&SendAgentMessageRequest {
-                message: message.to_string(),
+                message: text.clone(),
                 from: from.clone(),
             })
             .send()
-    })
-    .await?;
+    };
+    let resp = if attachments.is_empty() {
+        request_with_retry(false, post).await?
+    } else {
+        post().await?.error_for_status()?
+    };
     let data: SendAgentMessageResponse = resp.json().await.context("malformed response")?;
     if data.delivered {
         println!("Delivered (seq {}).", data.seq);

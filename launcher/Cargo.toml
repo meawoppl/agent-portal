@@ -9,6 +9,7 @@ name = "agent-portal"
 path = "src/main.rs"
 
 [dependencies]
+sha2 = "0.10"
 regex = "1"
 humantime = "2"
 # Shared types
@@ -50,7 +51,7 @@ ws-bridge = { workspace = true, features = ["native-client"] }
 portal-update = { path = "../portal-update" }
 # rustls (not native-tls) so the released agent-portal binary doesn't link
 # against system libssl — see proxy/Cargo.toml.
-reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
+reqwest = { workspace = true, features = ["rustls-tls-native-roots","stream"] }
 tokio-util.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 directories = { workspace = true }

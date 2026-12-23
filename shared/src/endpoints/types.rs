@@ -214,6 +214,8 @@ pub struct PermissionResponseFields {
 /// Fields for starting a file upload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileUploadStartFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     pub upload_id: String,
     pub filename: String,
     pub content_type: String,

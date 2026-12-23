@@ -134,6 +134,7 @@ pub mod protocol;
 
 // String/number formatting helpers shared between frontend and native crates
 pub mod fmt;
+pub mod upload_notice;
 
 // Blank-string guard shared between frontend and native crates
 pub mod strings;

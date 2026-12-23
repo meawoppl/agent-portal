@@ -156,7 +156,7 @@ pub fn render_optimistic_user_message_content(
 /// plus compact attachment chips. The wire text (which the agent needs — the
 /// files just appeared in its working directory) is untouched; only the
 /// transcript stops impersonating the user with machine boilerplate.
-fn render_upload_notice(notice: &UploadNotice<'_>, session_id: Uuid) -> Html {
+pub(super) fn render_upload_notice(notice: &UploadNotice<'_>, session_id: Uuid) -> Html {
     html! {
         <>
             if let Some(text) = notice.user_text {

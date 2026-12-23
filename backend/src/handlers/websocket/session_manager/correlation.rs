@@ -9,6 +9,29 @@ use uuid::Uuid;
 use super::SessionManager;
 
 impl SessionManager {
+    pub(crate) fn wait_for_attachment(
+        &self,
+        target: Uuid,
+        id: String,
+    ) -> (impl Drop + '_, oneshot::Receiver<bool>) {
+        let key = (target, id);
+        let (tx, rx) = oneshot::channel();
+        self.pending_attachment_receipts.insert(key.clone(), tx);
+        (AttachmentWaiter { manager: self, key }, rx)
+    }
+    pub(crate) fn complete_attachment(
+        &self,
+        target: Uuid,
+        result: &shared::FileUploadResultFields,
+    ) {
+        if let Some((_, tx)) = self
+            .pending_attachment_receipts
+            .remove(&(target, result.upload_id.clone()))
+        {
+            let _ = tx.send(result.success);
+        }
+    }
+
     /// Register a pending file-download RPC; the returned receiver resolves when
     /// the owning proxy replies (or is cancelled on send-failure/timeout).
     pub fn register_file_download(
@@ -59,5 +82,15 @@ impl SessionManager {
         self.pending_launch_sessions
             .remove(&request_id)
             .map(|(_, id)| id)
+    }
+}
+
+struct AttachmentWaiter<'a> {
+    manager: &'a SessionManager,
+    key: (Uuid, String),
+}
+impl Drop for AttachmentWaiter<'_> {
+    fn drop(&mut self) {
+        self.manager.pending_attachment_receipts.remove(&self.key);
     }
 }

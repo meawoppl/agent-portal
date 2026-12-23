@@ -43,6 +43,7 @@ impl InputBar {
             .on_send_frame
             .emit(ClientToServer::FileUploadStart(
                 shared::FileUploadStartFields {
+                    sha256: None,
                     upload_id: upload_id.clone(),
                     filename: "portal-secret".to_string(),
                     content_type: "application/octet-stream".to_string(),
@@ -169,6 +170,7 @@ impl InputBar {
 
                 on_send_frame.emit(ClientToServer::FileUploadStart(
                     shared::FileUploadStartFields {
+                        sha256: None,
                         upload_id: upload_id.clone(),
                         filename: stored_as.clone().unwrap_or_else(|| file_name.clone()),
                         content_type: ct,
