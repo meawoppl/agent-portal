@@ -481,7 +481,8 @@ fn session_row(props: &SessionRowProps) -> Html {
         let embed = props.on_open_session.clone();
         let ids = (s.user_id.clone(), s.session_id.clone());
         Callback::from(move |e: MouseEvent| {
-            if e.default_prevented() || e.ctrl_key() || e.meta_key() || e.shift_key() {
+            if e.default_prevented() || e.ctrl_key() || e.meta_key() || e.shift_key() || e.alt_key()
+            {
                 return;
             }
             // Embedded: open in place. Standalone: navigate as before. A
@@ -503,7 +504,7 @@ fn session_row(props: &SessionRowProps) -> Html {
     html! {
         <tr class="history-row" {onclick}>
             <td class="cell-name">
-                <Link<Route> to={route}>{ name }</Link<Route>>
+                <a href={route.to_path()}>{ name }</a>
             </td>
             <td>{ &s.agent_type }</td>
             {

@@ -21,7 +21,7 @@ SECOND = "00000000-0000-4000-8000-000000000003"
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
-        if urlparse(self.path).path == "/settings":
+        if urlparse(self.path).path in ("/dashboard", "/admin", "/history", "/settings"):
             self.path = "/index.html"
         super().do_GET()
 
@@ -55,7 +55,13 @@ async def main():
             await route.fulfill(status=204)
             return
         if path == "/api/auth/me":
-            data = dict(id=USER, email="test@example.invalid", name="Test user", is_admin=False)
+            data = dict(id=USER, email="test@example.invalid", name="Test user", is_admin=True)
+        elif path == "/api/config":
+            data = dict(app_title="Portal", server_version="test", archive_enabled=True)
+        elif path == "/api/history/sessions":
+            data = dict(sessions=[dict(user_id=USER, session_id=SESSION, session_name="Saved transcript",
+                                       agent_type="codex", hostname="fixture", working_directory="/fixture")],
+                        is_admin=True, total=1)
         elif path == "/api/sessions":
             data = dict(sessions=[session, other])
         elif path == "/api/forwards":
@@ -155,6 +161,38 @@ async def main():
                 await expect(page.get_by_role("heading", name="Login methods")).to_be_visible()
                 assert not errors, errors
                 await page.close()
+            page = await browser.new_page(viewport=dict(width=1440, height=900))
+            await page.route("**/api/**", api)
+            await page.goto(f"{base}/dashboard")
+            settings = page.get_by_role("button", name="Settings", exact=True)
+            await expect(settings).to_be_visible()
+            await settings.evaluate("(button) => window.originalSettingsButton = button")
+            await settings.click()
+            await expect(page).to_have_url(f"{base}/settings")
+            await page.get_by_role("link", name="Appearance").click()
+            await page.go_back()
+            await expect(page.get_by_role("link", name="Account")).to_have_attribute("aria-current", "page")
+            await page.go_back()
+            await expect(page).to_have_url(f"{base}/dashboard")
+            await page.go_forward()
+            await page.go_forward()
+            await expect(page.get_by_role("link", name="Appearance")).to_have_attribute("aria-current", "page")
+            await page.get_by_role("button", name="< Back", exact=True).click()
+            await expect(page).to_have_url(f"{base}/dashboard")
+            await page.get_by_role("button", name="History", exact=True).click()
+            await page.get_by_role("link", name="Saved transcript").click()
+            await expect(page).to_have_url(f"{base}/history/{USER}/{SESSION}")
+            await page.go_back()
+            await expect(page.get_by_role("link", name="Saved transcript")).to_be_visible()
+            await page.go_back()
+            await page.get_by_role("button", name="Admin", exact=True).click()
+            await page.get_by_role("button", name="Audit log").click()
+            await expect(page).to_have_url(f"{base}/admin?tab=audit")
+            await page.go_back()
+            await expect(page.get_by_role("button", name="Overview")).to_have_class("tab-btn active")
+            await page.go_back()
+            assert await settings.evaluate("(button) => window.originalSettingsButton === button")
+            await page.close()
             await browser.close()
         assert not any(path == "/api/settings/sound" for _, path in requests)
         print("PASS: settings navigation, forward controls/errors, connection details, and persisted health timer at desktop/phone widths")

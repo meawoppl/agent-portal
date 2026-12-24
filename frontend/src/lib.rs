@@ -81,6 +81,36 @@ fn home_route() -> Html {
     }
 }
 
+/// Number of SPA history entries between this panel and its mounted dashboard.
+#[derive(Clone, Copy, PartialEq)]
+struct DashboardDepth(isize);
+
+fn panel_tab<Q: serde::Serialize>(
+    nav: &Navigator,
+    route: &Route,
+    query: &Q,
+    depth: Option<DashboardDepth>,
+) {
+    if let Some(depth) = depth {
+        let _ = nav.push_with_query_and_state(route, query, DashboardDepth(depth.0 + 1));
+    } else {
+        let _ = nav.push_with_query(route, query);
+    }
+}
+
+#[function_component(PortalRoutes)]
+fn portal_routes() -> Html {
+    let route = use_route::<Route>();
+    let location = use_location();
+    if location
+        .and_then(|loc| loc.state::<DashboardDepth>())
+        .is_some()
+    {
+        return html! { <DashboardPage /> };
+    }
+    route.map(switch).unwrap_or_default()
+}
+
 /// Wrapper for /admin route — provides back-navigation on_close callback
 #[function_component(AdminRoute)]
 fn admin_route() -> Html {
@@ -97,7 +127,12 @@ fn settings_route() -> Html {
     let Some(navigator) = use_navigator() else {
         return html! {};
     };
-    let query = use_location()
+    let location = use_location();
+    let depth = location
+        .as_ref()
+        .and_then(|loc| loc.state::<DashboardDepth>())
+        .map(|d| *d);
+    let query = location
         .and_then(|location| {
             location
                 .query::<std::collections::HashMap<String, String>>()
@@ -114,9 +149,12 @@ fn settings_route() -> Html {
         let mut next = query.clone();
         next.remove("secret_job");
         next.insert("tab".into(), tab);
-        let _ = tab_nav.push_with_query(&Route::Settings, &next);
+        panel_tab(&tab_nav, &Route::Settings, &next, depth);
     });
-    let on_close = Callback::from(move |_| navigator.push(&Route::Dashboard));
+    let on_close = Callback::from(move |_| match depth {
+        Some(d) => navigator.go(-d.0),
+        None => navigator.push(&Route::Dashboard),
+    });
     html! { <SettingsPage {on_close} {route_tab} {on_route_tab} secret_job_id={job_id} /> }
 }
 
@@ -172,7 +210,7 @@ fn app() -> Html {
             <hooks::ClientWebSocketProvider>
             <BrowserRouter>
                 <notification_launch::NotificationLaunch />
-                <Switch<Route> render={switch} />
+                <PortalRoutes />
                 <HealthTimerReminder />
             </BrowserRouter>
             </hooks::ClientWebSocketProvider>
