@@ -75,9 +75,8 @@ use super::session_surface::{
     SessionSurfaceMode,
 };
 use super::state::{
-    advance_replay_watermark, counts_toward_render_limit, deduplicate_secret_notices,
-    insert_turn_metrics_sorted, live_render_budget, retain_newest_items_by_cost,
-    sort_turn_metrics_by_start, Transcript,
+    advance_replay_watermark, deduplicate_secret_notices, insert_turn_metrics_sorted,
+    live_render_budget, retain_newest_items_by_cost, sort_turn_metrics_by_start, Transcript,
 };
 use super::tasks_panel::{derive_task_events, TasksInbound, TasksPanel};
 use super::types::{PendingPermission, WsSender, MAX_MESSAGES_PER_SESSION};

@@ -19,6 +19,7 @@ pub use group_renderer::MessageGroupRenderer;
 pub use grouping::{
     group_is_turn_terminator, group_messages, reuse_unchanged_groups, MessageGroup,
 };
+pub(crate) use renderers::push_tool_snapshot;
 pub(crate) use renderers::CredentialPromptHost;
 pub use renderers::{live_assistant_label, render_live_assistant, render_live_assistant_parts};
 
