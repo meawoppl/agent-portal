@@ -37,7 +37,7 @@ pub(crate) fn render_antigravity_turn_parts(frames: impl IntoIterator<Item = Val
                 parts.extend(render_antigravity_frame_content(frame).map(part));
             }
         } else if is_step_update(frame) {
-            if is_prompt_echo(frame) {
+            if is_model_input_message(frame) {
                 continue;
             }
             let step = StepParts::of(frame, turn_ended);
@@ -484,7 +484,7 @@ pub fn render_antigravity_frame_content(value: &Value) -> Option<Html> {
             })
         }
         Some("antigravity_event") => match value.get("event").and_then(Value::as_str) {
-            Some("step_update") if is_prompt_echo(value) => None,
+            Some("step_update") if is_model_input_message(value) => None,
             Some("step_update") => {
                 let step = StepParts::of(value, false);
                 let mut parts = Vec::new();
@@ -504,9 +504,17 @@ pub fn render_antigravity_frame_content(value: &Value) -> Option<Html> {
     }
 }
 
-fn is_prompt_echo(value: &Value) -> bool {
+fn is_model_input_message(value: &Value) -> bool {
     text(value, "step_kind") == Some("Message")
-        && text(value, "source") == Some("SOURCE_USER")
+        && matches!(
+            text(value, "source"),
+            Some(
+                "SOURCE_USER"
+                    | "SOURCE_SYSTEM"
+                    | "STEP_UPDATE_SOURCE_USER"
+                    | "STEP_UPDATE_SOURCE_SYSTEM"
+            )
+        )
         && matches!(
             text(value, "target"),
             Some("TARGET_MODEL" | "STEP_UPDATE_TARGET_MODEL")
@@ -1004,6 +1012,27 @@ mod typed_activity_tests {
     }
 
     #[test]
+    fn system_task_output_is_model_input_and_leaves_the_command_card_visible() {
+        let mut notice = serde_json::json!({
+            "type": "antigravity_event", "event": "step_update",
+            "step_kind": "Message", "source": "SOURCE_SYSTEM",
+            "target": "TARGET_MODEL", "state": "STATE_DONE",
+            "text": "[Message] sender=session/task-419 The command exited with code 101."
+        });
+        let command = serde_json::json!({
+            "type": "antigravity_event", "event": "step_update", "step_kind": "RunCommand",
+            "update": {"runCommand": {"commandLine": "cargo check"}}
+        });
+        assert!(render_antigravity_frame_content(&notice).is_none());
+        assert_eq!(
+            render_antigravity_turn_parts([notice.clone(), command]).len(),
+            1
+        );
+        notice["target"] = serde_json::json!("TARGET_USER");
+        assert!(render_antigravity_frame_content(&notice).is_some());
+    }
+
+    #[test]
     fn filters_prompt_echo_and_routine_state_without_filtering_model_replies() {
         let mut message = serde_json::json!({
             "type": "antigravity_event",
@@ -1015,7 +1044,7 @@ mod typed_activity_tests {
         });
         assert!(render_antigravity_frame_content(&message).is_none());
         message["source"] = serde_json::json!("SOURCE_MODEL");
-        assert!(!is_prompt_echo(&message));
+        assert!(!is_model_input_message(&message));
 
         let mut state = serde_json::json!({
             "type": "antigravity_event",
