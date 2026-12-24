@@ -26,9 +26,9 @@ use crate::hooks::{
 };
 use crate::pages::admin::AdminPage;
 use crate::pages::history::{HistoryBrowserPage, HistoryTranscriptPage};
-use crate::pages::settings::SettingsPage;
 use crate::portal_client::{use_portal, PortalClient, SessionKey};
 use crate::utils;
+use crate::{DashboardDepth, Route, SettingsRoute};
 use gloo::events::EventListener;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -355,13 +355,20 @@ pub fn dashboard_page() -> Html {
     // loading, and only select a session the home portal made accessible.
     let navigator = use_navigator();
     let location = use_location();
+    let route = use_route::<Route>();
+    let depth = location
+        .as_ref()
+        .and_then(|loc| loc.state::<DashboardDepth>())
+        .map_or(0, |d| d.0);
     let deep_link_target = location
+        .filter(|_| route == Some(Route::Dashboard))
         .and_then(|loc| loc.query::<DeepLinkQuery>().ok())
         .and_then(|q| q.session)
         .and_then(|s| Uuid::parse_str(&s).ok())
         .map(SessionKey::home);
     {
         let on_select = on_select_rail_session.clone();
+        let navigator = navigator.clone();
         let ui_state = ui_state.clone();
         use_effect_with(
             (active_session_ids(&active_sessions), deep_link_target),
@@ -459,61 +466,61 @@ pub fn dashboard_page() -> Html {
         Callback::from(move |_: ()| ui_state.dispatch(DashboardUiAction::CloseHelp))
     };
 
-    // Modal open callbacks
-    let go_to_admin = {
-        let ui_state = ui_state.clone();
-        Callback::from(move |_| ui_state.dispatch(DashboardUiAction::ShowAdmin))
+    let open_panel = |destination: Route| {
+        let navigator = navigator.clone();
+        Callback::from(move |_: MouseEvent| {
+            if let Some(nav) = &navigator {
+                nav.push_with_state(&destination, DashboardDepth(1));
+            }
+        })
     };
-
-    let go_to_settings = {
-        let ui_state = ui_state.clone();
-        Callback::from(move |_| ui_state.dispatch(DashboardUiAction::ShowSettings))
-    };
-
-    // Separate `use_navigator` handle: the one above is moved into the
-    // deep-link effect closure.
-    // Overlay, not a route push: navigating away unmounts the dashboard, and
-    // coming back refetches every session and reconnects the WS. Same reason
-    // Settings and Admin are overlays.
-    let go_to_history = {
-        let ui_state = ui_state.clone();
-        Callback::from(move |_| ui_state.dispatch(DashboardUiAction::ShowHistory))
-    };
-
-    let close_admin = {
-        let ui_state = ui_state.clone();
-        Callback::from(move |_: ()| ui_state.dispatch(DashboardUiAction::CloseAdmin))
-    };
-
-    let close_history = {
-        let ui_state = ui_state.clone();
-        Callback::from(move |_| ui_state.dispatch(DashboardUiAction::CloseHistory))
+    let go_to_admin = open_panel(Route::Admin);
+    let go_to_settings = open_panel(Route::Settings);
+    let go_to_history = open_panel(Route::History);
+    let close_panel = {
+        let navigator = navigator.clone();
+        Callback::from(move |()| {
+            if let Some(nav) = &navigator {
+                nav.go(-depth);
+            }
+        })
     };
     let open_history_session = {
-        let ui_state = ui_state.clone();
-        Callback::from(move |(user, session): (String, String)| {
-            ui_state.dispatch(DashboardUiAction::OpenHistorySession(user, session))
+        let navigator = navigator.clone();
+        Callback::from(move |(user, session)| {
+            if let Some(nav) = &navigator {
+                nav.push_with_state(
+                    &Route::HistorySession { user, session },
+                    DashboardDepth(depth + 1),
+                );
+            }
         })
     };
     let close_history_session = {
-        let ui_state = ui_state.clone();
-        Callback::from(move |_| ui_state.dispatch(DashboardUiAction::CloseHistorySession))
+        let navigator = navigator.clone();
+        Callback::from(move |()| {
+            if let Some(nav) = &navigator {
+                nav.back();
+            }
+        })
     };
     // A restore from the history overlay lands on the restored session.
     let on_history_restored = {
-        let ui_state = ui_state.clone();
+        let close_panel = close_panel.clone();
         let session_state = session_state.clone();
         let refresh = sessions_hook.refresh.clone();
         Callback::from(move |session_id: Uuid| {
             refresh.emit(());
-            ui_state.dispatch(DashboardUiAction::CloseHistory);
+            close_panel.emit(());
             session_state.dispatch(DashboardSessionAction::FocusAndActivate(SessionKey::home(
                 session_id,
             )));
         })
     };
 
-    let close_settings = {
+    let settings_open = route == Some(Route::Settings);
+    let was_settings_open = use_mut_ref(|| false);
+    {
         let ui_state = ui_state.clone();
         let waiting_outline = waiting_outline.clone();
         let working_pulse = working_pulse.clone();
@@ -521,21 +528,23 @@ pub fn dashboard_page() -> Html {
         let side_rail_width = side_rail_width.clone();
         let reading_width = reading_width.clone();
         let working_groups_enabled = working_groups_enabled.clone();
-        Callback::from(move |_: ()| {
-            // The Appearance panel may have changed this; re-sync from
-            // localStorage so the dashboard picks up the new value when
-            // the user navigates back.
-            ui_state.dispatch(DashboardUiAction::SetRailPosition(load_rail_position()));
-            ui_state.dispatch(DashboardUiAction::SetGroupByHost(load_group_by_host()));
-            waiting_outline.set(super::load_waiting_outline());
-            working_pulse.set(super::load_working_pulse());
-            pill_width.set(load_pill_width());
-            side_rail_width.set(load_side_rail_width());
-            reading_width.set(load_reading_width());
-            working_groups_enabled.set(load_working_groups_enabled());
-            ui_state.dispatch(DashboardUiAction::CloseSettings);
-        })
-    };
+        use_effect_with(settings_open, move |open| {
+            let previous = was_settings_open.replace(*open);
+            if previous && !*open {
+                // The Appearance panel may have changed this; re-sync from
+                // localStorage so the dashboard picks up the new value when
+                // the user navigates back.
+                ui_state.dispatch(DashboardUiAction::SetRailPosition(load_rail_position()));
+                ui_state.dispatch(DashboardUiAction::SetGroupByHost(load_group_by_host()));
+                waiting_outline.set(super::load_waiting_outline());
+                working_pulse.set(super::load_working_pulse());
+                pill_width.set(load_pill_width());
+                side_rail_width.set(load_side_rail_width());
+                reading_width.set(load_reading_width());
+                working_groups_enabled.set(load_working_groups_enabled());
+            }
+        });
+    }
 
     let do_logout = Callback::from(move |_| utils::logout());
 
@@ -1285,25 +1294,25 @@ pub fn dashboard_page() -> Html {
             }
 
             // Admin modal — full-page overlay preserves dashboard state
-            if ui_state.show_admin {
+            if route == Some(Route::Admin) {
                 <div class="full-page-modal">
-                    <AdminPage on_close={close_admin.clone()} current_user_id={current_user_id} />
+                    <AdminPage on_close={close_panel.clone()} current_user_id={current_user_id} />
                 </div>
             }
 
             // Settings modal — full-page overlay preserves dashboard state
-            if ui_state.show_settings {
+            if settings_open {
                 <div class="full-page-modal">
-                    <SettingsPage on_close={close_settings.clone()} />
+                    <SettingsRoute />
                 </div>
             }
 
             // History overlay — same full-page treatment as Settings, and it
             // hosts the transcript view too so opening one never leaves the
             // dashboard.
-            if ui_state.show_history {
+            if matches!(route, Some(Route::History | Route::HistorySession { .. })) {
                 <div class="full-page-modal">
-                    if let Some((user, session)) = ui_state.history_session.clone() {
+                    if let Some(Route::HistorySession { user, session }) = route.clone() {
                         // Keyed per transcript; see the `HistorySession` route.
                         <HistoryTranscriptPage
                             key={format!("{user}/{session}")}
@@ -1315,7 +1324,7 @@ pub fn dashboard_page() -> Html {
                         />
                     } else {
                         <HistoryBrowserPage
-                            on_close={close_history.clone()}
+                            on_close={close_panel.clone()}
                             on_open_session={open_history_session.clone()}
                         />
                     }

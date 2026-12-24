@@ -141,12 +141,6 @@ fn set_membership(set: &mut HashSet<SessionKey>, id: SessionKey, present: bool) 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DashboardUiState {
     pub show_launch_dialog: bool,
-    pub show_admin: bool,
-    pub show_settings: bool,
-    /// History browser, shown as an overlay so the dashboard stays mounted.
-    /// `Some((user, session))` when a transcript is open inside it.
-    pub show_history: bool,
-    pub history_session: Option<(String, String)>,
     pub show_help: bool,
     pub inactive_hidden: bool,
     pub rail_position: RailPosition,
@@ -167,10 +161,7 @@ impl DashboardUiState {
     ) -> Self {
         Self {
             show_launch_dialog: false,
-            show_admin: false,
-            show_settings: false,
-            show_history: false,
-            history_session: None,
+
             show_help: false,
             inactive_hidden,
             rail_position,
@@ -185,14 +176,6 @@ impl DashboardUiState {
 pub(super) enum DashboardUiAction {
     ToggleLaunchDialog,
     CloseLaunchDialog,
-    ShowAdmin,
-    CloseAdmin,
-    ShowSettings,
-    CloseSettings,
-    ShowHistory,
-    CloseHistory,
-    OpenHistorySession(String, String),
-    CloseHistorySession,
     ShowHelp,
     CloseHelp,
     DismissOverlays,
@@ -213,10 +196,6 @@ impl Reducible for DashboardUiState {
         match action {
             DashboardUiAction::DismissOverlays => {
                 state.show_launch_dialog = false;
-                state.show_admin = false;
-                state.show_settings = false;
-                state.show_history = false;
-                state.history_session = None;
                 state.show_help = false;
                 state.pending_leave = None;
             }
@@ -225,31 +204,6 @@ impl Reducible for DashboardUiState {
             }
             DashboardUiAction::CloseLaunchDialog => {
                 state.show_launch_dialog = false;
-            }
-            DashboardUiAction::ShowAdmin => {
-                state.show_admin = true;
-            }
-            DashboardUiAction::CloseAdmin => {
-                state.show_admin = false;
-            }
-            DashboardUiAction::ShowSettings => {
-                state.show_settings = true;
-            }
-            DashboardUiAction::CloseSettings => {
-                state.show_settings = false;
-            }
-            DashboardUiAction::ShowHistory => {
-                state.show_history = true;
-            }
-            DashboardUiAction::CloseHistory => {
-                state.show_history = false;
-                state.history_session = None;
-            }
-            DashboardUiAction::OpenHistorySession(user, session) => {
-                state.history_session = Some((user, session));
-            }
-            DashboardUiAction::CloseHistorySession => {
-                state.history_session = None;
             }
             DashboardUiAction::ShowHelp => {
                 state.show_help = true;
@@ -415,24 +369,6 @@ mod tests {
         Rc::new(state).reduce(action)
     }
 
-    /// Closing history drops the open transcript too, so reopening lands on
-    /// the list rather than whatever was last viewed.
-    #[test]
-    fn ui_reducer_tracks_the_history_overlay() {
-        let state = DashboardUiState::new(false, RailPosition::Top, false, false);
-        let state = reduce_ui(state, DashboardUiAction::ShowHistory);
-        let state = state.reduce(DashboardUiAction::OpenHistorySession(
-            "u".into(),
-            "s".into(),
-        ));
-        assert!(state.show_history);
-        assert_eq!(state.history_session, Some(("u".into(), "s".into())));
-
-        let state = state.reduce(DashboardUiAction::CloseHistory);
-        assert!(!state.show_history);
-        assert_eq!(state.history_session, None);
-    }
-
     #[test]
     fn ui_reducer_controls_modal_visibility() {
         let state = DashboardUiState::new(false, RailPosition::Top, false, false);
@@ -441,16 +377,6 @@ mod tests {
 
         let state = state.reduce(DashboardUiAction::CloseLaunchDialog);
         assert!(!state.show_launch_dialog);
-
-        let state = state.reduce(DashboardUiAction::ShowAdmin);
-        assert!(state.show_admin);
-        let state = state.reduce(DashboardUiAction::CloseAdmin);
-        assert!(!state.show_admin);
-
-        let state = state.reduce(DashboardUiAction::ShowSettings);
-        assert!(state.show_settings);
-        let state = state.reduce(DashboardUiAction::CloseSettings);
-        assert!(!state.show_settings);
 
         let state = state.reduce(DashboardUiAction::ShowHelp);
         assert!(state.show_help);
