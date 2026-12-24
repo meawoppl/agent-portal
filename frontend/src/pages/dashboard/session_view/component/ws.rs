@@ -179,8 +179,7 @@ impl SessionView {
                 true
             }
             WsEvent::EditStackUpdated { items } => {
-                self.edit_stack_items = items;
-                self.edit_stack_error = None;
+                self.apply_edit_stack_snapshot(items);
                 true
             }
             WsEvent::UploadResult(fields) => self.handle_upload_result(fields),

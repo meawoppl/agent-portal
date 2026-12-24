@@ -168,26 +168,28 @@ impl SessionView {
                         on_open={self.child_callbacks.open_forward.clone()}
                         on_loaded={self.child_callbacks.forwards_loaded.clone()}
                     /> }
-                    <button
-                        type="button"
-                        class={classes!(
-                            "session-header-action",
-                            "work-queue-action",
-                            work_queue_active.then_some("active"),
-                        )}
-                        title={if queue_open { "Hide work queue" } else { "View work queue" }}
-                        aria-controls="session-work-queue"
-                        aria-expanded={queue_open.to_string()}
-                        onclick={ctx.link().callback(|_| SessionViewMsg::ToggleEditStackPanel)}
-                    >
-                        {
-                            if pending_work_count > 0 {
-                                format!("Queue {pending_work_count}")
-                            } else {
-                                "Queue".to_string()
+                    if !self.edit_stack_items.is_empty() || self.edit_stack_error.is_some() {
+                        <button
+                            type="button"
+                            class={classes!(
+                                "session-header-action",
+                                "work-queue-action",
+                                work_queue_active.then_some("active"),
+                            )}
+                            title={if queue_open { "Hide work queue" } else { "View work queue" }}
+                            aria-controls="session-work-queue"
+                            aria-expanded={queue_open.to_string()}
+                            onclick={ctx.link().callback(|_| SessionViewMsg::ToggleEditStackPanel)}
+                        >
+                            {
+                                if pending_work_count > 0 {
+                                    format!("Queue {pending_work_count}")
+                                } else {
+                                    "Queue".to_string()
+                                }
                             }
-                        }
-                    </button>
+                        </button>
+                    }
                     <span class={status_class}>{ ctx.props().session.status.as_str() }</span>
                     if ctx.props().portal.can_write() && ctx.props().session.my_role == shared::SessionRole::Owner
                         && ctx.props().session.launcher_id.is_some()

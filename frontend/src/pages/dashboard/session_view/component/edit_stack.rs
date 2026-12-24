@@ -361,6 +361,21 @@ impl SessionView {
         });
     }
 
+    pub(super) fn apply_edit_stack_snapshot(&mut self, items: Vec<EditStackItem>) {
+        if items.is_empty()
+            && self
+                .active_surface
+                .as_ref()
+                .is_some_and(SessionSurface::is_work_queue)
+        {
+            self.active_surface = None;
+            self.edit_stack_panel_open = false;
+            self.resize_listeners.clear();
+        }
+        self.edit_stack_items = items;
+        self.edit_stack_error = None;
+    }
+
     pub(super) fn render_edit_stack_surface(
         &self,
         ctx: &Context<Self>,
