@@ -2132,3 +2132,13 @@
     align-items: baseline;
     gap: 0.5rem;
 }
+
+.antigravity-action-group > summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  padding: 0.35rem 0.5rem;
+}
+
+.antigravity-action-group[open] > .antigravity-tool {
+  margin-inline-start: 0.75rem;
+}

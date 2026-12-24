@@ -146,6 +146,11 @@ async def exercise(browser, base, device, name, shots):
 
     # Expanding a card shows its full arguments; output lives in the command card.
     listing = cards.filter(has=page.locator('.tool-name', has_text='List directory')).first
+    group = page.locator('.antigravity-action-group').first
+    await expect(group.locator(':scope > summary')).to_have_text('2 reads')
+    await expect(listing).to_be_hidden()
+    await group.locator(':scope > summary').click()
+    await expect(listing).to_be_visible()
     await listing.locator('summary').click()
     await expect(listing.locator('.antigravity-tool-body')).to_be_visible()
     await expect(listing.locator('.antigravity-tool-body')).to_contain_text('README.md')

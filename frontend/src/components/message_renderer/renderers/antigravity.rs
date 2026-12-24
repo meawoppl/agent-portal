@@ -19,12 +19,15 @@ pub(crate) fn render_antigravity_turn_parts(frames: impl IntoIterator<Item = Val
     let mut parts = Vec::new();
     let mut thinking = ThinkingFold::default();
     let mut failure = TurnFailure::default();
+    let mut actions = ActionRun::default();
     for (index, frame) in frames.iter().enumerate() {
         let turn_ended = last_terminal.is_some_and(|last| index < last);
         thinking.turn_tokens = turn_tokens[index];
         if let Some(diagnostic) = diagnostic(frame) {
+            actions.flush(&mut parts);
             failure.record(diagnostic);
         } else if is_terminal(frame) {
+            actions.flush(&mut parts);
             thinking.flush(&mut parts, true);
             thinking.finish_turn(&mut parts, index);
             let failed = frame.get("is_error").and_then(Value::as_bool) == Some(true);
@@ -42,22 +45,80 @@ pub(crate) fn render_antigravity_turn_parts(frames: impl IntoIterator<Item = Val
             }
             let step = StepParts::of(frame, turn_ended);
             if let Some(text) = step.thinking {
+                actions.flush(&mut parts);
                 thinking.add(frame, text, step.thinking_done);
             }
             if let Some(body) = step.body {
                 thinking.flush(&mut parts, true);
-                parts.push(part(body));
+                if let Some(action) = step.action {
+                    actions.add(action, text(frame, "trajectory_id"), body, &mut parts);
+                } else {
+                    actions.flush(&mut parts);
+                    parts.push(part(body));
+                }
             }
         } else if let Some(content) = render_antigravity_frame_content(frame) {
+            actions.flush(&mut parts);
             thinking.flush(&mut parts, true);
             parts.push(part(content));
         }
     }
+    actions.flush(&mut parts);
     thinking.flush(&mut parts, false);
     if failure.has_error {
         parts.push(part(failure.render(false, None)));
     }
     parts
+}
+
+/// Only completed file operations fold. Running or failed cards stay visible.
+#[derive(Default)]
+struct ActionRun<'a> {
+    trajectory: Option<&'a str>,
+    cards: Vec<(&'static str, Html)>,
+}
+
+impl<'a> ActionRun<'a> {
+    fn add(
+        &mut self,
+        action: &'static str,
+        trajectory: Option<&'a str>,
+        card: Html,
+        parts: &mut Vec<Html>,
+    ) {
+        if self.trajectory != trajectory {
+            self.flush(parts);
+        }
+        self.trajectory = trajectory;
+        self.cards.push((action, card));
+    }
+
+    fn flush(&mut self, parts: &mut Vec<Html>) {
+        if self.cards.len() < 2 {
+            if let Some((_, card)) = self.cards.pop() {
+                parts.push(part(card));
+            }
+            return;
+        }
+        let summary = [("read", "reads"), ("search", "searches"), ("edit", "edits")]
+            .into_iter()
+            .filter_map(|(label, plural)| {
+                let n = self
+                    .cards
+                    .iter()
+                    .filter(|(action, _)| *action == label)
+                    .count();
+                (n > 0).then(|| format!("{n} {}", if n == 1 { label } else { plural }))
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        parts.push(part(html! {
+            <details class="antigravity-action-group">
+                <summary>{summary}</summary>
+                {for self.cards.drain(..).map(|(_, card)| card)}
+            </details>
+        }));
+    }
 }
 
 fn part(content: Html) -> Html {
@@ -532,6 +593,7 @@ fn is_routine_trajectory(value: &Value) -> bool {
 /// A step's visible pieces: its thinking, which joins the turn's thinking
 /// row, and its body, a reply or a tool card.
 struct StepParts {
+    action: Option<&'static str>,
     thinking: Option<String>,
     thinking_done: bool,
     body: Option<Html>,
@@ -543,12 +605,14 @@ impl StepParts {
     fn of(frame: &Value, turn_ended: bool) -> Self {
         let thinking = non_blank(frame, "thinking").map(str::to_owned);
         let state = text(frame, "state").unwrap_or_default();
-        let body = if is_tool_step(frame) {
-            Some(render_tool_card(frame, turn_ended))
+        let (action, body) = if is_tool_step(frame) {
+            let (action, card) = render_tool_card(frame, turn_ended);
+            (action, Some(card))
         } else {
-            render_reply(frame)
+            (None, render_reply(frame))
         };
         StepParts {
+            action,
             thinking,
             thinking_done: turn_ended || matches!(state, "STATE_DONE" | "STATE_ERROR"),
             body,
@@ -663,7 +727,7 @@ fn tool_icon(kind: &str) -> &'static str {
 /// One tool call as a compact card: icon, name, a short argument summary and
 /// its status on one line, with the full arguments and output folded under it.
 /// A failure stays readable while the card is collapsed.
-fn render_tool_card(frame: &Value, turn_ended: bool) -> Html {
+fn render_tool_card(frame: &Value, turn_ended: bool) -> (Option<&'static str>, Html) {
     let step = parse_step_details(frame).unwrap_or_default();
     let kind = step
         .tool()
@@ -693,43 +757,52 @@ fn render_tool_card(frame: &Value, turn_ended: bool) -> Html {
         .or_else(|| description.map(str::to_owned));
     let error = non_blank(frame, "error_message");
     let failed = matches!(status, ToolStatus::Failed(_));
-    html! {
-        <div class={classes!("tool-use", "antigravity-tool", failed.then_some("failed"))}>
-            <details class="antigravity-tool-details">
-                <summary class="tool-use-header">
-                    <span class="tool-icon">{ tool_icon(kind) }</span>
-                    <span class="tool-name">{ tool_label(kind) }</span>
-                    if let Some(summary) = summary.as_deref() {
-                        <code class="antigravity-tool-summary">{ summary }</code>
-                    }
-                    <span class="tool-header-spacer"></span>
-                    <span class="tool-meta">{ status.render() }</span>
-                </summary>
-                <div class="antigravity-tool-body">
-                    if let Some(description) = description.filter(|d| Some(*d) != summary.as_deref()) {
-                        <div class="antigravity-tool-description">{ description }</div>
-                    }
-                    if let Some(command) = command {
-                        <crate::components::tool_renderers::CommandResultCard
-                            command={AttrValue::from(command.command_line.unwrap_or_default())}
-                            output={command.combined_output.map(AttrValue::from)}
-                            exit_code={command.exit_code.map(i64::from)}
-                        />
-                    } else if let Some(arguments) = step.arguments {
-                        <crate::components::expandable::ExpandableText
-                            full_text={arguments}
-                            max_len={crate::components::expandable::limits::TOOL_OUTPUT}
-                            tag="pre"
-                            class={classes!("tool-input-content")}
-                        />
-                    }
-                </div>
-            </details>
-            if let Some(error) = error {
-                <div class="antigravity-tool-error">{ crate::components::markdown::linkify_urls(error) }</div>
-            }
-        </div>
-    }
+    let action = match (&status, kind) {
+        (ToolStatus::Completed, "ViewFile" | "ListDirectory" | "ReadUrlContent") => Some("read"),
+        (ToolStatus::Completed, "SearchDirectory" | "FindFile" | "SearchWeb") => Some("search"),
+        (ToolStatus::Completed, "EditFile" | "CreateFile") => Some("edit"),
+        _ => None,
+    };
+    (
+        action,
+        html! {
+            <div class={classes!("tool-use", "antigravity-tool", failed.then_some("failed"))}>
+                <details class="antigravity-tool-details">
+                    <summary class="tool-use-header">
+                        <span class="tool-icon">{ tool_icon(kind) }</span>
+                        <span class="tool-name">{ tool_label(kind) }</span>
+                        if let Some(summary) = summary.as_deref() {
+                            <code class="antigravity-tool-summary">{ summary }</code>
+                        }
+                        <span class="tool-header-spacer"></span>
+                        <span class="tool-meta">{ status.render() }</span>
+                    </summary>
+                    <div class="antigravity-tool-body">
+                        if let Some(description) = description.filter(|d| Some(*d) != summary.as_deref()) {
+                            <div class="antigravity-tool-description">{ description }</div>
+                        }
+                        if let Some(command) = command {
+                            <crate::components::tool_renderers::CommandResultCard
+                                command={AttrValue::from(command.command_line.unwrap_or_default())}
+                                output={command.combined_output.map(AttrValue::from)}
+                                exit_code={command.exit_code.map(i64::from)}
+                            />
+                        } else if let Some(arguments) = step.arguments {
+                            <crate::components::expandable::ExpandableText
+                                full_text={arguments}
+                                max_len={crate::components::expandable::limits::TOOL_OUTPUT}
+                                tag="pre"
+                                class={classes!("tool-input-content")}
+                            />
+                        }
+                    </div>
+                </details>
+                if let Some(error) = error {
+                    <div class="antigravity-tool-error">{ crate::components::markdown::linkify_urls(error) }</div>
+                }
+            </div>
+        },
+    )
 }
 
 #[derive(serde::Deserialize, Default)]

@@ -414,3 +414,26 @@ fn a_single_thinking_frame_renders_its_thinking_row() {
     let part = render_antigravity_frame_content(&first).map(|html| markup(&html));
     assert!(part.is_some_and(|part| part.contains("thinking-run")));
 }
+
+#[test]
+fn consecutive_file_actions_fold_but_failures_and_live_work_stand_alone() {
+    let steps = [
+        ("ViewFile", "STATE_DONE"),
+        ("SearchDirectory", "STATE_DONE"),
+        ("EditFile", "STATE_DONE"),
+        ("EditFile", "STATE_ERROR"),
+        ("ViewFile", "STATE_DONE"),
+        ("ViewFile", "STATE_ACTIVE"),
+    ];
+    let parts = render(
+        steps
+            .into_iter()
+            .enumerate()
+            .map(|(i, (kind, state))| tool_step(i as u64, kind, state, json!({}))),
+    );
+    assert_eq!(parts.len(), 4);
+    assert!(parts[0].contains("1 read · 1 search · 1 edit"));
+    assert_eq!(count(&parts, "antigravity-tool-details"), 6);
+    assert!(parts[1].contains("failed"));
+    assert!(parts[3].contains("running"));
+}
