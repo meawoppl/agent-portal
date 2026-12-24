@@ -910,7 +910,8 @@ mod typed_activity_tests {
             done_b.clone(),
         ];
         assert_eq!(coalesce_steps(frames.clone()), vec![done_a, done_b]);
-        assert_eq!(render_antigravity_turn_parts(frames).len(), 2);
+        // The two distinct completed searches share one expandable row.
+        assert_eq!(render_antigravity_turn_parts(frames).len(), 1);
     }
 
     /// A state-only DONE reclassifies as `Message` and carries no payload or
