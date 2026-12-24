@@ -254,8 +254,7 @@ impl SessionView {
                 true
             }
             SessionViewMsg::EditStackLoaded(items) => {
-                self.edit_stack_items = items;
-                self.edit_stack_error = None;
+                self.apply_edit_stack_snapshot(items);
                 self.drain_edit_stack_queue_if_idle(ctx);
                 true
             }
