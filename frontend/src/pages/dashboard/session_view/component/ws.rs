@@ -4,6 +4,59 @@
 use super::*;
 
 impl SessionView {
+    pub(super) fn hydrate_and_connect(
+        ctx: &Context<Self>,
+        socket_lifetime: &SocketLifetime,
+        fallback_cursor: Option<String>,
+    ) {
+        // Fetch existing messages via REST, then connect WebSocket. History
+        // must precede the socket: its newest timestamp becomes the
+        // `replay_after` watermark that keeps the server replay to a delta.
+        let session_id = ctx.props().session.id;
+        let link = ctx.link().clone();
+        let portal = ctx.props().portal.clone();
+        let lifetime = socket_lifetime.clone();
+        socket_lifetime.spawn(async move {
+            let mut last_message_time = fallback_cursor;
+
+            // `render_limit` sizes the page server-side to exactly what the
+            // local trim keeps (`shared::render_budget`, #1915) — no rows
+            // fetched just to be discarded, no underfilled buffer when a turn
+            // was dense with free-riding thinking-token markers.
+            if let Ok(data) = portal
+                .fetch_json::<MessagesResponse>(
+                    &format!(
+                        "/api/sessions/{}/messages?render_limit={}",
+                        session_id, MAX_MESSAGES_PER_SESSION
+                    ),
+                    On401::Ignore,
+                )
+                .await
+            {
+                last_message_time = data.messages.last().map(|m| m.created_at.clone());
+
+                link.send_message(SessionViewMsg::LoadHistory(
+                    data.messages,
+                    last_message_time.clone(),
+                ));
+            }
+
+            // Connect WebSocket with event callback
+            let ws_link = link.clone();
+            let on_event = Callback::from(move |event: WsEvent| {
+                ws_link.send_message(SessionViewMsg::WsEvent(event));
+            });
+            connect_websocket(
+                &lifetime,
+                &portal,
+                session_id,
+                last_message_time,
+                false,
+                on_event,
+            );
+        });
+    }
+
     pub(super) fn handle_ws_event(&mut self, ctx: &Context<Self>, event: WsEvent) -> bool {
         match event {
             WsEvent::ReplayComplete => {

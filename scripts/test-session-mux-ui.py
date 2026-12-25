@@ -61,6 +61,7 @@ class Fixture:
     def __init__(self, page, multiplexed):
         self.page, self.multiplexed = page, multiplexed
         self.errors, self.sockets, self.frames = [], [], []
+        self.history_reads = 0
         self.arrived = asyncio.Condition()
         page.on('pageerror', lambda error: self.errors.append(str(error)))
 
@@ -81,6 +82,7 @@ class Fixture:
             elif path == '/api/portal-connections':
                 data = dict(connections=[])
             elif path.endswith('/messages'):
+                self.history_reads += 1
                 data = dict(messages=[], total=0)
             elif path.endswith('/turn-metrics') or path == '/api/metrics/recent':
                 data = dict(metrics=[], latest_by_session=[])
@@ -231,6 +233,47 @@ async def mixed_release(browser, base, name):
     print(f'PASS {name}: falls back to a per-session socket without the capability')
 
 
+async def suspended_tab(browser, base, name, mux):
+    context = await browser.new_context(service_workers='block')
+    page = await context.new_page()
+    fx = Fixture(page, multiplexed=mux)
+    await fx.install()
+    await page.goto(f'{base}/dashboard?session={A}')
+    command = 'Subscribe' if mux else 'Register'
+    _, socket, sub = await fx.expect_frame(lambda f: f['type'] == command)
+    if mux:
+        socket.send(json.dumps(dict(type='Subscribed', subscription_id=sub['subscription_id'])))
+    row = live(reply('Before the browser slept', 1))
+    socket.send(wrapped(sub['subscription_id'], row) if mux else json.dumps(row))
+    text = page.locator('.assistant-text').filter(has_text='Before the browser slept')
+    await expect(text).to_have_count(1)
+    draft = page.locator('textarea.message-input')
+    await draft.fill('Unsent draft')
+    for delay, long_sleep in [(60_000, False), (600_000, True)]:
+        mark = len(fx.frames)
+        reads = fx.history_reads
+        # Leave the socket open: no error/close event to trigger normal retries.
+        await page.evaluate("""delay => {
+            window.dispatchEvent(new Event('pagehide'));
+            const before = Date.now.bind(Date);
+            Date.now = () => before() + delay;
+            window.dispatchEvent(new Event('pageshow'));
+            window.dispatchEvent(new Event('focus'));
+        }""", delay)
+        _, replacement, sub = await fx.expect_frame(lambda f: f['type'] == command, after=mark)
+        assert replacement is not socket
+        socket = replacement
+        if mux:
+            socket.send(json.dumps(dict(type='Subscribed', subscription_id=sub['subscription_id'])))
+        assert fx.history_reads == reads + int(long_sleep)
+        assert bool(sub.get('replay_after')) != long_sleep
+        await expect(text).to_have_count(0 if long_sleep else 1)
+        await expect(draft).to_have_value('Unsent draft')
+    assert not fx.errors, fx.errors
+    await context.close()
+    print(f'PASS {name}: short and long suspended-tab recovery, mux={mux}')
+
+
 async def main(selected):
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Handler, directory=str(ROOT/'frontend/dist')))
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -243,6 +286,8 @@ async def main(selected):
                 base = f'http://127.0.0.1:{server.server_port}'
                 await multiplexed(browser, base, name)
                 await mixed_release(browser, base, name)
+                for mux in (True, False):
+                    await suspended_tab(browser, base, name, mux)
                 await browser.close()
     finally:
         server.shutdown()
