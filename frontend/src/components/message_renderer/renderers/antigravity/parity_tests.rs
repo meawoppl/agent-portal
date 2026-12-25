@@ -65,7 +65,7 @@ fn markup(node: &Html) -> String {
 }
 
 fn render(frames: impl IntoIterator<Item = Value>) -> Vec<String> {
-    render_antigravity_turn_parts(frames)
+    render_antigravity_turn_parts(frames, Uuid::nil())
         .iter()
         .map(markup)
         .collect()
@@ -411,7 +411,7 @@ fn a_recovered_tool_failure_is_not_a_failed_turn() {
 #[test]
 fn a_single_thinking_frame_renders_its_thinking_row() {
     let first = frames(THINKING_AND_REPLY).remove(0);
-    let part = render_antigravity_frame_content(&first).map(|html| markup(&html));
+    let part = render_antigravity_frame_content(&first, Uuid::nil()).map(|html| markup(&html));
     assert!(part.is_some_and(|part| part.contains("thinking-run")));
 }
 

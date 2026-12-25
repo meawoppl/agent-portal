@@ -132,7 +132,9 @@ pub(crate) fn render_frame(ctx: FrameRenderContext<'_>) -> Html {
             _ => html! {},
         },
         FrameRenderer::Antigravity => match frame {
-            AgentFrame::Antigravity(value) => renderers::render_antigravity_frame(&value),
+            AgentFrame::Antigravity(value) => {
+                renderers::render_antigravity_frame(&value, ctx.session_id)
+            }
             _ => html! {},
         },
         FrameRenderer::RawJson => render_raw_json(json),
@@ -191,7 +193,9 @@ pub(crate) fn render_identity_group_part(
         AgentFrame::Codex(event) => {
             crate::components::codex_renderer::render_codex_frame_content(&event, session_id)
         }
-        AgentFrame::Antigravity(value) => renderers::render_antigravity_frame_content(&value),
+        AgentFrame::Antigravity(value) => {
+            renderers::render_antigravity_frame_content(&value, session_id)
+        }
         _ => None,
     }
 }

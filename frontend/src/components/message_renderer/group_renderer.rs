@@ -155,7 +155,8 @@ pub fn message_group_renderer(props: &MessageGroupRendererProps) -> Html {
                 let frames = messages
                     .iter()
                     .filter_map(|message| serde_json::from_str(message.content()).ok());
-                let parts = super::renderers::render_antigravity_turn_parts(frames);
+                let parts =
+                    super::renderers::render_antigravity_turn_parts(frames, props.session_id);
                 if parts.is_empty() {
                     return html! {};
                 }
