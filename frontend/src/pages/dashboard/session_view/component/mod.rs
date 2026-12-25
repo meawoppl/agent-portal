@@ -105,6 +105,8 @@ pub struct SessionViewProps {
     /// `PortalClient` context.
     pub portal: PortalClient,
     pub focused: bool,
+    pub wake_revision: u32,
+    pub history_revision: u32,
     #[prop_or_default]
     pub attention: Option<shared::api::SessionAttention>,
     pub on_connected_change: Callback<(SessionKey, bool)>,
@@ -326,6 +328,7 @@ struct PendingSecretDrop {
 
 pub struct SessionView {
     socket_lifetime: SocketLifetime,
+    history_pending: bool,
     messages: Transcript,
     /// Persisted rows already delivered, so a replay/live overlap renders once.
     persisted_rows: super::helpers::PersistedRows,
@@ -491,53 +494,11 @@ impl Component for SessionView {
             });
         }
 
-        // Fetch existing messages via REST, then connect WebSocket. History
-        // must precede the socket: its newest timestamp becomes the
-        // `replay_after` watermark that keeps the server replay to a delta.
-        let portal = ctx.props().portal.clone();
-        let lifetime = socket_lifetime.clone();
-        socket_lifetime.spawn(async move {
-            let mut last_message_time: Option<String> = None;
-
-            // `render_limit` sizes the page server-side to exactly what the
-            // local trim keeps (`shared::render_budget`, #1915) — no rows
-            // fetched just to be discarded, no underfilled buffer when a turn
-            // was dense with free-riding thinking-token markers.
-            if let Ok(data) = portal
-                .fetch_json::<MessagesResponse>(
-                    &format!(
-                        "/api/sessions/{}/messages?render_limit={}",
-                        session_id, MAX_MESSAGES_PER_SESSION
-                    ),
-                    On401::Ignore,
-                )
-                .await
-            {
-                last_message_time = data.messages.last().map(|m| m.created_at.clone());
-
-                link.send_message(SessionViewMsg::LoadHistory(
-                    data.messages,
-                    last_message_time.clone(),
-                ));
-            }
-
-            // Connect WebSocket with event callback
-            let ws_link = link.clone();
-            let on_event = Callback::from(move |event: WsEvent| {
-                ws_link.send_message(SessionViewMsg::WsEvent(event));
-            });
-            connect_websocket(
-                &lifetime,
-                &portal,
-                session_id,
-                last_message_time,
-                false,
-                on_event,
-            );
-        });
+        Self::hydrate_and_connect(ctx, &socket_lifetime, None);
 
         Self {
             socket_lifetime,
+            history_pending: false,
             messages: Transcript::default(),
             persisted_rows: Default::default(),
             grouped: RefCell::default(),
@@ -600,6 +561,30 @@ impl Component for SessionView {
     }
 
     fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
+        let woke = ctx.props().wake_revision != old_props.wake_revision;
+        if woke {
+            self.socket_lifetime.close();
+            self.socket_lifetime = SocketLifetime::default();
+            self.reconnect_timer = None;
+            self.reconnect_attempt = 0;
+            self.ws_connected = false;
+            self.ws_sender = None;
+            ctx.props()
+                .on_connected_change
+                .emit((Self::session_key(ctx), false));
+            self.history_pending |= ctx.props().history_revision != old_props.history_revision;
+            if !self.history_pending {
+                self.attempt_reconnect(ctx);
+            }
+        }
+        if self.history_pending && ctx.props().focused {
+            self.history_pending = false;
+            Self::hydrate_and_connect(
+                ctx,
+                &self.socket_lifetime,
+                self.last_message_timestamp.clone(),
+            );
+        }
         if ctx.props().session.id != old_props.session.id {
             self.active_surface = None;
             self.plugins.clear();

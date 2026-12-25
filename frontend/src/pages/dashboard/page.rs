@@ -1179,6 +1179,8 @@ pub fn dashboard_page() -> Html {
                                                 session={session.info.clone()}
                                                 portal={session.portal.clone()}
                                                 focused={is_focused}
+                                                wake_revision={ws_hook.wake_revision}
+                                                history_revision={ws_hook.history_revision}
                                                 attention={attention.rows.get(&session.key).cloned()}
                                                 on_connected_change={on_connected_change.clone()}
                                                 on_branch_change={on_branch_change.clone()}
