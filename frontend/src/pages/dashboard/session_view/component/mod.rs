@@ -446,7 +446,7 @@ pub struct SessionView {
     /// After a sign-in to Claude from this view: the launch count then, kept
     /// until a later successful launch (or a dismissal), since the running
     /// agent may still hold the credentials it started with.
-    claude_signin_notice: Option<u32>,
+    claude_signin_notice: Option<(u32, Timeout)>,
 }
 
 impl Component for SessionView {
@@ -606,7 +606,8 @@ impl Component for SessionView {
             edit_stack_fetch(ctx);
         } else if self
             .claude_signin_notice
-            .is_some_and(|at| relaunched_since(at, ctx.props().launch_count))
+            .as_ref()
+            .is_some_and(|(at, _)| relaunched_since(*at, ctx.props().launch_count))
         {
             self.claude_signin_notice = None;
         }
