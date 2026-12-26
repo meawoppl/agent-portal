@@ -268,6 +268,35 @@ fn coalesce_steps(frames: impl IntoIterator<Item = Value>) -> Vec<Value> {
     parts
 }
 
+/// Compact before budgeting. Raw rows have already passed replay deduplication.
+pub(crate) fn push_tool_snapshot(
+    buffer: &mut Vec<super::super::RenderedMessage>,
+    next: super::super::RenderedMessage,
+) {
+    if let Some(last) = buffer.last_mut() {
+        if let Some(merged) = merged_adjacent_tool(last.content(), next.content()) {
+            let mut replacement = super::super::RenderedMessage::new(merged, last.meta.clone());
+            if next.is_live() || last.is_live() {
+                replacement = replacement.into_live();
+            }
+            *last = replacement;
+            return;
+        }
+    }
+    buffer.push(next);
+}
+
+fn merged_adjacent_tool(last: &str, next: &str) -> Option<String> {
+    let later: Value = serde_json::from_str(next).ok()?;
+    let key = shared::render_budget::tool_snapshot_key(&later)?;
+    let mut earlier: Value = serde_json::from_str(last).ok()?;
+    if shared::render_budget::tool_snapshot_key(&earlier) != Some(key) {
+        return None;
+    }
+    merge_snapshot(&mut earlier, later);
+    serde_json::to_string(&earlier).ok()
+}
+
 /// Overlay a later snapshot of a step onto an earlier one. A later snapshot
 /// can be sparse: `update` is the raw latest harness update, so a state-only
 /// `STATE_DONE` carries no tool payload, and `step_kind`, recomputed from that
@@ -846,6 +875,37 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod typed_activity_tests {
     use super::*;
+    #[test]
+    fn command_snapshots_preserve_scrollback_and_keep_the_latest_state() {
+        let command = r#"{"type":"antigravity_event","event":"step_update","step_kind":"RunCommand","trajectory_id":"t","step_index":7,"update":{"command":"watch"}} "#;
+        let mut rows = vec![super::super::super::RenderedMessage::new(
+            "earlier reply".into(),
+            None,
+        )];
+        for _ in 0..300 {
+            push_tool_snapshot(
+                &mut rows,
+                super::super::super::RenderedMessage::new(command.into(), None),
+            );
+        }
+        let done = command.replace(r#""command":"watch""#, r#""exitCode":0"#);
+        push_tool_snapshot(
+            &mut rows,
+            super::super::super::RenderedMessage::new(done, None),
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].content(), "earlier reply");
+        let frame: Value = serde_json::from_str(rows[1].content()).unwrap();
+        assert_eq!(frame["update"]["command"], "watch");
+        assert_eq!(frame["update"]["exitCode"], 0);
+        let mut counts = shared::render_budget::render_window_counter();
+        assert!(counts(command));
+        assert!(!counts(command));
+        assert!(counts("turn boundary"));
+        assert!(counts(command));
+        assert!(counts(&command.replace("7", "8")));
+    }
+
     #[test]
     fn cumulative_replies_keep_one_snapshot_per_step_and_turn() {
         let reply = |trajectory: &str, step: u64, text: &str| {

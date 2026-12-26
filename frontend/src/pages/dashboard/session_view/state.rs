@@ -92,7 +92,8 @@ pub(super) fn advance_replay_watermark(watermark: &mut Option<String>, candidate
 /// the live DOM budget. The rule lives in `shared::render_budget` — the same
 /// definition sizes the backend's `render_limit` hydration page, so the page
 /// sent and the buffer kept can never disagree (#1915).
-pub(super) use shared::render_budget::counts_toward_render_limit;
+#[cfg(test)]
+use shared::render_budget::counts_toward_render_limit;
 
 /// Insert one live `TurnMetrics` into the buffer, preserving `started_at ASC`
 /// order and deduping by populated DB `id`.
