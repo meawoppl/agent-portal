@@ -422,27 +422,13 @@ pub async fn fork_session(
 }
 
 fn apply_model_override(args: Vec<String>, agent_type: AgentType, model: String) -> Vec<String> {
-    let mut next = Vec::with_capacity(args.len() + 2);
-    let mut iter = args.into_iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--model"
-            || (arg == "-c"
-                && iter
-                    .as_slice()
-                    .first()
-                    .is_some_and(|value| value.starts_with("model=")))
-        {
-            let _ = iter.next();
-        } else {
-            next.push(arg);
-        }
-    }
-    match agent_type {
-        AgentType::Claude | AgentType::Antigravity => next.extend(["--model".to_string(), model]),
-        AgentType::Codex => next.extend(["-c".to_string(), format!("model={model}")]),
-        AgentType::Muse => {}
-    }
-    next
+    // Muse forks keep the source's launch model: drop any override.
+    let model = if agent_type == AgentType::Muse {
+        ""
+    } else {
+        model.as_str()
+    };
+    shared::model_args::with_model(agent_type, &args, model)
 }
 
 fn fork_child_notice(
