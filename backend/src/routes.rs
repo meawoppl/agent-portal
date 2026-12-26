@@ -284,6 +284,10 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             patch(handlers::sessions::rename_session),
         )
         .route(
+            "/api/sessions/{id}/model",
+            patch(handlers::sessions::set_session_model),
+        )
+        .route(
             "/api/sessions/{id}/stop",
             post(handlers::sessions::stop_session),
         )

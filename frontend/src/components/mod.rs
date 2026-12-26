@@ -25,6 +25,7 @@ mod rename_session;
 mod schedule_dialog;
 mod service_monitor;
 mod session_import;
+mod session_model_picker;
 mod share_dialog;
 pub mod skip_permissions;
 pub mod sparkline;
@@ -50,6 +51,7 @@ pub use proxy_token_setup::ProxyTokenSetup;
 pub use rename_session::{RenameSessionDialog, SessionName};
 pub use schedule_dialog::ScheduleDialog;
 pub use service_monitor::ServiceMonitor;
+pub use session_model_picker::SessionModelPicker;
 pub use share_dialog::ShareDialog;
 pub use upload_notice::{
     build_upload_message, queued_upload_name, split_upload_notice, uploaded_image_media_type,

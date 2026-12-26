@@ -48,6 +48,21 @@ pub struct RenameSessionResponse {
     pub session_name: String,
 }
 
+/// PATCH /api/sessions/{id}/model. Saves the model the session launches
+/// with; a running session restarts on it and keeps its conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetSessionModelRequest {
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetSessionModelResponse {
+    pub session_id: Uuid,
+    pub model: String,
+    /// The session was running and is restarting on the new model.
+    pub restarting: bool,
+}
+
 /// Request from a proxy before it spawns the agent process. The backend uses
 /// this to choose the latest resumable session for the authenticated user and
 /// local machine/path, so clients don't need to persist directory -> session_id
