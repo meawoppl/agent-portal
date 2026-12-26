@@ -774,7 +774,6 @@ fn render_tool_card(frame: &Value, turn_ended: bool) -> (Option<&'static str>, H
                         if let Some(summary) = summary.as_deref() {
                             <code class="antigravity-tool-summary">{ summary }</code>
                         }
-                        <span class="tool-header-spacer"></span>
                         <span class="tool-meta">{ status.render() }</span>
                     </summary>
                     <div class="antigravity-tool-body">
