@@ -146,6 +146,60 @@ pub async fn rename_session(
     }))
 }
 
+/// Save the model a session launches with and, if it is running, restart it
+/// on that model. The conversation carries over: the restart is the same
+/// relaunch heartbeat reconciliation gives any unpaused session that is not
+/// running, and it resumes the session.
+///
+/// Editing the stored arguments alone is not enough while the process runs:
+/// a reconnecting proxy re-registers with the arguments it was started with
+/// (`session_lifecycle::reattach`), which would quietly restore the old model.
+/// Restarting is what makes the change stick.
+pub async fn set_session_model(
+    State(app_state): State<Arc<AppState>>,
+    CurrentUserId(user_id): CurrentUserId,
+    Path(session_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<shared::api::SetSessionModelRequest>,
+) -> Result<Json<shared::api::SetSessionModelResponse>, AppError> {
+    use crate::schema::sessions;
+    crate::auth::require_session_lifecycle_scope(&app_state, &headers, session_id)?;
+    let mut conn = app_state.conn()?;
+    let session =
+        crate::handlers::session_access::verify_session_mutator(&mut conn, session_id, user_id)?;
+    if session.status == SessionStatus::Replaced.as_str() {
+        return Err(AppError::Conflict("Session has been replaced"));
+    }
+    let model = shared::model_args::validate_model_id(&request.model)
+        .map_err(AppError::BadRequest)?
+        .to_string();
+    let agent_type = shared::AgentType::parse_or_default(&session.agent_type);
+    let args = shared::model_args::with_model(agent_type, &session.claude_args.0, &model);
+
+    let changed = diesel::update(sessions::table.find(session_id))
+        .set(sessions::claude_args.eq(crate::models::JsonVec(args)))
+        .execute(&mut conn)?;
+    if changed == 0 {
+        return Err(AppError::NotFound("Session not found"));
+    }
+
+    // Stop without pausing: the durable state still says "run", so the
+    // launcher relaunches it with the arguments saved above. A paused session
+    // simply starts on the new model when it is resumed.
+    let restarting = !session.paused && {
+        app_state.session_manager.disconnect_session(session_id);
+        app_state
+            .session_manager
+            .stop_session_on_launcher(session_id, None, None)
+    };
+
+    Ok(Json(shared::api::SetSessionModelResponse {
+        session_id,
+        model,
+        restarting,
+    }))
+}
+
 pub async fn resolve_proxy_session(
     State(app_state): State<Arc<AppState>>,
     Json(req): Json<ResolveProxySessionRequest>,
