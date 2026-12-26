@@ -50,7 +50,11 @@ impl SessionView {
             }
             SessionViewMsg::ClaudeSignedIn => {
                 // Only a note: nothing is restarted or resent for the user.
-                self.claude_signin_notice = Some(ctx.props().launch_count);
+                let link = ctx.link().clone();
+                let dismiss = Timeout::new(15_000, move || {
+                    link.send_message(SessionViewMsg::DismissClaudeSignInNotice);
+                });
+                self.claude_signin_notice = Some((ctx.props().launch_count, dismiss));
                 ctx.props().on_agent_auth_changed.emit(());
                 true
             }
