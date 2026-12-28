@@ -8,6 +8,13 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// A worker currently waiting for human approval. Prompt contents stay in its session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroupBlocker {
+    pub session_id: Uuid,
+    pub session_name: String,
+}
+
 /// Longest group name, in characters.
 pub const MAX_GROUP_NAME_LEN: usize = 120;
 

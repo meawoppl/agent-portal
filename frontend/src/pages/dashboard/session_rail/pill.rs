@@ -115,7 +115,7 @@ pub(super) struct SessionPillProps {
 
 /// Keep one background mark per session, in roster order.
 pub(in crate::pages::dashboard) fn group_watermark(
-    agents: impl Iterator<Item = (shared::AgentType, bool)>,
+    agents: impl Iterator<Item = (shared::AgentType, bool, bool)>,
 ) -> Html {
     const MARKS_PER_ROW: usize = 8;
     let agents: Vec<_> = agents.collect();
@@ -124,8 +124,8 @@ pub(in crate::pages::dashboard) fn group_watermark(
             aria-hidden="true">
             { for agents.chunks(MARKS_PER_ROW).map(|row| html! {
                 <span class="group-watermark-row" style={format!("--member-count: {}", row.len())}>
-                    { for row.iter().map(|(agent, down)| html! {
-                        <span class={classes!("pill-watermark", agent.as_str(), down.then_some("member-down"))} />
+                    { for row.iter().map(|(agent, down, approval)| html! {
+                        <span class={classes!("pill-watermark", agent.as_str(), down.then_some("member-down"), (*approval && !*down).then_some("member-approval"))} />
                     }) }
                 </span>
             }) }

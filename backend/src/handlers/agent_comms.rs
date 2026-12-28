@@ -863,6 +863,56 @@ pub async fn post_agent_progress(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn group_blockers(
+    State(state): State<Arc<AppState>>,
+    Path(lead): Path<Uuid>,
+    headers: HeaderMap,
+    cookies: Cookies,
+) -> Result<Json<Vec<shared::api::GroupBlocker>>, AppError> {
+    let user = session_caller(&state, &headers, &cookies, lead)?;
+    state
+        .with_db(move |conn| read_group_blockers(conn, lead, user).map(Json))
+        .await
+}
+
+/// Only the active lead lane under the caller's ownership can match workers.
+/// A worker, former lead, or unrelated session sees an empty list.
+fn read_group_blockers(
+    conn: &mut diesel::PgConnection,
+    lead: Uuid,
+    user: Uuid,
+) -> Result<Vec<shared::api::GroupBlocker>, AppError> {
+    let sql = format!(
+        "SELECT s.id AS session_id, s.session_name FROM sessions s
+            JOIN working_group_lanes worker ON worker.session_id=s.id
+            JOIN working_group_lanes lead ON lead.group_id=worker.group_id
+            JOIN working_groups g ON g.id=lead.group_id
+            WHERE g.owner_id=$1 AND s.user_id=$1 AND lead.session_id=$2
+              AND lead.role='lead' AND worker.role='worker' AND NOT s.paused
+              AND s.status <> 'replaced' AND s.scheduled_task_id IS NULL AND {}
+            ORDER BY worker.position",
+        super::attention::NEEDS_APPROVAL_SQL
+    );
+    #[derive(QueryableByName)]
+    struct Worker {
+        #[diesel(sql_type=diesel::sql_types::Uuid)]
+        session_id: Uuid,
+        #[diesel(sql_type=diesel::sql_types::Text)]
+        session_name: String,
+    }
+    let rows = diesel::sql_query(sql)
+        .bind::<diesel::sql_types::Uuid, _>(user)
+        .bind::<diesel::sql_types::Uuid, _>(lead)
+        .load::<Worker>(conn)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| shared::api::GroupBlocker {
+            session_id: r.session_id,
+            session_name: r.session_name,
+        })
+        .collect())
+}
+
 /// `agent-portal group status`: set or clear the one-line status of the
 /// working-group lane this session fills.
 pub async fn post_group_status(
@@ -871,20 +921,28 @@ pub async fn post_group_status(
     headers: HeaderMap,
     cookies: Cookies,
     Json(req): Json<shared::api::GroupStatusRequest>,
-) -> Result<StatusCode, AppError> {
+) -> Result<Response, AppError> {
     let user_id = session_caller(&app_state, &headers, &cookies, target_id)?;
-    let mut conn = app_state.conn()?;
-    crate::handlers::session_access::verify_session_mutator(&mut conn, target_id, user_id)?;
-    let owner = crate::handlers::working_groups::set_status_line(
-        &mut conn,
-        target_id,
-        req.line.as_deref(),
-    )?;
-    drop(conn);
+    let (owner, blockers) = app_state
+        .with_db(move |conn| {
+            crate::handlers::session_access::verify_session_mutator(conn, target_id, user_id)?;
+            let owner = crate::handlers::working_groups::set_status_line(
+                conn,
+                target_id,
+                req.line.as_deref(),
+            )?;
+            let blockers = read_group_blockers(conn, target_id, user_id)?;
+            Ok((owner, blockers))
+        })
+        .await?;
     app_state
         .session_manager
         .broadcast_to_user(&owner, shared::ServerToClient::WorkingGroupsChanged);
-    Ok(StatusCode::NO_CONTENT)
+    Ok(if blockers.is_empty() {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        Json(blockers).into_response()
+    })
 }
 
 fn pending_input_count(

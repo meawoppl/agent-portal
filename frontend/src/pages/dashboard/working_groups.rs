@@ -143,15 +143,21 @@ pub(super) struct WorkerCardsProps {
     pub on_open: Callback<crate::portal_client::SessionKey>,
 }
 
-/// One stationary card per worker, in lane order.
+/// Show workers needing a human decision first, preserving lane order within each set.
 #[function_component(WorkerCards)]
 pub(super) fn worker_cards(props: &WorkerCardsProps) -> Html {
-    let workers: Vec<&GroupLane> = props
+    let mut workers: Vec<&GroupLane> = props
         .group
         .lanes
         .iter()
         .filter(|lane| lane.role == LaneRole::Worker)
         .collect();
+    workers.sort_by_key(|lane| {
+        !props
+            .attention
+            .get(&crate::portal_client::SessionKey::home(lane.session_id))
+            .is_some_and(|row| row.needs_approval)
+    });
     html! {
         <aside class={classes!("group-cards", props.group.lead().is_none().then_some("leadless"))} aria-label="Workers">
             <div class="group-cards-heading">

@@ -11,6 +11,21 @@ use shared::api::{SessionAttention, SessionAttentionResponse, UpdateSessionAtten
 use std::sync::Arc;
 use uuid::Uuid;
 
+pub(super) const NEEDS_APPROVAL_SQL: &str = "(EXISTS(SELECT 1 FROM pending_permission_requests p WHERE p.session_id = s.id)
+         OR EXISTS(SELECT 1 FROM secret_access_requests q
+           JOIN secrets k ON k.id=q.secret_id AND k.acl_generation=q.generation AND k.deleted_at IS NULL
+           JOIN proxy_auth_tokens t ON t.id=q.proxy_token_id AND NOT t.revoked
+           WHERE q.session_id=s.id AND q.owner_user_id=s.user_id AND q.launcher_id=s.launcher_id
+             AND q.state='pending' AND q.expires_at>now()
+             AND (t.expires_at IS NULL OR t.expires_at>now()))
+         OR EXISTS(SELECT 1 FROM schedule_access_requests q WHERE q.session_id=s.id
+             AND q.approved IS NULL AND q.expires_at>now())
+         OR EXISTS(SELECT 1 FROM secret_deposit_proposals q
+           JOIN proxy_auth_tokens t ON t.id=q.proxy_token_id AND NOT t.revoked
+           WHERE q.session_id=s.id AND q.owner_user_id=s.user_id AND q.launcher_id=s.launcher_id
+             AND q.state='pending' AND q.expires_at>now()
+             AND (t.expires_at IS NULL OR t.expires_at>now())))";
+
 #[derive(QueryableByName)]
 struct AttentionRow {
     #[diesel(sql_type = SqlUuid)]
@@ -50,22 +65,19 @@ pub(crate) fn attention_for_user(
     conn: &mut crate::db::DbConnection,
     user: Uuid,
 ) -> Result<Vec<SessionAttention>, AppError> {
-    let rows = diesel::sql_query("SELECT s.id AS session_id, a.reply_id, a.reply_at,
+    let rows = diesel::sql_query(format!(
+        "SELECT s.id AS session_id, a.reply_id, a.reply_at,
         COALESCE(a.preview, '') AS preview,
         COALESCE(a.generation > COALESCE(r.seen_generation, 0), FALSE) AS unread,
-        (EXISTS(SELECT 1 FROM pending_permission_requests p WHERE p.session_id = s.id)
-         OR EXISTS(SELECT 1 FROM secret_access_requests q
-           JOIN secrets k ON k.id=q.secret_id AND k.acl_generation=q.generation AND k.deleted_at IS NULL
-           JOIN proxy_auth_tokens t ON t.id=q.proxy_token_id AND NOT t.revoked
-           WHERE q.session_id=s.id AND q.owner_user_id=s.user_id AND q.launcher_id=s.launcher_id
-             AND q.state='pending' AND q.expires_at>now()
-             AND (t.expires_at IS NULL OR t.expires_at>now()))) AS needs_approval,
+        {NEEDS_APPROVAL_SQL} AS needs_approval,
         COALESCE(r.muted, FALSE) AS muted
         FROM sessions s JOIN session_members m ON m.session_id = s.id AND m.user_id = $1
         LEFT JOIN session_attention a ON a.session_id = s.id
         LEFT JOIN session_attention_receipts r ON r.session_id = s.id AND r.user_id = $1
-        WHERE s.status <> 'replaced' AND s.scheduled_task_id IS NULL AND NOT s.paused")
-        .bind::<SqlUuid,_>(user).load::<AttentionRow>(conn)?;
+        WHERE s.status <> 'replaced' AND s.scheduled_task_id IS NULL AND NOT s.paused"
+    ))
+    .bind::<SqlUuid, _>(user)
+    .load::<AttentionRow>(conn)?;
     let ids: Vec<_> = rows.iter().map(|r| r.session_id).collect();
     let activity = super::session_activity::session_activity_states(activity_state, conn, &ids)?;
     Ok(rows

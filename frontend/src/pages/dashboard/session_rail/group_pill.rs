@@ -87,6 +87,7 @@ pub(super) struct GroupPillProps {
     pub id: Uuid,
     pub name: String,
     pub members: Vec<(SessionKey, shared::AgentType)>,
+    pub approvals: std::collections::HashMap<SessionKey, String>,
     pub down: std::collections::HashMap<SessionKey, String>,
     pub focused: bool,
     pub hidden: bool,
@@ -116,6 +117,9 @@ pub(super) fn group_pill(props: &GroupPillProps) -> Html {
     };
     let mut description = format!("{} · {count_label}", props.name);
     for (key, _) in &props.members {
+        if let Some(name) = props.approvals.get(key) {
+            description.push_str(&format!(" · {name}: needs your approval"));
+        }
         if let Some(reason) = props.down.get(key) {
             description.push_str(" · ");
             description.push_str(reason);
@@ -133,7 +137,7 @@ pub(super) fn group_pill(props: &GroupPillProps) -> Html {
             data-session-key={props.members.first().map(|(key, _)| key.to_string())}
             {onclick}
         >
-            { pill::group_watermark(props.members.iter().map(|(key, agent)| (*agent, props.down.contains_key(key)))) }
+            { pill::group_watermark(props.members.iter().map(|(key, agent)| (*agent, props.down.contains_key(key), props.approvals.contains_key(key)))) }
             { pill::broadcast_effect() }
             if props.nav_mode && props.display_number < 9 {
                 <span class="pill-number">{ props.display_number + 1 }</span>

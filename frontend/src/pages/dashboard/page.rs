@@ -1118,7 +1118,7 @@ pub fn dashboard_page() -> Html {
                     )}>
                     // Session Rail
                     if !is_mobile_dashboard {
-                    <SessionRail down_members={down_members.clone()}
+                    <SessionRail approval_members={active_sessions.iter().filter(|s| attention.rows.get(&s.key).is_some_and(|a| a.needs_approval)).map(|s| (s.key,s.info.session_name.clone())).collect::<HashMap<_,_>>()} down_members={down_members.clone()}
                         on_renamed={sessions_hook.refresh.clone()}
                         sessions={active_sessions.clone()}
                         focused_index={focus.focused_index}

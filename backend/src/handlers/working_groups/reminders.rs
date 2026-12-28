@@ -301,7 +301,7 @@ fn change_notices(
         }
         for lane in &group.lanes {
             notices.insert(lane.session_id, format!("Working group update. You are a {} in the working group \"{}\". This is a context update only.{}",
-                lane.role.as_str(), group.name, context));
+                lane.role.as_str(), group.name, if lane.role == LaneRole::Lead { format!("{context}\nUse `agent-portal group blockers` to see which workers need a human decision. The user answers in the worker session.") } else { context.clone() }));
         }
     }
     notices
