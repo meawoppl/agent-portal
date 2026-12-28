@@ -246,3 +246,24 @@
 .ready-group-pill[aria-current="true"] .ready-row-heading strong {
     color: var(--accent);
 }
+
+.ready-group-members {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.ready-group-members .group-watermark {
+    position: static;
+    container-type: normal;
+}
+
+.ready-group-members .pill-watermark {
+    width: 1rem;
+    max-width: none;
+    height: 1rem;
+}
+
+.ready-group-members .pill-watermark + .pill-watermark {
+    margin-inline-start: -0.15rem;
+}

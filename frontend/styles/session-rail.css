@@ -1648,3 +1648,19 @@ a.pill-menu-option.pr-link:hover {
 @keyframes session-working-pulse {
     50% { opacity: var(--working-pulse-opacity); }
 }
+
+.group-watermark-row > .member-down {
+    background-color: var(--error);
+    opacity: 0.65;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .group-watermark-row > .member-down {
+        animation: group-member-down 3s ease-in-out infinite alternate;
+    }
+}
+
+@keyframes group-member-down {
+    from { opacity: 0.45; }
+    to { opacity: 0.75; }
+}
