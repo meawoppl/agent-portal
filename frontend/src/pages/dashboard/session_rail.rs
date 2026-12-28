@@ -299,6 +299,7 @@ pub struct SessionRailProps {
     pub on_open_group: Callback<Option<uuid::Uuid>>,
     pub sessions: Vec<PortalSession>,
     pub focused_index: usize,
+    #[prop_or_default]
     pub down_members: std::collections::HashMap<SessionKey, String>,
     pub awaiting_sessions: HashSet<SessionKey>,
     #[prop_or_default]
