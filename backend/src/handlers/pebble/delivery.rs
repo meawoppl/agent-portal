@@ -142,6 +142,14 @@ pub(super) fn stage(
     })
 }
 
+fn can_share_recording(
+    rules: &crate::secrets::redaction::Redactor,
+    transcript: &str,
+    audio: &[u8],
+) -> bool {
+    rules.redact_str(transcript) == transcript && !rules.contains_bytes(audio)
+}
+
 fn stage_playback(
     state: &AppState,
     conn: &mut PgConnection,
@@ -156,7 +164,7 @@ fn stage_playback(
     // store_input already holds the session owner's redaction generation.
     // Suppress the original recording if it would reveal masked speech.
     let rules = crate::secrets::redaction::snapshot_for_user(conn, owner)?;
-    if rules.redact_str(transcript) != transcript || rules.contains_bytes(&bytes) {
+    if !can_share_recording(&rules, transcript, &bytes) {
         return Ok(None);
     }
     let id = state
@@ -364,6 +372,30 @@ mod tests {
         );
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         server.abort();
+    }
+
+    #[test]
+    fn a_redacted_transcript_or_encoded_metadata_cannot_be_recovered_from_playback() {
+        let rules = crate::secrets::redaction::Redactor::build(
+            7,
+            vec![(
+                Uuid::new_v4(),
+                shared::api::SecretValue("private-phrase".into()),
+                None,
+            )],
+        )
+        .unwrap();
+        assert!(can_share_recording(&rules, "ordinary note", b"recording"));
+        assert!(!can_share_recording(
+            &rules,
+            "the password is private-phrase",
+            b"recording"
+        ));
+        assert!(!can_share_recording(
+            &rules,
+            "ordinary note",
+            b"metadata private-phrase"
+        ));
     }
 
     #[test]
