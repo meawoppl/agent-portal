@@ -308,6 +308,10 @@
     display: none;
 }
 
+.antigravity-tool-details > summary > .tool-meta {
+    flex-shrink: 0;
+}
+
 .antigravity-tool-summary {
     color: var(--text-secondary);
     font-size: 0.82rem;
