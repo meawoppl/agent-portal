@@ -768,7 +768,8 @@ impl Component for InputBar {
                     } else {
                         format!("{} {}", current, text)
                     };
-                    let agent_input = voice_transcription_prompt(&visible_input);
+                    let agent_input =
+                        shared::system_reminder::VoiceSource::Browser.prompt(&visible_input);
                     self.complete_text_send(ctx, visible_input, agent_input, SendMode::Normal);
                 }
                 true
@@ -1337,16 +1338,6 @@ fn queued_text_request(input: &str) -> Option<CreateEditStackRequest> {
     })
 }
 
-/// Add agent-facing context to text produced by speech recognition. The
-/// reminder stays out of the textarea and command history, while the shared
-/// markdown path renders it as the established compact reminder bumper in the
-/// optimistic and durable transcript.
-fn voice_transcription_prompt(visible_input: &str) -> String {
-    format!(
-        "{visible_input}\n\n<system-reminder>Voice input was transcribed automatically. If a word or name seems wrong in context, consider phonetic interpretations of the transcript.</system-reminder>"
-    )
-}
-
 /// Convert a DOM UTF-16 code-unit offset (from `HTMLTextAreaElement::selection_start`)
 /// into a valid UTF-8 byte index in `text`, clamping to `text.len()`. If
 /// `utf16_offset` lands inside a surrogate pair, snaps forward to the end of
@@ -1489,7 +1480,7 @@ mod tests {
 
     #[test]
     fn voice_transcription_adds_a_small_agent_reminder() {
-        let prompt = voice_transcription_prompt("Check the cash layer");
+        let prompt = shared::system_reminder::VoiceSource::Browser.prompt("Check the cash layer");
         assert_eq!(
             shared::system_reminder::strip_system_reminders(&prompt),
             "Check the cash layer\n\n"
