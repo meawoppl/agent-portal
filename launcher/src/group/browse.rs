@@ -6,6 +6,25 @@ use uuid::Uuid;
 
 use crate::message;
 
+/// A launcher may belong to someone other than the calling session. Keep the
+/// bound token paired with its own Portal, including when that Portal denies
+/// a scoped worker access to account-wide project data.
+fn credentials() -> Result<(String, String)> {
+    match (
+        std::env::var("PORTAL_SESSION_BACKEND").ok(),
+        std::env::var("PORTAL_SESSION_TOKEN").ok(),
+    ) {
+        (Some(backend), Some(token)) if !backend.is_empty() && !token.is_empty() => Ok((
+            shared::urls::ws_to_http(&backend)
+                .trim_end_matches('/')
+                .to_owned(),
+            token,
+        )),
+        (None, None) => message::api_base(),
+        _ => bail!("Incomplete Portal session credentials"),
+    }
+}
+
 async fn groups(client: &Client, base: &str, token: &str) -> Result<Vec<WorkingGroupInfo>> {
     let response = message::request_with_retry(true, || {
         client
@@ -41,7 +60,7 @@ impl<'a> From<&'a WorkingGroupInfo> for Project<'a> {
 }
 
 pub(super) async fn list(json: bool) -> Result<()> {
-    let (base, token) = message::api_base()?;
+    let (base, token) = credentials()?;
     let projects = groups(&Client::new(), &base, &token).await?;
     if json {
         println!(
@@ -97,7 +116,7 @@ struct Overview<'a> {
 }
 
 pub(super) async fn show(target: Option<&str>, json: bool) -> Result<()> {
-    let (base, token) = message::api_base()?;
+    let (base, token) = credentials()?;
     let client = Client::new();
     let groups = groups(&client, &base, &token).await?;
     let group = if let Some(target) = target {
