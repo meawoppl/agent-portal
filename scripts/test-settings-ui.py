@@ -39,9 +39,9 @@ async def main():
                    last_activity="2026-10-21T00:00:00", created_at="2026-10-21T00:00:00", updated_at="2026-10-21T00:00:00")
     other = dict(session, id=SECOND, session_key=SECOND, session_name="No forward", working_directory="/home/test/other")
     viewer = dict(session, id="00000000-0000-4000-8000-000000000004",
-                  session_name="Read-only session", my_role="viewer")
+                  session_name="Read-only session", working_directory="/home/test/viewer", my_role="viewer")
     scheduled = dict(session, id="00000000-0000-4000-8000-000000000005",
-                     session_name="Scheduled run", scheduled_task_id=SECOND)
+                     session_name="Scheduled run", working_directory="/home/test/scheduled", scheduled_task_id=SECOND)
     forward = dict(session_id=SESSION, session_name="Build site", port=8080, url="https://example.invalid/", public=False,
                    connections=[dict(stream_id=SECOND, port=8080, transport="binary", opened_at="2026-10-21T00:00:00Z")])
     state = dict(fail_patch=False, fail_fetch=False)
