@@ -831,6 +831,11 @@ mod tests {
     #[test]
     fn portal_reminder_primes_fresh_contexts_only() {
         assert!(should_prime_portal_reminder_on_first_input(
+            shared::AgentType::Antigravity,
+            false,
+            None,
+        ));
+        assert!(should_prime_portal_reminder_on_first_input(
             shared::AgentType::Claude,
             false,
             None,

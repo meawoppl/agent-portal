@@ -666,6 +666,7 @@ fn build_harness_options(config: &SessionConfig, model: &str) -> Result<HarnessO
         .app_data_dir(storage_dir.join("app-data"))
         .workspace(&config.working_directory)
         .cascade_id(config.session_id.to_string())
+        .env("PORTAL_SESSION_ID", config.session_id.to_string())
         .harness_side_tools(HarnessSideTools {
             file_edit: Some(FileEditToolConfig {
                 enabled: Some(true),
@@ -683,6 +684,10 @@ fn build_harness_options(config: &SessionConfig, model: &str) -> Result<HarnessO
             workspace_containment: Some(PolicyConfigWorkspaceContainment::Enabled),
             ..Default::default()
         });
+
+    for (key, value) in config.portal_environment() {
+        options = options.env(key, value);
+    }
 
     options = match credentials_model(model) {
         Some(model_builder) => options.model(model_builder),
