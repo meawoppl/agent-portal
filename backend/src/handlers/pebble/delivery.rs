@@ -122,7 +122,9 @@ pub(super) fn stage(
         conn,
         target,
         EnqueueInput {
-            content: serde_json::Value::String(format!("[Pebble Index]\n{}", prepared.text.trim())),
+            content: serde_json::Value::String(
+                shared::system_reminder::VoiceSource::PebbleIndex.prompt(prepared.text.trim()),
+            ),
             send_mode: None,
             reasoning_effort: None,
             client_msg_id: None,
@@ -364,11 +366,8 @@ mod tests {
             .collect();
         assert_eq!(
             decoded,
-            [
-                "[Pebble Index]\ntext only",
-                "[Pebble Index]\nboth",
-                "[Pebble Index]\nfrom speech provider"
-            ]
+            ["text only", "both", "from speech provider"]
+                .map(|text| shared::system_reminder::VoiceSource::PebbleIndex.prompt(text))
         );
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         server.abort();
