@@ -100,7 +100,11 @@ impl Component for PebblePanel {
                     self.sessions = data
                         .sessions
                         .into_iter()
-                        .filter(|s| s.my_role.can_mutate() && s.status != SessionStatus::Replaced)
+                        .filter(|s| {
+                            s.my_role.can_mutate()
+                                && s.status != SessionStatus::Replaced
+                                && s.scheduled_task_id.is_none()
+                        })
                         .collect();
                     self.sessions
                         .sort_by_cached_key(|s| (s.session_name.to_lowercase(), s.id));

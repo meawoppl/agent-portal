@@ -40,6 +40,8 @@ async def main():
     other = dict(session, id=SECOND, session_key=SECOND, session_name="No forward", working_directory="/home/test/other")
     viewer = dict(session, id="00000000-0000-4000-8000-000000000004",
                   session_name="Read-only session", my_role="viewer")
+    scheduled = dict(session, id="00000000-0000-4000-8000-000000000005",
+                     session_name="Scheduled run", scheduled_task_id=SECOND)
     forward = dict(session_id=SESSION, session_name="Build site", port=8080, url="https://example.invalid/", public=False,
                    connections=[dict(stream_id=SECOND, port=8080, transport="binary", opened_at="2026-10-21T00:00:00Z")])
     state = dict(fail_patch=False, fail_fetch=False)
@@ -80,7 +82,7 @@ async def main():
             assert route.request.method == "POST"
             data = dict(webhook, signing_secret="rotated-secret")
         elif path == "/api/sessions":
-            data = dict(sessions=[session, other, viewer])
+            data = dict(sessions=[session, other, viewer, scheduled])
         elif path == "/api/forwards":
             if state["fail_fetch"]:
                 await route.fulfill(status=500, body="Unavailable")
@@ -129,6 +131,7 @@ async def main():
                 enable = page.get_by_role("button", name="Enable webhook")
                 await expect(enable).to_be_disabled()
                 await expect(target.locator("option").filter(has_text="Read-only session")).to_have_count(0)
+                await expect(target.locator("option").filter(has_text="Scheduled run")).to_have_count(0)
                 await target.select_option(SESSION)
                 await enable.click()
                 await expect(page.get_by_label("Webhook URL", exact=True)).to_have_value(pebble_url)
