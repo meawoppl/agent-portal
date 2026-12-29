@@ -243,7 +243,7 @@ impl ThinkingFold {
 /// identity so it shows once, at its latest state. A tool step's failure
 /// stays on its card. Other error steps are left alone; they fold into the
 /// turn's failure notice.
-fn coalesce_steps(frames: impl IntoIterator<Item = Value>, session_id: Uuid) -> Vec<Value> {
+fn coalesce_steps(frames: impl IntoIterator<Item = Value>) -> Vec<Value> {
     let mut parts: Vec<Value> = Vec::new();
     let mut step_positions = HashMap::new();
     for frame in frames {
