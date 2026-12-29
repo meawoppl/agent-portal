@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use step_view::parse_step_details;
 
 use serde_json::Value;
+use uuid::Uuid;
 use yew::prelude::*;
 
 /// Render one group as transcript parts, each a complete
@@ -12,7 +13,10 @@ use yew::prelude::*;
 /// thinking row ahead of what it led to, each tool step is one compact card at
 /// its latest state, and step and trajectory diagnostics fold into one notice
 /// at each terminal frame. A live or archived partial turn also shows errors.
-pub(crate) fn render_antigravity_turn_parts(frames: impl IntoIterator<Item = Value>) -> Vec<Html> {
+pub(crate) fn render_antigravity_turn_parts(
+    frames: impl IntoIterator<Item = Value>,
+    session_id: Uuid,
+) -> Vec<Html> {
     let frames = coalesce_steps(frames);
     let last_terminal = frames.iter().rposition(is_terminal);
     let turn_tokens = turn_thinking_tokens(&frames);
@@ -37,13 +41,13 @@ pub(crate) fn render_antigravity_turn_parts(frames: impl IntoIterator<Item = Val
                 ));
             }
             if !failed {
-                parts.extend(render_antigravity_frame_content(frame).map(part));
+                parts.extend(render_antigravity_frame_content(frame, session_id).map(part));
             }
         } else if is_step_update(frame) {
             if is_model_input_message(frame) {
                 continue;
             }
-            let step = StepParts::of(frame, turn_ended);
+            let step = StepParts::of(frame, turn_ended, session_id);
             if let Some(text) = step.thinking {
                 actions.flush(&mut parts);
                 thinking.add(frame, text, step.thinking_done);
@@ -57,7 +61,7 @@ pub(crate) fn render_antigravity_turn_parts(frames: impl IntoIterator<Item = Val
                     parts.push(part(body));
                 }
             }
-        } else if let Some(content) = render_antigravity_frame_content(frame) {
+        } else if let Some(content) = render_antigravity_frame_content(frame, session_id) {
             actions.flush(&mut parts);
             thinking.flush(&mut parts, true);
             parts.push(part(content));
@@ -513,8 +517,8 @@ impl TurnFailure {
     }
 }
 
-pub fn render_antigravity_frame(value: &Value) -> Html {
-    let parts = render_antigravity_turn_parts(std::iter::once(value.clone()));
+pub fn render_antigravity_frame(value: &Value, session_id: Uuid) -> Html {
+    let parts = render_antigravity_turn_parts(std::iter::once(value.clone()), session_id);
     if parts.is_empty() {
         return html! {};
     }
@@ -528,7 +532,7 @@ pub fn render_antigravity_frame(value: &Value) -> Html {
     }
 }
 
-pub fn render_antigravity_frame_content(value: &Value) -> Option<Html> {
+pub fn render_antigravity_frame_content(value: &Value, session_id: Uuid) -> Option<Html> {
     match value.get("type").and_then(Value::as_str) {
         Some("antigravity_turn_completed") => {
             let model = text(value, "model").unwrap_or("model unknown");
@@ -547,7 +551,7 @@ pub fn render_antigravity_frame_content(value: &Value) -> Option<Html> {
         Some("antigravity_event") => match value.get("event").and_then(Value::as_str) {
             Some("step_update") if is_model_input_message(value) => None,
             Some("step_update") => {
-                let step = StepParts::of(value, false);
+                let step = StepParts::of(value, false, session_id);
                 let mut parts = Vec::new();
                 if let Some(thinking) = step.thinking {
                     let mut fold = ThinkingFold::default();
@@ -602,14 +606,14 @@ struct StepParts {
 impl StepParts {
     /// `turn_ended` means a terminal frame follows, so a step still marked
     /// active will get no further update.
-    fn of(frame: &Value, turn_ended: bool) -> Self {
+    fn of(frame: &Value, turn_ended: bool, session_id: Uuid) -> Self {
         let thinking = non_blank(frame, "thinking").map(str::to_owned);
         let state = text(frame, "state").unwrap_or_default();
         let (action, body) = if is_tool_step(frame) {
             let (action, card) = render_tool_card(frame, turn_ended);
             (action, Some(card))
         } else {
-            (None, render_reply(frame))
+            (None, render_reply(frame, session_id))
         };
         StepParts {
             action,
@@ -624,7 +628,7 @@ fn non_blank<'a>(frame: &'a Value, key: &str) -> Option<&'a str> {
     text(frame, key).filter(|s| shared::strings::is_non_empty(s))
 }
 
-fn render_reply(frame: &Value) -> Option<Html> {
+fn render_reply(frame: &Value, session_id: Uuid) -> Option<Html> {
     let reply = non_blank(frame, "text").or_else(|| non_blank(frame, "text_delta"));
     let kind = text(frame, "step_kind").filter(|kind| *kind != "Message");
     if reply.is_none() && kind.is_none() {
@@ -636,7 +640,7 @@ fn render_reply(frame: &Value) -> Option<Html> {
                 <div class="antigravity-meta">{ kind }</div>
             }
             if let Some(reply) = reply {
-                <div class="antigravity-text">{ crate::components::markdown::render_markdown(reply) }</div>
+                <div class="antigravity-text">{ crate::components::markdown::render_markdown_for_session(reply, session_id) }</div>
             }
         </>
     })
@@ -911,7 +915,7 @@ mod typed_activity_tests {
         ];
         assert_eq!(coalesce_steps(frames.clone()), vec![done_a, done_b]);
         // The two distinct completed searches share one expandable row.
-        assert_eq!(render_antigravity_turn_parts(frames).len(), 1);
+        assert_eq!(render_antigravity_turn_parts(frames, Uuid::nil()).len(), 1);
     }
 
     /// A state-only DONE reclassifies as `Message` and carries no payload or
@@ -999,7 +1003,11 @@ mod typed_activity_tests {
         assert_eq!(failure.codes, ["NOT_FOUND"]);
         assert_eq!(failure.details, [detail]);
         assert_eq!(
-            render_antigravity_turn_parts([step, trajectory, terminal.clone(), terminal]).len(),
+            render_antigravity_turn_parts(
+                [step, trajectory, terminal.clone(), terminal],
+                Uuid::nil()
+            )
+            .len(),
             2,
             "each failed turn gets one notice"
         );
@@ -1080,7 +1088,7 @@ mod typed_activity_tests {
         assert!(failure.provider_retryable);
         assert_eq!(failure.details, [detail]);
         assert_eq!(
-            render_antigravity_turn_parts(std::iter::repeat_n(step, 4)).len(),
+            render_antigravity_turn_parts(std::iter::repeat_n(step, 4), Uuid::nil()).len(),
             1
         );
     }
@@ -1097,13 +1105,13 @@ mod typed_activity_tests {
             "type": "antigravity_event", "event": "step_update", "step_kind": "RunCommand",
             "update": {"runCommand": {"commandLine": "cargo check"}}
         });
-        assert!(render_antigravity_frame_content(&notice).is_none());
+        assert!(render_antigravity_frame_content(&notice, Uuid::nil()).is_none());
         assert_eq!(
-            render_antigravity_turn_parts([notice.clone(), command]).len(),
+            render_antigravity_turn_parts([notice.clone(), command], Uuid::nil()).len(),
             1
         );
         notice["target"] = serde_json::json!("TARGET_USER");
-        assert!(render_antigravity_frame_content(&notice).is_some());
+        assert!(render_antigravity_frame_content(&notice, Uuid::nil()).is_some());
     }
 
     #[test]
@@ -1116,7 +1124,7 @@ mod typed_activity_tests {
             "target": "TARGET_MODEL",
             "text": "hello"
         });
-        assert!(render_antigravity_frame_content(&message).is_none());
+        assert!(render_antigravity_frame_content(&message, Uuid::nil()).is_none());
         message["source"] = serde_json::json!("SOURCE_MODEL");
         assert!(!is_model_input_message(&message));
 
@@ -1125,7 +1133,7 @@ mod typed_activity_tests {
             "event": "trajectory_state_update",
             "state": "STATE_RUNNING"
         });
-        assert!(render_antigravity_frame_content(&state).is_none());
+        assert!(render_antigravity_frame_content(&state, Uuid::nil()).is_none());
         state["error_code"] = serde_json::json!("NOT_FOUND");
         assert!(!is_routine_trajectory(&state));
     }

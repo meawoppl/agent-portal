@@ -54,7 +54,9 @@ def with_count(frames, tokens):
 def archive_turns():
     """Thinking → reply, the tool turn, then a provider error and a failed command."""
     errors = fixture('errors')
-    return (with_count(fixture('thinking_and_reply'), 1439)
+    reply = with_count(fixture('thinking_and_reply'), 1439)
+    reply[-2]['text'] += '\n\n[Download report](portal://file/reports/final.pdf)'
+    return (reply
             + with_count(fixture('tool_calls_and_results'), 302)
             + errors[:4] + errors[4:])
 
@@ -125,6 +127,10 @@ async def exercise(browser, base, device, name, shots):
     thinking = page.locator('.thinking-run, .thinking-pulse-group')
     # Archive: two turns' thinking rows each carry their reported count once.
     await expect(cards).to_have_count(5, timeout=60000)
+    download = page.locator('.antigravity-text a.portal-file-link', has_text='Download report')
+    await expect(download).to_be_visible()
+    href = await download.get_attribute('href')
+    assert SESSION in href and 'final.pdf' in href, href
     await expect(page.locator('[title="~1439 thinking tokens"]')).to_have_count(1)
     await expect(page.locator('[title="~302 thinking tokens"]')).to_have_count(1)
     await expect(page.locator('.thinking-run').first).to_contain_text('thinking completed')
