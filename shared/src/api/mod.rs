@@ -14,6 +14,7 @@ mod history;
 mod imports;
 mod launch;
 mod metrics;
+pub mod pebble;
 mod permission_suggestion;
 mod permissions;
 mod plugins;

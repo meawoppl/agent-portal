@@ -2276,3 +2276,55 @@
         flex: 1 1 auto;
     }
 }
+
+.pebble-settings {
+    display: grid;
+    gap: 0.75rem;
+    max-width: 40rem;
+}
+
+.pebble-settings h3 {
+    margin: 1rem 0 0;
+}
+
+.pebble-settings ol {
+    margin: 0;
+    padding-inline-start: 1.5rem;
+}
+
+.pebble-settings li + li {
+    margin-block-start: 0.4rem;
+}
+
+.pebble-settings select,
+.pebble-value input {
+    min-width: 0;
+    width: 100%;
+}
+
+.pebble-value,
+.pebble-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.pebble-actions {
+    flex-wrap: wrap;
+}
+
+.pebble-value .copy-button {
+    position: static;
+    opacity: 1;
+}
+
+.pebble-settings dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.5rem 1rem;
+    margin: 0;
+}
+
+.pebble-settings dd {
+    margin: 0;
+}

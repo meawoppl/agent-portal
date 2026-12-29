@@ -92,6 +92,8 @@ jsonwebtoken = "9.3"
 # SHA256 for token hashing
 sha2 = "0.10"
 hex = "0.4"
+hmac = "0.12"
+multer = "3.1"
 
 # WebSocket support
 futures-util = "0.3"
