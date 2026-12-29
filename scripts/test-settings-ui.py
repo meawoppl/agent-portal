@@ -122,6 +122,22 @@ async def main():
                         await picker.select_option(slug)
                     else:
                         await tabs.get_by_role("link", name=label).click()
+                async def expect_themed_field(field):
+                    await expect(field).to_be_visible()
+                    style = await field.evaluate("""el => {
+                        const css = getComputedStyle(el);
+                        const sample = document.createElement('span');
+                        el.parentNode.append(sample);
+                        sample.style.color = 'var(--bg-darker)';
+                        const surface = getComputedStyle(sample).color;
+                        sample.style.color = 'var(--text-primary)';
+                        const text = getComputedStyle(sample).color;
+                        sample.remove();
+                        return [css.backgroundColor === surface, css.color === text];
+                    }""")
+                    assert all(style), f"Unthemed settings field at {width}px: {style}"
+                await choose("Linked portals")
+                await expect_themed_field(page.get_by_label("Portal origin"))
                 # Pebble settings use the same destination in the sidebar and phone picker.
                 if width <= 768:
                     await picker.select_option("pebble")
@@ -129,6 +145,7 @@ async def main():
                     await choose("Pebble Index")
                 target = page.get_by_label("Target session")
                 enable = page.get_by_role("button", name="Enable webhook")
+                await expect_themed_field(target)
                 await expect(enable).to_be_disabled()
                 await expect(target.locator("option").filter(has_text="Read-only session")).to_have_count(0)
                 await expect(target.locator("option").filter(has_text="Scheduled run")).to_have_count(0)
@@ -136,6 +153,8 @@ async def main():
                 await enable.click()
                 await expect(page.get_by_label("Webhook URL", exact=True)).to_have_value(pebble_url)
                 await expect(page.locator("#pebble-secret")).to_have_value("fixture-secret")
+                await expect_themed_field(page.get_by_label("Webhook URL", exact=True))
+                await expect_themed_field(page.locator("#pebble-secret"))
                 await page.get_by_role("button", name="Show", exact=True).click()
                 await expect(page.locator("#pebble-secret")).to_have_attribute("type", "text")
                 await page.get_by_role("button", name="Hide", exact=True).click()
