@@ -38,10 +38,15 @@ async def main():
                    hostname="test-host", agent_type="codex", my_role="owner",
                    last_activity="2026-10-21T00:00:00", created_at="2026-10-21T00:00:00", updated_at="2026-10-21T00:00:00")
     other = dict(session, id=SECOND, session_key=SECOND, session_name="No forward", working_directory="/home/test/other")
+    viewer = dict(session, id="00000000-0000-4000-8000-000000000004",
+                  session_name="Read-only session", my_role="viewer")
     forward = dict(session_id=SESSION, session_name="Build site", port=8080, url="https://example.invalid/", public=False,
                    connections=[dict(stream_id=SECOND, port=8080, transport="binary", opened_at="2026-10-21T00:00:00Z")])
     state = dict(fail_patch=False, fail_fetch=False)
     requests = []
+    webhook = dict(enabled=False, target_session_id=None, webhook_url=None,
+                   last_test_at=None, last_delivery_at=None, last_error=None)
+    pebble_url = f"{base}/api/hooks/pebble/fixture"
 
     async def api(route):
         path = urlparse(route.request.url).path
@@ -62,8 +67,20 @@ async def main():
             data = dict(sessions=[dict(user_id=USER, session_id=SESSION, session_name="Saved transcript",
                                        agent_type="codex", hostname="fixture", working_directory="/fixture")],
                         is_admin=True, total=1)
+        elif path == "/api/pebble":
+            issued = None
+            if route.request.method == "PUT":
+                body = route.request.post_data_json
+                assert body["target_session_id"] in (SESSION, SECOND)
+                if not webhook["webhook_url"]:
+                    issued = "fixture-secret"
+                webhook.update(**body, webhook_url=pebble_url)
+            data = dict(webhook, signing_secret=issued)
+        elif path == "/api/pebble/rotate":
+            assert route.request.method == "POST"
+            data = dict(webhook, signing_secret="rotated-secret")
         elif path == "/api/sessions":
-            data = dict(sessions=[session, other])
+            data = dict(sessions=[session, other, viewer])
         elif path == "/api/forwards":
             if state["fail_fetch"]:
                 await route.fulfill(status=500, body="Unavailable")
@@ -96,13 +113,43 @@ async def main():
                     assert await picker.locator("optgroup").evaluate_all("(items) => items.map(i => i.label)") == groups
                 else:
                     await expect(tabs.get_by_role("heading")).to_have_text(groups)
-                    await expect(tabs.get_by_role("link")).to_have_count(11)
+                    await expect(tabs.get_by_role("link")).to_have_count(12)
                 async def choose(label):
                     if width <= 768:
                         slug = label.lower().replace(" ", "-")
                         await picker.select_option(slug)
                     else:
                         await tabs.get_by_role("link", name=label).click()
+                # Pebble settings use the same destination in the sidebar and phone picker.
+                if width <= 768:
+                    await picker.select_option("pebble")
+                else:
+                    await choose("Pebble Index")
+                target = page.get_by_label("Target session")
+                enable = page.get_by_role("button", name="Enable webhook")
+                await expect(enable).to_be_disabled()
+                await expect(target.locator("option").filter(has_text="Read-only session")).to_have_count(0)
+                await target.select_option(SESSION)
+                await enable.click()
+                await expect(page.get_by_label("Webhook URL", exact=True)).to_have_value(pebble_url)
+                await expect(page.locator("#pebble-secret")).to_have_value("fixture-secret")
+                await page.get_by_role("button", name="Show", exact=True).click()
+                await expect(page.locator("#pebble-secret")).to_have_attribute("type", "text")
+                await page.get_by_role("button", name="Hide", exact=True).click()
+                await target.select_option(SECOND)
+                await page.get_by_role("button", name="Save target").click()
+                await expect(page.get_by_role("button", name="Save target")).to_have_count(0)
+                assert webhook["target_session_id"] == SECOND
+                await page.get_by_role("button", name="Replace signing secret").click()
+                await page.get_by_role("button", name="Replace secret", exact=True).click()
+                await expect(page.locator("#pebble-secret")).to_have_value("rotated-secret")
+                await page.reload()
+                await expect(target).to_have_value(SECOND)
+                await expect(page.locator("#pebble-secret")).to_have_count(0)
+                await page.get_by_role("button", name="Disable webhook").click()
+                await expect(enable).to_be_visible()
+                assert not webhook["enabled"] and webhook["target_session_id"] == SECOND
+                webhook.update(enabled=False, target_session_id=None, webhook_url=None)
                 for removed in ("Sounds", "Forwarding", "Health Timer"):
                     await expect(tabs.get_by_role("link", name=removed, exact=True)).to_have_count(0)
                 await choose("Sessions")

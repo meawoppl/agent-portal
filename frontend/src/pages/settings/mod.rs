@@ -7,6 +7,7 @@ mod health_timer_panel;
 mod launchers_panel;
 mod linked_portals;
 mod notifications_panel;
+mod pebble;
 mod performance_panel;
 mod plugins_panel;
 mod profile_panel;
@@ -33,6 +34,7 @@ use yew::prelude::*;
 enum SettingsTab {
     Account,
     LinkedPortals,
+    Pebble,
     Computers,
     Plugins,
     Sessions,
@@ -68,6 +70,7 @@ const SECTIONS: &[(&str, &[Destination])] = &[
         &[
             (SettingsTab::Computers, "computers", "Computers"),
             (SettingsTab::Plugins, "plugins", "Plugins"),
+            (SettingsTab::Pebble, "pebble", "Pebble Index"),
             (
                 SettingsTab::LinkedPortals,
                 "linked-portals",
@@ -217,6 +220,7 @@ pub fn settings_page(props: &SettingsPageProps) -> Html {
                 </select>
             </nav>
             <main class="settings-content">
+                if active_tab == SettingsTab::Pebble { <pebble::PebblePanel /> }
                 if active_tab == SettingsTab::LinkedPortals { <linked_portals::LinkedPortals /> }
                 if active_tab == SettingsTab::Account {
                     <AccountPanel />
