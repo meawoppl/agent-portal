@@ -228,6 +228,15 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         // Legacy exhibit links stay valid without embedding its marketing media.
         .merge(handlers::aperture::router())
         .merge(handlers::shared_hosts::routes())
+        .route(
+            "/api/pebble",
+            get(handlers::pebble::get).put(handlers::pebble::update),
+        )
+        .route("/api/pebble/rotate", post(handlers::pebble::rotate))
+        .route(
+            "/api/webhooks/pebble/{id}",
+            post(handlers::pebble::receive).layer(rate_limit(1, 30)?),
+        )
         // Health check endpoint
         .route(
             "/api/health",
