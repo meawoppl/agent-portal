@@ -80,6 +80,8 @@ pub(super) async fn prepare(
 }
 
 pub(super) struct Staged {
+    sender: Uuid,
+    target: Uuid,
     input: StoredInput,
     playback: Option<Playback>,
 }
@@ -129,9 +131,15 @@ pub(super) fn stage(
     )?;
     let playback = prepared
         .audio
-        .map(|bytes| stage_playback(state, conn, target, bytes))
-        .transpose()?;
-    Ok(Staged { input, playback })
+        .map(|bytes| stage_playback(state, conn, target, bytes, &prepared.text))
+        .transpose()?
+        .flatten();
+    Ok(Staged {
+        sender: user,
+        target,
+        input,
+        playback,
+    })
 }
 
 fn stage_playback(
@@ -139,11 +147,18 @@ fn stage_playback(
     conn: &mut PgConnection,
     target: Uuid,
     bytes: Bytes,
-) -> Result<Playback, AppError> {
+    transcript: &str,
+) -> Result<Option<Playback>, AppError> {
     let (owner, agent_type) = sessions::table
         .find(target)
         .select((sessions::user_id, sessions::agent_type))
         .first::<(Uuid, String)>(conn)?;
+    // store_input already holds the session owner's redaction generation.
+    // Suppress the original recording if it would reveal masked speech.
+    let rules = crate::secrets::redaction::snapshot_for_user(conn, owner)?;
+    if rules.redact_str(transcript) != transcript || rules.contains_bytes(&bytes) {
+        return Ok(None);
+    }
     let id = state
         .media_store
         .store_bytes(CONTENT_TYPE, &bytes, owner, Some(target))
@@ -192,12 +207,12 @@ fn stage_playback(
                 filename: Some(FILENAME.into()),
                 bytes: bytes.to_vec(),
             });
-    Ok(Playback {
+    Ok(Some(Playback {
         session_id: target,
         blob,
         frame,
         archive_copy,
-    })
+    }))
 }
 
 pub(super) fn publish(state: &AppState, staged: Staged) {
@@ -211,6 +226,11 @@ pub(super) fn publish(state: &AppState, staged: Staged) {
             tokio::task::spawn_blocking(move || media_archive::write_through(&runtime, copy));
         }
     }
+    state.session_manager.set_last_input_sender(
+        staged.target,
+        staged.sender,
+        "Pebble Index".into(),
+    );
     state.session_manager.deliver_stored_input(staged.input);
 }
 
