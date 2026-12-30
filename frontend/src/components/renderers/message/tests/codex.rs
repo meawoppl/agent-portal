@@ -324,3 +324,17 @@ fn cumulative_checklists_replace_the_prior_snapshot_for_the_same_turn() {
         ]
     );
 }
+
+#[test]
+fn completed_compaction_replaces_start_across_user_message() {
+    let start = r#"{"type":"item.started","item":{"type":"contextCompaction","id":"compact-1"}}"#
+        .to_string();
+    let user = r#"{"type":"user","content":"next request"}"#.to_string();
+    let completion = start.replace("item.started", "item.completed");
+    let pending = [start.clone(), user.clone()];
+    assert_eq!(group_for_codex_tests(&pending).len(), 2);
+    assert_eq!(
+        group_for_codex_tests(&[start, user.clone(), completion.clone()]),
+        group_for_codex_tests(&[user, completion])
+    );
+}
