@@ -196,11 +196,14 @@ fn server_to_client_agent_output_golden_uses_legacy_claude_tag() {
     assert!(v.get("meta").is_none());
     let _: ServerToClient = serde_json::from_value(v).unwrap();
 
-    // Pre-#784 legacy without meta/agent_type parses as AgentOutput.
-    let legacy: ServerToClient =
-        serde_json::from_value(json!({"type": "ClaudeOutput", "content": {"hello": "world"}}))
-            .unwrap();
-    match legacy {
+    // Frame without meta still parses when agent_type is present.
+    let without_meta: ServerToClient = serde_json::from_value(json!({
+        "type": "ClaudeOutput",
+        "content": {"hello": "world"},
+        "agent_type": "claude"
+    }))
+    .unwrap();
+    match without_meta {
         ServerToClient::AgentOutput {
             agent_type, meta, ..
         } => {
@@ -209,6 +212,12 @@ fn server_to_client_agent_output_golden_uses_legacy_claude_tag() {
         }
         _ => panic!("wrong variant"),
     }
+    // Missing agent_type is rejected rather than silently misattributed.
+    assert!(serde_json::from_value::<ServerToClient>(json!({
+        "type": "ClaudeOutput",
+        "content": {"hello": "world"}
+    }))
+    .is_err());
 }
 
 #[test]
@@ -533,15 +542,16 @@ fn proxy_to_server_agent_output_golden_uses_legacy_tag() {
     let v = serde_json::to_value(&msg).unwrap();
     assert_eq!(v["type"], "ClaudeOutput");
     assert_eq!(v["agent_type"], "muse");
-    // Pre-2.5.42 omission defaults to Claude.
-    let parsed: ProxyToServer =
-        serde_json::from_value(json!({"type":"ClaudeOutput","content":{"hello":"world"}})).unwrap();
-    match parsed {
-        ProxyToServer::AgentOutput { agent_type, .. } => {
-            assert_eq!(agent_type, AgentType::Claude)
-        }
+    match serde_json::from_value::<ProxyToServer>(v).unwrap() {
+        ProxyToServer::AgentOutput { agent_type, .. } => assert_eq!(agent_type, AgentType::Muse),
         _ => panic!("wrong variant"),
     }
+    // Missing agent_type is rejected rather than silently misattributed.
+    assert!(serde_json::from_value::<ProxyToServer>(json!({
+        "type": "ClaudeOutput",
+        "content": {"hello": "world"}
+    }))
+    .is_err());
 }
 
 #[test]
@@ -565,6 +575,12 @@ fn proxy_to_server_sequenced_output_golden() {
         }
         _ => panic!("wrong variant"),
     }
+    assert!(serde_json::from_value::<ProxyToServer>(json!({
+        "type": "SequencedOutput",
+        "seq": 3,
+        "content": {"hello": "world"}
+    }))
+    .is_err());
 }
 
 #[test]

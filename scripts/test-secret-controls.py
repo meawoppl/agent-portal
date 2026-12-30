@@ -2,26 +2,20 @@
 """Real-WASM credential cards: pinned prompts, compact scope and automatic expiry."""
 import argparse
 import asyncio
-import functools
-import http.server
 import json
-import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright, expect
-ROOT = Path(__file__).resolve().parents[1]
+
+from ui_harness import REPO_ROOT as ROOT, serve_dist
+
+SPA_PATHS = ('/dashboard', '/secrets/authorize', '/secrets/verified')
 USER = '00000000-0000-4000-8000-000000000001'
 SESSION = '00000000-0000-4000-8000-000000000002'
 REQUEST = '00000000-0000-4000-8000-000000000003'
 SECRET = '00000000-0000-4000-8000-000000000004'
 NOW = datetime(2026, 11, 12, 12, tzinfo=timezone.utc)
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path in ['/dashboard', '/secrets/authorize', '/secrets/verified']: self.path = '/index.html'
-        try: super().do_GET()
-        except (BrokenPipeError, ConnectionResetError): pass
-    def log_message(self, *_): pass
 async def exercise(browser, base, output, width, grouped=False, approve=False, snapshot_only=False, fail_verify=False):
     context = await browser.new_context(viewport=dict(width=width,height=950),service_workers='block')
     page = await context.new_page()
@@ -146,18 +140,15 @@ async def exercise(browser, base, output, width, grouped=False, approve=False, s
     await context.close()
 async def main(args):
     args.output.mkdir(parents=True,exist_ok=True)
-    server = http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(args.dist)))
-    threading.Thread(target=server.serve_forever,daemon=True).start()
-    try:
+    with serve_dist(args.dist, spa_paths=SPA_PATHS) as base:
         async with async_playwright() as p:
             browser = await p.chromium.launch()
             for width in [1100,390]:
                 for approve in ([False] if args.snapshot_only else [False,True]):
-                    await exercise(browser,f'http://127.0.0.1:{server.server_port}',args.output,width,args.groups,approve,args.snapshot_only)
+                    await exercise(browser,base,args.output,width,args.groups,approve,args.snapshot_only)
             if not args.snapshot_only:
-                await exercise(browser,f'http://127.0.0.1:{server.server_port}',args.output,1100,args.groups,True,False,True)
+                await exercise(browser,base,args.output,1100,args.groups,True,False,True)
             await browser.close()
-    finally: server.shutdown()
     print('PASS: one-click verification/approval, progress, poll race, no duplicate POST, verification failure, expiry, desktop/mobile')
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

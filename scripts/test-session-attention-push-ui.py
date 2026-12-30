@@ -12,31 +12,18 @@ All API and websocket traffic is intercepted; no real sessions are changed.
 """
 import argparse
 import asyncio
-import functools
-import http.server
 import json
 import re
-import threading
-from pathlib import Path
 from urllib.parse import urlparse
 
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import serve_dist
+
 USER, A, B, C, REPLY = [f'00000000-0000-4000-8000-{i:012d}' for i in range(1, 6)]
 AT = '2026-10-01T12:00:00.000001'
 AWAITING = re.compile(r'\bawaiting\b')
 CAPABILITY = 'session-attention.push.v1'
-
-
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path == '/dashboard':
-            self.path = '/index.html'
-        super().do_GET()
-
-    def log_message(self, *_):
-        pass
 
 
 def row(id, **changes):
@@ -148,18 +135,14 @@ async def exercise(browser, base, name):
 
 
 async def main(selected):
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Handler, directory=str(ROOT/'frontend/dist')))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
+    with serve_dist(spa_paths=('/dashboard',)) as base:
         async with async_playwright() as p:
             for name, engine in [('chromium', p.chromium), ('webkit', p.webkit)]:
                 if selected not in ('all', name):
                     continue
                 browser = await engine.launch()
-                await exercise(browser, f'http://127.0.0.1:{server.server_port}', name)
+                await exercise(browser, base, name)
                 await browser.close()
-    finally:
-        server.shutdown()
 
 
 if __name__ == '__main__':

@@ -42,6 +42,8 @@ web-sys = { workspace = true, features = [
     "RequestCache",
     "Document",
     "Element",
+    # Keep the transcript pinned when it changes size without a render.
+    "ResizeObserver",
     "PointerEvent",
     "NodeList",
     # Blob -> object URL -> synthetic <a download> click, so a session-file

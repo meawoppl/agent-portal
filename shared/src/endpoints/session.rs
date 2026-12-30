@@ -28,47 +28,25 @@ pub enum ProxyToServer {
     /// Register a new session or connect to an existing one
     Register(RegisterFields),
 
-    /// Raw output from Claude Code (unsequenced fallback)
+    /// Raw output from an agent (unsequenced fallback)
     #[serde(rename = "ClaudeOutput")]
     AgentOutput {
         content: serde_json::Value,
         /// Which agent's wire format the `content` JSON came from.
         ///
         /// Tagged at the proxy emission boundary so the backend can attribute
-        /// each message correctly without needing to remember the
-        /// registration-time agent for the whole connection. Critical for any
-        /// future multi-agent / sub-agent session shape, where a single
-        /// `/ws/session` connection might ferry messages from more than one
-        /// agent type.
-        ///
-        /// `#[serde(default)]` is a backwards-compat hack for pre-2.5.42
-        /// proxies that don't send this field — they get
-        /// `AgentType::default()` (currently `Claude`) and any in-flight
-        /// codex messages from such a proxy will be presumed misattributed
-        /// until the proxy upgrades. New code MUST always set this field.
-        #[serde(default)]
+        /// each message without relying on connection-level registration state.
         agent_type: AgentType,
     },
 
-    /// Sequenced output from Claude Code
+    /// Sequenced output from an agent
     SequencedOutput {
         seq: u64,
         content: serde_json::Value,
         /// Which agent's wire format the `content` JSON came from.
         ///
         /// Tagged at the proxy emission boundary so the backend can attribute
-        /// each message correctly without needing to remember the
-        /// registration-time agent for the whole connection. Critical for any
-        /// future multi-agent / sub-agent session shape, where a single
-        /// `/ws/session` connection might ferry messages from more than one
-        /// agent type.
-        ///
-        /// `#[serde(default)]` is a backwards-compat hack for pre-2.5.42
-        /// proxies that don't send this field — they get
-        /// `AgentType::default()` (currently `Claude`) and any in-flight
-        /// codex messages from such a proxy will be presumed misattributed
-        /// until the proxy upgrades. New code MUST always set this field.
-        #[serde(default)]
+        /// each message without relying on connection-level registration state.
         agent_type: AgentType,
     },
 

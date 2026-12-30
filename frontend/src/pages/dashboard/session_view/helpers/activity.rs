@@ -1,8 +1,8 @@
 //! Cross-agent activity classification of transcript frames.
 
-use crate::components::codex_renderer::exec_view::{FileUpdateChange, ThreadItem};
-use crate::components::message_renderer::types::ClaudeMessage;
-use crate::components::message_renderer::RenderedMessage;
+use crate::components::renderers::codex::exec_view::{FileUpdateChange, ThreadItem};
+use crate::components::renderers::message::types::ClaudeMessage;
+use crate::components::renderers::message::RenderedMessage;
 use crate::pages::dashboard::types::PendingPermission;
 use std::collections::HashSet;
 
@@ -91,7 +91,7 @@ pub(crate) fn enrich_codex_file_change_permission(
 }
 
 fn codex_file_change_paths_for_item(messages: &[RenderedMessage], item_id: &str) -> Vec<String> {
-    use crate::components::codex_renderer::{CodexEvent, CodexItem};
+    use crate::components::renderers::codex::{CodexEvent, CodexItem};
 
     let mut paths = Vec::new();
     let mut seen = HashSet::new();
@@ -278,7 +278,7 @@ pub(crate) fn extract_user_text(m: &ClaudeMessage) -> Option<String> {
     let texts: Vec<&str> = blocks
         .iter()
         .filter_map(|b| match b {
-            crate::components::message_renderer::claude_view::ContentBlock::Text(t) => {
+            crate::components::renderers::message::claude_view::ContentBlock::Text(t) => {
                 Some(t.text.as_str())
             }
             _ => None,
@@ -314,7 +314,7 @@ pub(super) fn latest_turn_activity(
     messages: impl DoubleEndedIterator<Item = impl AsRef<str>>,
     agent_type: shared::AgentType,
 ) -> Option<TurnActivity> {
-    use crate::components::agent_frame::{AgentFrameKind, AgentFrameRegistry};
+    use crate::components::renderers::agent_frame::{AgentFrameKind, AgentFrameRegistry};
 
     for msg in messages.rev() {
         let frame = AgentFrameRegistry::parse(msg.as_ref(), agent_type);
@@ -477,7 +477,7 @@ fn classify_antigravity_event(output: &str) -> Option<ActivityTag> {
 ///   → `Suppressed` (no tick, keeps the rail readable) — distinct from
 ///   returning `None` which would fall through to `Unknown` gray
 fn classify_muse_event(output: &str) -> Option<ActivityTag> {
-    use crate::components::muse_renderer::view::{classify_activity, MuseActivity};
+    use crate::components::renderers::muse::view::{classify_activity, MuseActivity};
     Some(match classify_activity(output)? {
         MuseActivity::Assistant => ActivityTag::Assistant,
         MuseActivity::Error => ActivityTag::Error,
@@ -491,9 +491,9 @@ fn classify_muse_event(output: &str) -> Option<ActivityTag> {
 /// for thread/turn-started signals and streaming deltas (those don't render
 /// visible cards, so the sparkline stays clean) and for unparseable JSON.
 fn classify_codex_event(output: &str) -> Option<ActivityTag> {
-    use crate::components::codex_renderer::app_view::ThreadItemPayload as AppServerThreadItem;
-    use crate::components::codex_renderer::exec_view::ThreadItem;
-    use crate::components::codex_renderer::{CodexEvent, CodexItem};
+    use crate::components::renderers::codex::app_view::ThreadItemPayload as AppServerThreadItem;
+    use crate::components::renderers::codex::exec_view::ThreadItem;
+    use crate::components::renderers::codex::{CodexEvent, CodexItem};
     let event: CodexEvent = serde_json::from_str(output).ok()?;
     match event {
         CodexEvent::ItemStarted { item: Some(item) }
