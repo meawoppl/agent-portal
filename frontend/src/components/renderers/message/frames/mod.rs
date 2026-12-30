@@ -15,6 +15,7 @@ mod system;
 mod tools;
 mod user;
 
+pub(crate) use antigravity::push_tool_snapshot;
 pub(crate) use antigravity::render_antigravity_turn_parts;
 pub use antigravity::{render_antigravity_frame, render_antigravity_frame_content};
 pub(crate) use assistant::assistant_label;

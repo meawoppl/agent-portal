@@ -15,8 +15,8 @@ use uuid::Uuid;
 use yew::prelude::*;
 
 use dispatch::FrameRenderContext;
-pub(crate) use frames::CredentialPromptHost;
 pub use frames::{live_assistant_label, render_live_assistant, render_live_assistant_parts};
+pub(crate) use frames::{push_tool_snapshot, CredentialPromptHost};
 pub use group_renderer::MessageGroupRenderer;
 pub use grouping::{
     group_is_turn_terminator, group_messages, reuse_unchanged_groups, MessageGroup,

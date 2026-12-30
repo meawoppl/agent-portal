@@ -3,6 +3,18 @@
 
 use super::*;
 
+fn append_output(
+    buffer: &mut Vec<RenderedMessage>,
+    agent: shared::AgentType,
+    output: RenderedMessage,
+) {
+    if agent == shared::AgentType::Antigravity {
+        crate::components::renderers::message::push_tool_snapshot(buffer, output);
+    } else {
+        buffer.push(output);
+    }
+}
+
 impl SessionView {
     pub(super) fn hydrate_and_connect(
         ctx: &Context<Self>,
@@ -135,6 +147,12 @@ impl SessionView {
                 let fresh = self.persisted_rows.unseen_replay(messages);
                 let buffer = self.messages.edit();
                 merge_replay_by_time(buffer, fresh, |message| message.raw_iso());
+                if ctx.props().session.agent_type == shared::AgentType::Antigravity {
+                    let ordered = std::mem::take(buffer);
+                    for output in ordered {
+                        append_output(buffer, shared::AgentType::Antigravity, output);
+                    }
+                }
                 deduplicate_secret_notices(buffer);
                 self.enforce_render_budget(ctx.props().session.agent_type);
                 // Set the reconnect-replay watermark to the server-assigned
@@ -344,12 +362,9 @@ impl SessionView {
     pub(super) fn handle_load_history(
         &mut self,
         ctx: &Context<Self>,
-        mut messages: Vec<MessageData>,
+        messages: Vec<MessageData>,
         last_timestamp: Option<String>,
     ) {
-        retain_newest_items_by_cost(&mut messages, MAX_MESSAGES_PER_SESSION, |message| {
-            counts_toward_render_limit(&message.content)
-        });
         let session_key = Self::session_key(ctx);
         self.dispatch_tasks(TasksInbound::ClearForReplay);
         self.claude_effort = Default::default();
@@ -368,12 +383,19 @@ impl SessionView {
         }
         let buffer = self.messages.edit();
         self.persisted_rows.clear();
-        *buffer = self.persisted_rows.unseen_replay(
+        buffer.clear();
+        let fresh = self.persisted_rows.unseen_replay(
             messages
                 .into_iter()
                 .map(|m| RenderedMessage::new(m.content, m.meta))
                 .collect(),
         );
+        for output in fresh {
+            append_output(buffer, ctx.props().session.agent_type, output);
+        }
+        retain_newest_items_by_cost(buffer, MAX_MESSAGES_PER_SESSION, |message| {
+            message.counts_toward_render_limit(ctx.props().session.agent_type)
+        });
         self.persisted_rows.finish_replay();
         deduplicate_secret_notices(buffer);
         self.last_message_timestamp = last_timestamp;
@@ -465,7 +487,7 @@ impl SessionView {
         self.item_previews
             .observe_durable(ctx.props().session.agent_type, output.content());
 
-        self.messages.edit().push(output);
+        append_output(self.messages.edit(), ctx.props().session.agent_type, output);
         self.enforce_render_budget(ctx.props().session.agent_type);
         self.drain_edit_stack_queue_if_idle(ctx);
         true

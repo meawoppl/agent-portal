@@ -273,7 +273,7 @@ fn fetch_render_window(
     session_id: uuid::Uuid,
     render_limit: usize,
 ) -> Result<Vec<Message>, AppError> {
-    use shared::render_budget::{counts_toward_render_limit, take_render_window_newest_first};
+    use shared::render_budget::{render_window_counter, take_render_window_newest_first};
 
     let fetch_newest = |conn: &mut crate::db::DbConnection, sql_limit: i64| {
         messages::table
@@ -286,19 +286,18 @@ fn fetch_render_window(
     let first_limit = (render_limit as i64 + RENDER_WINDOW_SLACK).min(MAX_LIST_MESSAGES_LIMIT);
     let mut newest_first = fetch_newest(conn, first_limit)?;
 
-    let counting = newest_first
-        .iter()
-        .filter(|m| counts_toward_render_limit(&m.content))
-        .count();
+    let mut counts = render_window_counter();
+    let counting = newest_first.iter().filter(|m| counts(&m.content)).count();
     let page_was_full = newest_first.len() as i64 == first_limit;
     if counting < render_limit && page_was_full && first_limit < MAX_LIST_MESSAGES_LIMIT {
         newest_first = fetch_newest(conn, MAX_LIST_MESSAGES_LIMIT)?;
     }
 
+    let mut counts = render_window_counter();
     Ok(take_render_window_newest_first(
         newest_first,
         render_limit,
-        |m| counts_toward_render_limit(&m.content),
+        |m| counts(&m.content),
     ))
 }
 

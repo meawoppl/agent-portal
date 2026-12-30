@@ -27,6 +27,38 @@ pub fn counts_toward_render_limit(content: &str) -> bool {
     }
 }
 
+/// Adjacent cumulative snapshots of a named Antigravity tool step render as
+/// one card. Sparse diagnostics and unkeyed frames stay independent here.
+pub fn tool_snapshot_key(frame: &serde_json::Value) -> Option<(&str, u64)> {
+    if frame.get("type")?.as_str()? != "antigravity_event"
+        || frame.get("event")?.as_str()? != "step_update"
+        || matches!(frame.get("step_kind")?.as_str()?, "Message" | "Error")
+    {
+        return None;
+    }
+    let update = frame.get("update")?;
+    if update.get("trajectoryId").is_some() && update.get("stepIndex").is_none() {
+        return None;
+    }
+    let trajectory = frame.get("trajectory_id")?.as_str()?;
+    Some((trajectory, frame.get("step_index")?.as_u64()?)).filter(|(id, _)| !id.is_empty())
+}
+
+/// Count a run of consecutive snapshots once when sizing a hydration page.
+pub fn render_window_counter() -> impl FnMut(&str) -> bool {
+    let mut previous = None;
+    move |content| {
+        let key = content
+            .contains("antigravity_event")
+            .then(|| serde_json::from_str(content).ok())
+            .flatten()
+            .and_then(|frame| tool_snapshot_key(&frame).map(|(id, step)| (id.to_owned(), step)));
+        let repeated = key.is_some() && key == previous;
+        previous = key;
+        !repeated && counts_toward_render_limit(content)
+    }
+}
+
 /// Trim `items` (chronological, oldest first) to the newest window containing
 /// at most `max_cost` counting items. Non-counting items inside the kept
 /// window survive; everything older than the window is dropped, counting or
@@ -66,7 +98,7 @@ pub fn retain_newest_items_by_cost<T>(
 pub fn take_render_window_newest_first<T>(
     mut newest_first: Vec<T>,
     render_limit: usize,
-    counts_toward_limit: impl Fn(&T) -> bool,
+    mut counts_toward_limit: impl FnMut(&T) -> bool,
 ) -> Vec<T> {
     let mut counting = 0;
     let mut cut = newest_first.len();
