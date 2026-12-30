@@ -341,6 +341,9 @@ mod tests {
         let sources: &[&str] = &[
             include_str!("audit.rs"),
             include_str!("background.rs"),
+            include_str!("background/archive.rs"),
+            include_str!("background/liveness.rs"),
+            include_str!("background/retention.rs"),
             include_str!("background/session_attention.rs"),
             include_str!("background/session_lists.rs"),
             include_str!("heap_profile.rs"),
