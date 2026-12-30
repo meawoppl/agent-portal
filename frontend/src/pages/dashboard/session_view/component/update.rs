@@ -586,6 +586,13 @@ impl SessionView {
                 }
                 false
             }
+            SessionViewMsg::TranscriptResized => {
+                if let Some(element) = self.messages_ref.cast::<Element>() {
+                    self.observe_newest_messages(&element);
+                    self.follow_transcript_tail(&element);
+                }
+                false
+            }
             SessionViewMsg::JumpToLive => {
                 self.should_autoscroll = true;
                 self.enforce_render_budget(ctx.props().session.agent_type);
