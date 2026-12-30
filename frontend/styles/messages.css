@@ -308,7 +308,12 @@
     display: none;
 }
 
+.antigravity-tool-details > summary > .tool-meta {
+    flex: none;
+}
+
 .antigravity-tool-summary {
+    flex: 1 1 0;
     color: var(--text-secondary);
     font-size: 0.82rem;
     min-width: 0;
