@@ -1,6 +1,5 @@
 pub(crate) const BUILD_INFO: shared::build_info::BuildInfo = shared::build_info!();
 
-mod auth;
 mod commands;
 mod config;
 mod session;
@@ -737,7 +736,7 @@ async fn resolve_auth_token(
 
     // Need to authenticate
     info!("Authenticating via device flow");
-    let result = auth::device_flow_login(backend_url, Some(cwd)).await?;
+    let result = portal_auth::device_flow_login(backend_url, Some(cwd)).await?;
 
     config.set_session_auth(
         cwd.to_string(),

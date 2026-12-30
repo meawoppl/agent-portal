@@ -148,7 +148,7 @@ fn base64_url_encode(input: &[u8]) -> String {
     BASE64_URL.encode(input)
 }
 
-fn base64_url_decode(input: &str) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+pub fn base64_url_decode(input: &str) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
     // The previous decoder ignored whitespace anywhere in the input.
     let filtered: String = input.chars().filter(|c| !c.is_whitespace()).collect();
     Ok(BASE64_URL.decode(filtered)?)

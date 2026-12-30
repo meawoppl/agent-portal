@@ -790,7 +790,11 @@ async fn run_shim_connection(
                         }
                     }
                     Some(WsEvent::FileDownloadRequest(request)) => {
-                        let response = read_download_file(&config.working_directory, &request).await;
+                        let response = session_lib::proxy_session::file_transfer::read_download_file(
+                            &config.working_directory,
+                            &request,
+                        )
+                        .await;
                         let msg = ProxyToServer::FileDownloadResponse(response);
                         let mut ws = ws_write.lock().await;
                         if let Err(e) = ws.send(msg).await {
@@ -849,83 +853,6 @@ where
     writer.write_all(line.as_bytes()).await?;
     writer.write_all(b"\n").await?;
     writer.flush().await
-}
-
-async fn read_download_file(
-    working_directory: &str,
-    request: &shared::FileDownloadRequestFields,
-) -> shared::FileDownloadResponseFields {
-    use base64::Engine;
-    use std::path::{Component, Path};
-
-    let fail = |error: &str| shared::FileDownloadResponseFields {
-        request_id: request.request_id,
-        success: false,
-        filename: None,
-        media_type: None,
-        size: None,
-        data_base64: None,
-        error: Some(error.to_string()),
-    };
-
-    let requested = Path::new(&request.path);
-    if requested.is_absolute()
-        || requested.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
-        return fail("invalid relative path");
-    }
-
-    let root = match tokio::fs::canonicalize(working_directory).await {
-        Ok(path) => path,
-        Err(_) => return fail("working directory is unavailable"),
-    };
-    let canonical = match tokio::fs::canonicalize(root.join(requested)).await {
-        Ok(path) => path,
-        Err(_) => return fail("file not found"),
-    };
-    if !canonical.starts_with(&root) {
-        return fail("path escapes working directory");
-    }
-
-    let metadata = match tokio::fs::metadata(&canonical).await {
-        Ok(metadata) => metadata,
-        Err(_) => return fail("file not found"),
-    };
-    if !metadata.is_file() {
-        return fail("path is not a file");
-    }
-    if metadata.len() > request.max_bytes {
-        return fail("file exceeds size limit");
-    }
-
-    let bytes = match tokio::fs::read(&canonical).await {
-        Ok(bytes) => bytes,
-        Err(_) => return fail("failed to read file"),
-    };
-    if bytes.len() as u64 > request.max_bytes {
-        return fail("file exceeds size limit");
-    }
-
-    let filename = canonical
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("download")
-        .to_string();
-
-    shared::FileDownloadResponseFields {
-        request_id: request.request_id,
-        success: true,
-        filename: Some(filename),
-        media_type: Some("application/octet-stream".to_string()),
-        size: Some(bytes.len() as u64),
-        data_base64: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
-        error: None,
-    }
 }
 
 /// Extract the text content from a user message echo.

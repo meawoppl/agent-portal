@@ -1,9 +1,7 @@
 //! Utility functions for JWT parsing and encoding.
 
 use anyhow::Result;
-use base64::alphabet;
-use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use base64::Engine;
+use shared::proxy_tokens::base64_url_decode;
 use shared::ProxyInitConfig;
 
 /// Parse an init value which can be:
@@ -72,28 +70,6 @@ pub fn extract_email_from_jwt(token: &str) -> Option<String> {
     json.get("email").and_then(|e| e.as_str()).map(String::from)
 }
 
-/// URL-safe base64 engine: decodes leniently (optional padding,
-/// non-canonical trailing bits) to keep accepting every input the previous
-/// hand-rolled decoder accepted.
-const BASE64_URL: GeneralPurpose = GeneralPurpose::new(
-    &alphabet::URL_SAFE,
-    GeneralPurposeConfig::new()
-        .with_encode_padding(false)
-        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
-        .with_decode_allow_trailing_bits(true),
-);
-
-fn base64_url_decode(input: &str) -> Result<Vec<u8>> {
-    // The previous decoder ignored whitespace and `=` anywhere in the input.
-    let filtered: String = input
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '=')
-        .collect();
-    BASE64_URL
-        .decode(filtered)
-        .map_err(|e| anyhow::anyhow!("Invalid base64url: {e}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,7 +88,6 @@ mod tests {
 
     #[test]
     fn test_extract_email_from_jwt_padded_payload() {
-        // The old decoder stripped `=` anywhere, so padded payloads decoded.
         let jwt = format!("header.{}==.signature", PAYLOAD);
         assert_eq!(
             extract_email_from_jwt(&jwt),
@@ -124,20 +99,5 @@ mod tests {
     fn test_extract_email_from_jwt_invalid() {
         assert_eq!(extract_email_from_jwt("not-a-jwt"), None);
         assert_eq!(extract_email_from_jwt("a.$$$.c"), None);
-    }
-
-    #[test]
-    fn test_base64_url_decode_fixtures() {
-        assert_eq!(
-            base64_url_decode("SGVsbG8sIFdvcmxkIQ").unwrap(),
-            b"Hello, World!".to_vec()
-        );
-        assert_eq!(base64_url_decode("-_8").unwrap(), vec![0xfb, 0xff]);
-        // Whitespace and `=` are ignored, as the old decoder did.
-        assert_eq!(
-            base64_url_decode("SGVs bG8s\nIFdvcmxkIQ==").unwrap(),
-            b"Hello, World!".to_vec()
-        );
-        assert!(base64_url_decode("ab$c").is_err());
     }
 }
