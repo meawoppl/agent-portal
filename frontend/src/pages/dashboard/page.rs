@@ -407,6 +407,16 @@ pub fn dashboard_page() -> Html {
         })
         .map(|session| session.key)
         .collect();
+    let approval_members: HashMap<_, _> = active_sessions
+        .iter()
+        .filter(|session| {
+            attention
+                .rows
+                .get(&session.key)
+                .is_some_and(|row| row.needs_approval)
+        })
+        .map(|session| (session.key, session.info.session_name.clone()))
+        .collect();
     let down_members: std::collections::HashMap<_, _> = active_sessions
         .iter()
         .filter_map(|session| {
@@ -580,7 +590,7 @@ pub fn dashboard_page() -> Html {
                     >
                         if !is_mobile_dashboard {
                             <SessionRail
-                                approval_members={active_sessions.iter().filter(|s| attention.rows.get(&s.key).is_some_and(|a| a.needs_approval)).map(|s| (s.key,s.info.session_name.clone())).collect::<HashMap<_,_>>()}
+                                approval_members={approval_members}
                                 down_members={down_members.clone()}
                                 on_renamed={sessions_hook.refresh.clone()}
                                 sessions={active_sessions.clone()}
