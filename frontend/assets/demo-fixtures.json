@@ -1,0 +1,823 @@
+[
+  {
+    "session": {
+      "id": "20000000-0000-4000-8000-000000000001",
+      "user_id": "10000000-0000-4000-8000-000000000001",
+      "session_name": "Claude Message Catalog",
+      "session_key": "claude-demo-01",
+      "working_directory": "/workspace/agent-portal",
+      "status": "active",
+      "last_activity": "2026-07-20T04:00:00.000000Z",
+      "last_messaged_at": "2026-07-20T03:59:00.000000Z",
+      "created_at": "2026-07-20T03:55:00.000000Z",
+      "updated_at": "2026-07-20T04:00:00.000000Z",
+      "git_branch": "demo/claude-catalog",
+      "my_role": "owner",
+      "hostname": "demo-host",
+      "launcher_id": "20000000-0000-4000-8000-000000000064",
+      "launcher_version": "demo",
+      "pr_url": "https://github.com/meawoppl/agent-portal/pull/1439",
+      "repo_url": "https://github.com/meawoppl/agent-portal",
+      "open_prs": [
+        {
+          "number": 1439,
+          "url": "https://github.com/meawoppl/agent-portal/pull/1439",
+          "branch": "demo/claude-catalog"
+        }
+      ],
+      "agent_type": "claude",
+      "client_version": "demo",
+      "paused": false,
+      "claude_args": [
+        "--model",
+        "claude-sonnet-4-5-20250929"
+      ],
+      "last_model": "claude-sonnet-4-5-20250929",
+      "spawned_by": null,
+      "spawn_depth": 1
+    },
+    "messages": [
+      {
+        "content": "{\"claude_code_version\":\"demo\",\"cwd\":\"/workspace/agent-portal\",\"fast_mode_state\":\"on\",\"mcp_servers\":[{\"name\":\"demo-files\"}],\"model\":\"claude-sonnet-4-5-20250929\",\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"subtype\":\"init\",\"tools\":[\"Read\",\"Write\",\"Bash\",\"WebFetch\",\"AskUserQuestion\"],\"type\":\"system\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:00.000000Z"
+        }
+      },
+      {
+        "content": "{\"content\":\"Show every Claude-side message surface: markdown, math, images, tool calls, system cards, errors, portal cards, and raw fallbacks.\",\"type\":\"user\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:02.000000Z",
+          "source": {
+            "kind": "human",
+            "account_id": "10000000-0000-4000-8000-000000000001",
+            "name": "Demo User"
+          }
+        }
+      },
+      {
+        "content": "{\"content\":\"Here is the screenshot and my notes.\\n\\nI've uploaded the following files to your working directory:\\n- portal_pasted_image_260909_093931.png (33.6 KB)\\n- notes.txt (42 B)\",\"type\":\"user\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:03.000000Z",
+          "source": {
+            "kind": "human",
+            "account_id": "10000000-0000-4000-8000-000000000001",
+            "name": "Demo User"
+          }
+        }
+      },
+      {
+        "content": "{\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"status\":\"compacting\",\"subtype\":\"status\",\"type\":\"system\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:04.000000Z"
+        }
+      },
+      {
+        "content": "{\"duration_ms\":1300,\"leaf_message_count\":42,\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"subtype\":\"compact_boundary\",\"summary\":\"Condensed prior exploration into fixture requirements.\",\"type\":\"system\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:06.000000Z"
+        }
+      },
+      {
+        "content": "{\"description\":\"Catalog renderer coverage\",\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"started_at\":\"2026-07-20T04:00:08.000000Z\",\"subtype\":\"task_started\",\"task_id\":\"task-demo-renderers\",\"task_type\":\"general\",\"tool_use_id\":\"toolu_task_demo\",\"type\":\"system\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:08.000000Z"
+        }
+      },
+      {
+        "content": "{\"last_tool_name\":\"Read\",\"message\":\"Rendering catalog fixtures\",\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"status\":\"in_progress\",\"subtype\":\"task_notification\",\"task_id\":\"task-demo-renderers\",\"type\":\"system\",\"usage\":{\"duration_ms\":2400,\"tool_uses\":3,\"total_tokens\":1220}}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:10.000000Z"
+        }
+      },
+      {
+        "content": "{\"estimated_tokens\":512,\"estimated_tokens_delta\":512,\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"subtype\":\"thinking_tokens\",\"type\":\"system\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:12.000000Z"
+        }
+      },
+      {
+        "content": "{\"message\":{\"content\":[{\"text\":\"Here is a **demo response** using the production markdown renderer.\\n\\nInline math: $E = mc^2$.\\n\\nDisplay math:\\n\\n$$\\n\\\\int_0^1 x^2\\\\,dx = \\\\frac{1}{3}\\n$$\\n\\n| Renderer | Demo signal |\\n| --- | --- |\\n| Markdown | tables, code, links |\\n| KaTeX | inline and display equations |\\n| Grouping | multi-part assistant turns |\",\"type\":\"text\"}],\"id\":\"msg_20260720T040014000000Z\",\"model\":\"claude-sonnet-4-5-20250929\",\"role\":\"assistant\",\"usage\":{\"cache_creation_input_tokens\":64,\"cache_read_input_tokens\":256,\"input_tokens\":860,\"output_tokens\":180,\"service_tier\":\"standard\"}},\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"type\":\"assistant\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:14.000000Z"
+        }
+      },
+      {
+        "content": "{\"message\":{\"content\":[{\"signature\":\"demo-signature\",\"thinking\":\"Classify every renderer path before emitting fixture examples.\",\"type\":\"thinking\"},{\"source\":{\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\",\"media_type\":\"image/png\",\"type\":\"base64\"},\"type\":\"image\"},{\"id\":\"srvu_demo_search\",\"input\":{\"query\":\"Agent Portal UI demo fixtures\"},\"name\":\"web_search\",\"type\":\"server_tool_use\"},{\"content\":[{\"snippet\":\"Fixture result for renderer coverage.\",\"title\":\"Demo result\",\"url\":\"https://example.test/demo\"}],\"tool_use_id\":\"srvu_demo_search\",\"type\":\"web_search_tool_result\"},{\"content\":{\"exit_code\":0,\"stderr\":\"\",\"stdout\":\"plot saved to /tmp/demo.svg\"},\"tool_use_id\":\"srvu_demo_code\",\"type\":\"code_execution_tool_result\"},{\"id\":\"mcpu_demo\",\"input\":{\"component\":\"MessageGroupRenderer\"},\"name\":\"lookup_component\",\"server_name\":\"demo-files\",\"type\":\"mcp_tool_use\"},{\"content\":{\"content\":[{\"text\":\"Renderer found.\",\"type\":\"text\"}]},\"is_error\":false,\"tool_use_id\":\"mcpu_demo\",\"type\":\"mcp_tool_result\"},{\"file_id\":\"file_demo_catalog\",\"filename\":\"demo-output.svg\",\"size_bytes\":2048,\"type\":\"container_upload\"},{\"from\":{\"model\":\"claude-opus-4-8-20260115\"},\"to\":{\"model\":\"claude-sonnet-4-5-20250929\"},\"type\":\"fallback\"},{\"note\":\"Unknown assistant content block fallback.\",\"type\":\"future_content_block\"}],\"id\":\"msg_20260720T040016000000Z\",\"model\":\"claude-sonnet-4-5-20250929\",\"role\":\"assistant\",\"usage\":{\"cache_creation_input_tokens\":64,\"cache_read_input_tokens\":256,\"input_tokens\":860,\"output_tokens\":180,\"service_tier\":\"standard\"}},\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"type\":\"assistant\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:16.000000Z"
+        }
+      },
+      {
+        "content": "{\"message\":{\"content\":[{\"id\":\"toolu_demo_read\",\"input\":{\"file_path\":\"/workspace/agent-portal/frontend/src/pages/demo.rs\"},\"name\":\"Read\",\"type\":\"tool_use\"}],\"id\":\"msg_20260720T040018000000Z\",\"model\":\"claude-sonnet-4-5-20250929\",\"role\":\"assistant\",\"usage\":{\"cache_creation_input_tokens\":64,\"cache_read_input_tokens\":256,\"input_tokens\":860,\"output_tokens\":180,\"service_tier\":\"standard\"}},\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"type\":\"assistant\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:18.000000Z"
+        }
+      },
+      {
+        "content": "{\"message\":{\"content\":[{\"content\":\"pub fn demo_page() -> Html {\\n    html! { <DemoPage /> }\\n}\\n\",\"tool_use_id\":\"toolu_demo_read\",\"type\":\"tool_result\"}],\"role\":\"user\"},\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"type\":\"user\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:20.000000Z"
+        }
+      },
+      {
+        "content": "{\"message\":{\"content\":[{\"id\":\"toolu_demo_bash\",\"input\":{\"command\":\"cargo test -p frontend demo\",\"description\":\"Run the demo smoke test\"},\"name\":\"Bash\",\"type\":\"tool_use\"}],\"id\":\"msg_20260720T040022000000Z\",\"model\":\"claude-sonnet-4-5-20250929\",\"role\":\"assistant\",\"usage\":{\"cache_creation_input_tokens\":64,\"cache_read_input_tokens\":256,\"input_tokens\":860,\"output_tokens\":180,\"service_tier\":\"standard\"}},\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"type\":\"assistant\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:22.000000Z"
+        }
+      },
+      {
+        "content": "{\"message\":{\"content\":[{\"content\":\"running 1 test\\ntest demo_page_renders_fixture_sessions ... ok\\n\\nresult: ok\",\"tool_use_id\":\"toolu_demo_bash\",\"type\":\"tool_result\"}],\"role\":\"user\"},\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"type\":\"user\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:24.000000Z"
+        }
+      },
+      {
+        "content": "{\"message\":{\"content\":[{\"text\":\"Multi-part assistant content can mix prose and tool affordances.\",\"type\":\"text\"},{\"text\":\"A later content block lands in the same rendered message, after the tool-completion pair.\",\"type\":\"text\"}],\"id\":\"msg_20260720T040026000000Z\",\"model\":\"claude-sonnet-4-5-20250929\",\"role\":\"assistant\",\"usage\":{\"cache_creation_input_tokens\":64,\"cache_read_input_tokens\":256,\"input_tokens\":860,\"output_tokens\":180,\"service_tier\":\"standard\"}},\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"type\":\"assistant\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:26.000000Z"
+        }
+      },
+      {
+        "content": "{\"content\":[{\"text\":\"Portal text message rendered through markdown.\\n\\n- reconnect notices\\n- local system notices\\n- general portal announcements\",\"type\":\"text\"}],\"type\":\"portal\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:28.000000Z",
+          "source": {
+            "kind": "portal"
+          }
+        }
+      },
+      {
+        "content": "{\"content\":[{\"body\":\"This collapsible reminder uses the same markdown renderer as the bundled portal feature reminder.\\n\\n$$x_{next}=x_t+v_t$$\",\"title\":\"Demo reminder\",\"type\":\"reminder\"}],\"type\":\"portal\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:30.000000Z",
+          "source": {
+            "kind": "portal"
+          }
+        }
+      },
+      {
+        "content": "{\"content\":[{\"data\":\"/wiggum.png\",\"file_path\":\"/demo/assets/wiggum.png\",\"file_size\":42000,\"media_type\":\"image/png\",\"source_type\":\"url\",\"type\":\"image\"}],\"type\":\"portal\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:32.000000Z",
+          "source": {
+            "kind": "portal"
+          }
+        }
+      },
+      {
+        "content": "{\"content\":[{\"collapsed\":false,\"file_path\":\"reports/perf-triage.md\",\"file_size\":762,\"markdown\":\"# Perf triage\\n\\n| Route | p95 |\\n|---|---|\\n| `/api/sessions` | 140 ms |\\n\\n### Finding 1\\n\\nRoute `/api/sessions` p95 rose to 30 ms.\\n\\n### Finding 2\\n\\nRoute `/api/sessions` p95 rose to 40 ms.\\n\\n### Finding 3\\n\\nRoute `/api/sessions` p95 rose to 50 ms.\\n\\n### Finding 4\\n\\nRoute `/api/sessions` p95 rose to 60 ms.\\n\\n### Finding 5\\n\\nRoute `/api/sessions` p95 rose to 70 ms.\\n\\n### Finding 6\\n\\nRoute `/api/sessions` p95 rose to 80 ms.\\n\\n### Finding 7\\n\\nRoute `/api/sessions` p95 rose to 90 ms.\\n\\n### Finding 8\\n\\nRoute `/api/sessions` p95 rose to 100 ms.\\n\\n### Finding 9\\n\\nRoute `/api/sessions` p95 rose to 110 ms.\\n\\n### Finding 10\\n\\nRoute `/api/sessions` p95 rose to 120 ms.\\n\\n### Finding 11\\n\\nRoute `/api/sessions` p95 rose to 130 ms.\\n\\n### Finding 12\\n\\nRoute `/api/sessions` p95 rose to 140 ms.\\n\",\"type\":\"document\"}],\"type\":\"portal\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:33.000000Z",
+          "source": {
+            "kind": "portal"
+          }
+        }
+      },
+      {
+        "content": "{\"content\":[{\"continuation_id\":\"20000000-0000-4000-8000-000000000384\",\"reason\":\"limit\",\"reset_at\":\"2026-07-20T04:10:00.000000Z\",\"source_message\":\"Synthetic max-token stop from the demo harness.\",\"status\":\"pending\",\"type\":\"continuationprompt\"}],\"type\":\"portal\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:34.000000Z",
+          "source": {
+            "kind": "portal"
+          }
+        }
+      },
+      {
+        "content": "{\"rate_limit_info\":{\"canUserPurchaseCredits\":true,\"hasChargeableSavedPaymentMethod\":true,\"isUsingOverage\":false,\"overageStatus\":\"allowed_warning\",\"rateLimitType\":\"five_hour\",\"resetsAt\":1784592000,\"status\":\"allowed_warning\",\"surpassedThreshold\":0.8,\"utilization\":0.82},\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"type\":\"rate_limit_event\",\"uuid\":\"rate_demo_1\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:36.000000Z"
+        }
+      },
+      {
+        "content": "{\"error\":{\"message\":\"Synthetic Anthropic API error for renderer coverage.\",\"type\":\"api_error\"},\"request_id\":\"req_demo_api_error\",\"type\":\"error\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:38.000000Z"
+        }
+      },
+      {
+        "content": "{\"duration_api_ms\":7200,\"duration_ms\":8600,\"is_error\":false,\"model\":\"claude-sonnet-4-5-20250929\",\"num_turns\":1,\"result\":\"Demo turn complete\",\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"subtype\":\"success\",\"total_cost_usd\":0.0187,\"type\":\"result\",\"usage\":{\"cache_creation_input_tokens\":64,\"cache_read_input_tokens\":512,\"input_tokens\":1960,\"output_tokens\":420,\"service_tier\":\"standard\"}}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:40.000000Z"
+        }
+      },
+      {
+        "content": "{\"api_error_status\":529,\"duration_api_ms\":1800,\"duration_ms\":2100,\"errors\":[\"Synthetic execution error for visual coverage\"],\"is_error\":true,\"num_turns\":1,\"permission_denials\":[{\"tool_input\":{\"command\":\"rm -rf /tmp/demo\"},\"tool_name\":\"Bash\",\"tool_use_id\":\"toolu_denied_demo\"}],\"result\":\"API Error: 529 {\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"overloaded_error\\\",\\\"message\\\":\\\"Synthetic overload for demo coverage\\\"},\\\"request_id\\\":\\\"req_demo_529\\\"}\",\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"subtype\":\"error_during_execution\",\"total_cost_usd\":0.0021,\"type\":\"result\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":64,\"input_tokens\":420,\"output_tokens\":12,\"service_tier\":\"standard\"}}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:42.000000Z"
+        }
+      },
+      {
+        "content": "{\"payload\":{\"note\":\"Raw fallback renderer coverage for future or unsupported wire frames.\"},\"type\":\"claude_future_frame\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:00:44.000000Z"
+        }
+      }
+    ]
+  },
+  {
+    "session": {
+      "id": "20000000-0000-4000-8000-000000000002",
+      "user_id": "10000000-0000-4000-8000-000000000001",
+      "session_name": "Codex Message Catalog",
+      "session_key": "codex-demo-01",
+      "working_directory": "/workspace/rust-sdk",
+      "status": "active",
+      "last_activity": "2026-07-20T04:00:00.000000Z",
+      "last_messaged_at": "2026-07-20T03:59:00.000000Z",
+      "created_at": "2026-07-20T03:55:00.000000Z",
+      "updated_at": "2026-07-20T04:00:00.000000Z",
+      "git_branch": "demo/codex-catalog",
+      "my_role": "owner",
+      "hostname": "demo-host",
+      "launcher_id": "20000000-0000-4000-8000-000000000064",
+      "launcher_version": "demo",
+      "pr_url": "https://github.com/meawoppl/agent-portal/pull/1439",
+      "repo_url": "https://github.com/meawoppl/agent-portal",
+      "open_prs": [
+        {
+          "number": 1439,
+          "url": "https://github.com/meawoppl/agent-portal/pull/1439",
+          "branch": "demo/codex-catalog"
+        }
+      ],
+      "agent_type": "codex",
+      "client_version": "demo",
+      "paused": false,
+      "claude_args": [
+        "--model",
+        "gpt-5-codex"
+      ],
+      "last_model": "gpt-5-codex",
+      "spawned_by": null,
+      "spawn_depth": 1
+    },
+    "messages": [
+      {
+        "content": "{\"content\":\"Show every Codex-side event surface: turn lifecycle, item lifecycle, tool cards, app-server events, errors, and raw fallbacks.\",\"type\":\"user\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:00.000000Z",
+          "source": {
+            "kind": "human",
+            "account_id": "10000000-0000-4000-8000-000000000001",
+            "name": "Demo User"
+          }
+        }
+      },
+      {
+        "content": "{\"thread_id\":\"thread_demo_catalog\",\"type\":\"thread.started\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:02.000000Z"
+        }
+      },
+      {
+        "content": "{\"type\":\"turn.started\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:04.000000Z"
+        }
+      },
+      {
+        "content": "{\"item\":{\"command\":\"rg -n \\\"TODO|FIXME\\\" frontend/src\",\"id\":\"cmd_demo_running\",\"status\":\"in_progress\",\"type\":\"command_execution\"},\"type\":\"item.started\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:06.000000Z"
+        }
+      },
+      {
+        "content": "{\"item\":{\"aggregated_output\":\"frontend/src/pages/demo.rs: demo fixture intentionally exercises command output\",\"command\":\"rg -n \\\"TODO|FIXME\\\" frontend/src\",\"id\":\"cmd_demo_running\",\"status\":\"in_progress\",\"type\":\"command_execution\"},\"type\":\"item.updated\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:08.000000Z"
+        }
+      },
+      {
+        "content": "{\"item\":{\"aggregated_output\":\"frontend/src/pages/demo.rs: demo fixture intentionally exercises command output\",\"command\":\"rg -n \\\"TODO|FIXME\\\" frontend/src\",\"exit_code\":0,\"id\":\"cmd_demo_running\",\"status\":\"completed\",\"type\":\"command_execution\"},\"type\":\"item.completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:10.000000Z"
+        }
+      },
+      {
+        "content": "{\"item\":{\"id\":\"msg_demo_codex\",\"text\":\"Codex renders **Markdown**, math like $a^2 + b^2 = c^2$, and fenced code:\\n\\n```rust\\nfn demo() -> &'static str { \\\"portal\\\" }\\n```\",\"type\":\"agent_message\"},\"type\":\"item.completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:12.000000Z"
+        }
+      },
+      {
+        "content": "{\"item\":{\"id\":\"rs_demo_1\",\"text\":\"Need verify markdown, command execution, web search, todo, MCP, file change, and completion cards.\",\"type\":\"reasoning\"},\"type\":\"item.completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:14.000000Z"
+        }
+      },
+      {
+        "content": "{\"item\":{\"changes\":[{\"diff\":\"@@ -1 +1 @@\\n-old demo\\n+expanded demo\\n\",\"kind\":{\"type\":\"update\"},\"path\":\"frontend/src/pages/demo.rs\"}],\"id\":\"fc_demo\",\"status\":\"completed\",\"type\":\"file_change\"},\"type\":\"item.completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:16.000000Z"
+        }
+      },
+      {
+        "content": "{\"params\":{\"changes\":[{\"diff\":\"@@ -1 +1 @@\\n-old color\\n+new color\\n\",\"kind\":{\"type\":\"update\"},\"path\":\"frontend/styles/demo.css\"}],\"itemId\":\"fc_patch_demo\"},\"type\":\"item/fileChange/patchUpdated\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:18.000000Z"
+        }
+      },
+      {
+        "content": "{\"item\":{\"arguments\":{\"path\":\"frontend/src/pages/demo.rs\"},\"id\":\"mcp_demo\",\"server\":\"demo-files\",\"status\":\"completed\",\"tool\":\"lookup\",\"type\":\"mcp_tool_call\"},\"type\":\"item.completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:20.000000Z"
+        }
+      },
+      {
+        "content": "{\"item\":{\"id\":\"search_demo\",\"query\":\"Agent Portal visual regression examples\",\"type\":\"web_search\"},\"type\":\"item.completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:22.000000Z"
+        }
+      },
+      {
+        "content": "{\"item\":{\"id\":\"todo_demo\",\"items\":[{\"completed\":true,\"text\":\"Render Claude catalog\"},{\"completed\":true,\"text\":\"Render Codex catalog\"},{\"completed\":false,\"text\":\"Exercise inter-agent messages\"}],\"type\":\"todo_list\"},\"type\":\"item.completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:24.000000Z"
+        }
+      },
+      {
+        "content": "{\"item\":{\"id\":\"err_demo\",\"message\":\"Synthetic item-level error for renderer coverage.\",\"type\":\"error\"},\"type\":\"item.completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:26.000000Z"
+        }
+      },
+      {
+        "content": "{\"params\":{\"explanation\":\"Catalog scenario plan\",\"plan\":[{\"status\":\"completed\",\"step\":\"Render lifecycle items\"},{\"status\":\"inProgress\",\"step\":\"Render app-server notifications\"},{\"status\":\"pending\",\"step\":\"Render terminal events\"}]},\"type\":\"turn/plan/updated\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:28.000000Z"
+        }
+      },
+      {
+        "content": "{\"params\":{\"diff\":\"diff --git a/demo b/demo\\n+hidden cumulative diff sample\\n\",\"turnId\":\"turn_demo_codex\"},\"type\":\"turn/diff/updated\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:30.000000Z"
+        }
+      },
+      {
+        "content": "{\"params\":{\"delta\":\"streaming plan delta\",\"itemId\":\"plan_delta_demo\"},\"type\":\"item/plan/delta\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:32.000000Z"
+        }
+      },
+      {
+        "content": "{\"params\":{\"text\":\"summary delta\"},\"type\":\"item/reasoning/summaryPartAdded\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:34.000000Z"
+        }
+      },
+      {
+        "content": "{\"params\":{\"delta\":\"reasoning delta\"},\"type\":\"item/reasoning/textDelta\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:36.000000Z"
+        }
+      },
+      {
+        "content": "{\"params\":{\"threadId\":\"thread_demo_catalog\",\"turnId\":\"turn_demo_codex\"},\"type\":\"thread/compacted\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:38.000000Z"
+        }
+      },
+      {
+        "content": "{\"item\":{\"id\":\"ctx_demo\",\"type\":\"contextCompaction\"},\"type\":\"item.completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:40.000000Z"
+        }
+      },
+      {
+        "content": "{\"item\":{\"agentsStates\":{},\"id\":\"agent_demo\",\"model\":\"gpt-5-codex-mini\",\"prompt\":\"Review the demo fixture coverage.\",\"reasoningEffort\":\"medium\",\"receiverThreadIds\":[\"thread_peer_demo\"],\"senderThreadId\":\"thread_demo_catalog\",\"status\":{\"type\":\"completed\"},\"tool\":{\"type\":\"spawnAgent\"},\"type\":\"collabAgentToolCall\"},\"type\":\"item.completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:42.000000Z"
+        }
+      },
+      {
+        "content": "{\"message\":\"Synthetic top-level Codex error card.\",\"type\":\"error\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:44.000000Z"
+        }
+      },
+      {
+        "content": "{\"duration_ms\":14200,\"status\":\"completed\",\"turn_id\":\"turn_demo_codex\",\"type\":\"turn.completed\",\"usage\":{\"last\":{\"cached_input_tokens\":512,\"input_tokens\":2048,\"output_tokens\":384,\"reasoning_output_tokens\":96,\"total_tokens\":3040},\"modelContextWindow\":128000,\"total\":{\"total_tokens\":18800}}}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:46.000000Z"
+        }
+      },
+      {
+        "content": "{\"error\":{\"message\":\"Synthetic failed turn for visual coverage.\"},\"type\":\"turn.failed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:48.000000Z"
+        }
+      },
+      {
+        "content": "{\"payload\":{\"note\":\"Raw fallback renderer coverage for future or unsupported wire frames.\"},\"type\":\"codex_future_frame\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:50.000000Z"
+        }
+      }
+    ]
+  },
+  {
+    "session": {
+      "id": "20000000-0000-4000-8000-000000000005",
+      "user_id": "10000000-0000-4000-8000-000000000001",
+      "session_name": "Muse Message Catalog",
+      "session_key": "muse-demo-01",
+      "working_directory": "/workspace/agent-portal",
+      "status": "active",
+      "last_activity": "2026-07-20T04:00:00.000000Z",
+      "last_messaged_at": "2026-07-20T03:59:00.000000Z",
+      "created_at": "2026-07-20T03:55:00.000000Z",
+      "updated_at": "2026-07-20T04:00:00.000000Z",
+      "git_branch": "demo/muse-catalog",
+      "my_role": "owner",
+      "hostname": "demo-host",
+      "launcher_id": "20000000-0000-4000-8000-000000000064",
+      "launcher_version": "demo",
+      "pr_url": "https://github.com/meawoppl/agent-portal/pull/1439",
+      "repo_url": "https://github.com/meawoppl/agent-portal",
+      "open_prs": [
+        {
+          "number": 1439,
+          "url": "https://github.com/meawoppl/agent-portal/pull/1439",
+          "branch": "demo/muse-catalog"
+        }
+      ],
+      "agent_type": "muse",
+      "client_version": "demo",
+      "paused": false,
+      "claude_args": [
+        "--model",
+        "demo"
+      ],
+      "last_model": null,
+      "spawned_by": null,
+      "spawn_depth": 1
+    },
+    "messages": [
+      {
+        "content": "{\"content\":\"Run the release checks and summarize the result.\",\"type\":\"user\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:02:00.000000Z",
+          "source": {
+            "kind": "human",
+            "account_id": "10000000-0000-4000-8000-000000000001",
+            "name": "Demo User"
+          }
+        }
+      },
+      {
+        "content": "{\"payload\":{\"event\":{\"kind\":\"proposed\",\"task_id\":\"catalog-bash\",\"task_kind\":\"tool.bash\"}},\"payload_type\":\"task.lifecycle.proposed\",\"type\":\"muse_record\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:02:00.000000Z"
+        }
+      },
+      {
+        "content": "{\"payload\":{\"event\":{\"kind\":\"started\",\"task_id\":\"catalog-bash\"}},\"payload_type\":\"task.lifecycle.started\",\"type\":\"muse_record\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:02:00.000000Z"
+        }
+      },
+      {
+        "content": "{\"payload\":{\"event\":{\"kind\":\"side_effect_intent\",\"operation\":\"tool:bash\",\"policy_decision\":\"allow:policy\",\"task_id\":\"catalog-bash\"}},\"payload_type\":\"task.lifecycle.side_effect_intent\",\"type\":\"muse_record\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:02:00.000000Z"
+        }
+      },
+      {
+        "content": "{\"payload\":{\"call_id\":\"catalog-bash-call\",\"command_id\":\"catalog-command\",\"correlation_facts\":{\"outcome\":\"success\",\"tool_name\":\"bash\"},\"kind\":\"tool_result\",\"run_stream\":{\"id\":\"catalog-run\",\"kind\":\"run\"},\"text\":\"{\\\"command\\\":\\\"cargo test --workspace --color always\\\",\\\"description\\\":\\\"Run release checks\\\",\\\"exit_code\\\":0,\\\"output\\\":\\\"\\\\u001b[32mok\\\\u001b[0m · 12 checked\\\",\\\"terminal_status\\\":\\\"completed\\\",\\\"truncated\\\":false}\"},\"payload_type\":\"tool.result\",\"type\":\"muse_record\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:02:00.000000Z"
+        }
+      },
+      {
+        "content": "{\"payload\":{\"event\":{\"kind\":\"completed\",\"task_id\":\"catalog-bash\"}},\"payload_type\":\"task.lifecycle.completed\",\"type\":\"muse_record\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:02:00.000000Z"
+        }
+      },
+      {
+        "content": "{\"payload\":{\"text\":\"**Release checks passed.** The pass rate is $12/12 = 100\\\\%$.\"},\"payload_type\":\"run.terminal.completed\",\"type\":\"muse_record\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:02:00.000000Z"
+        }
+      }
+    ]
+  },
+  {
+    "session": {
+      "id": "20000000-0000-4000-8000-000000000006",
+      "user_id": "10000000-0000-4000-8000-000000000001",
+      "session_name": "Antigravity Message Catalog",
+      "session_key": "antigravity-demo-01",
+      "working_directory": "/workspace/agent-portal",
+      "status": "active",
+      "last_activity": "2026-07-20T04:00:00.000000Z",
+      "last_messaged_at": "2026-07-20T03:59:00.000000Z",
+      "created_at": "2026-07-20T03:55:00.000000Z",
+      "updated_at": "2026-07-20T04:00:00.000000Z",
+      "git_branch": "demo/antigravity-catalog",
+      "my_role": "owner",
+      "hostname": "demo-host",
+      "launcher_id": "20000000-0000-4000-8000-000000000064",
+      "launcher_version": "demo",
+      "pr_url": "https://github.com/meawoppl/agent-portal/pull/1439",
+      "repo_url": "https://github.com/meawoppl/agent-portal",
+      "open_prs": [
+        {
+          "number": 1439,
+          "url": "https://github.com/meawoppl/agent-portal/pull/1439",
+          "branch": "demo/antigravity-catalog"
+        }
+      ],
+      "agent_type": "antigravity",
+      "client_version": "demo",
+      "paused": false,
+      "claude_args": [
+        "--model",
+        "gemini-flash-latest"
+      ],
+      "last_model": "gemini-flash-latest",
+      "spawned_by": null,
+      "spawn_depth": 1
+    },
+    "messages": [
+      {
+        "content": "{\"content\":\"Review the manifest, run the checks, and summarize the result.\",\"type\":\"user\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:00.000000Z",
+          "source": {
+            "kind": "human",
+            "account_id": "10000000-0000-4000-8000-000000000001",
+            "name": "Demo User"
+          }
+        }
+      },
+      {
+        "content": "{\"event\":\"step_update\",\"is_final\":true,\"is_main\":true,\"source\":\"SOURCE_MODEL\",\"state\":\"STATE_DONE\",\"step_index\":1,\"step_kind\":\"ViewFile\",\"target\":\"TARGET_USER\",\"text\":\"\",\"trajectory_id\":\"catalog\",\"type\":\"antigravity_event\",\"update\":{\"viewFile\":{\"filePath\":\"Cargo.toml\"}}}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:01.000000Z"
+        }
+      },
+      {
+        "content": "{\"event\":\"step_update\",\"is_final\":true,\"is_main\":true,\"source\":\"SOURCE_MODEL\",\"state\":\"STATE_DONE\",\"step_index\":2,\"step_kind\":\"SearchDirectory\",\"target\":\"TARGET_USER\",\"text\":\"\",\"trajectory_id\":\"catalog\",\"type\":\"antigravity_event\",\"update\":{\"searchDirectory\":{\"query\":\"workspace\"}}}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:02.000000Z"
+        }
+      },
+      {
+        "content": "{\"event\":\"step_update\",\"is_final\":true,\"is_main\":true,\"source\":\"SOURCE_MODEL\",\"state\":\"STATE_DONE\",\"step_index\":3,\"step_kind\":\"EditFile\",\"target\":\"TARGET_USER\",\"text\":\"\",\"trajectory_id\":\"catalog\",\"type\":\"antigravity_event\",\"update\":{\"editFile\":{\"filePath\":\"docs/release.md\"}}}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:03.000000Z"
+        }
+      },
+      {
+        "content": "{\"event\":\"step_update\",\"is_final\":true,\"is_main\":true,\"source\":\"SOURCE_MODEL\",\"state\":\"STATE_DONE\",\"step_index\":6,\"step_kind\":\"FindFile\",\"target\":\"TARGET_USER\",\"text\":\"\",\"trajectory_id\":\"catalog\",\"type\":\"antigravity_event\",\"update\":{\"findFile\":{\"query\":\"*.toml\"}}}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:04.000000Z"
+        }
+      },
+      {
+        "content": "{\"event\":\"step_update\",\"is_final\":true,\"is_main\":true,\"source\":\"SOURCE_MODEL\",\"state\":\"STATE_DONE\",\"step_index\":7,\"step_kind\":\"ListDirectory\",\"target\":\"TARGET_USER\",\"text\":\"\",\"trajectory_id\":\"catalog\",\"type\":\"antigravity_event\",\"update\":{\"listDirectory\":{\"directoryPath\":\"docs\"}}}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:05.000000Z"
+        }
+      },
+      {
+        "content": "{\"event\":\"step_update\",\"is_final\":true,\"is_main\":true,\"source\":\"SOURCE_MODEL\",\"state\":\"STATE_DONE\",\"step_index\":8,\"step_kind\":\"CreateFile\",\"target\":\"TARGET_USER\",\"text\":\"\",\"trajectory_id\":\"catalog\",\"type\":\"antigravity_event\",\"update\":{\"createFile\":{\"filePath\":\"docs/checks.md\"}}}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:06.000000Z"
+        }
+      },
+      {
+        "content": "{\"event\":\"step_update\",\"is_final\":true,\"is_main\":true,\"source\":\"SOURCE_MODEL\",\"state\":\"STATE_DONE\",\"step_index\":9,\"step_kind\":\"ReadUrlContent\",\"target\":\"TARGET_USER\",\"text\":\"\",\"trajectory_id\":\"catalog\",\"type\":\"antigravity_event\",\"update\":{\"readUrlContent\":{\"title\":\"Release guide\",\"url\":\"https://example.test/releases\"}}}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:07.000000Z"
+        }
+      },
+      {
+        "content": "{\"event\":\"step_update\",\"is_final\":true,\"is_main\":true,\"source\":\"SOURCE_MODEL\",\"state\":\"STATE_DONE\",\"step_index\":4,\"step_kind\":\"RunCommand\",\"target\":\"TARGET_USER\",\"text\":\"\",\"trajectory_id\":\"catalog\",\"type\":\"antigravity_event\",\"update\":{\"runCommand\":{\"combinedOutput\":\"\\u001b[36mRunning\\u001b[0m release checks\\n\\u001b[32mok\\u001b[0m · 12 checked\",\"commandLine\":\"cargo test --workspace --color always\",\"exitCode\":0}}}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:08.000000Z"
+        }
+      },
+      {
+        "content": "{\"event\":\"step_update\",\"is_final\":true,\"is_main\":true,\"source\":\"SOURCE_MODEL\",\"state\":\"STATE_DONE\",\"step_index\":5,\"step_kind\":\"Message\",\"target\":\"TARGET_USER\",\"text\":\"**Release checks passed.** The pass rate is $12/12 = 100\\\\%$.\",\"trajectory_id\":\"catalog\",\"type\":\"antigravity_event\",\"update\":{}}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:09.000000Z"
+        }
+      },
+      {
+        "content": "{\"is_error\":false,\"model\":\"gemini-flash-latest\",\"type\":\"antigravity_turn_completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:10.000000Z"
+        }
+      },
+      {
+        "content": "{\"content\":\"Rerun the summary on the provider.\",\"type\":\"user\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:11.000000Z",
+          "source": {
+            "kind": "human",
+            "account_id": "10000000-0000-4000-8000-000000000001",
+            "name": "Demo User"
+          }
+        }
+      },
+      {
+        "content": "{\"error\":\"Provider rate limit reached.\",\"error_code\":\"429\",\"event\":\"trajectory_state_update\",\"is_main\":true,\"state\":\"STATE_FULLY_IDLE\",\"trajectory_id\":\"catalog\",\"type\":\"antigravity_event\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:12.000000Z"
+        }
+      },
+      {
+        "content": "{\"is_error\":true,\"model\":\"gemini-flash-latest\",\"stop_reason\":\"resource exhausted\",\"type\":\"antigravity_turn_completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:03:13.000000Z"
+        }
+      }
+    ]
+  },
+  {
+    "session": {
+      "id": "20000000-0000-4000-8000-000000000003",
+      "user_id": "10000000-0000-4000-8000-000000000001",
+      "session_name": "Claude Radio Peer",
+      "session_key": "claude-radio-demo",
+      "working_directory": "/workspace/agents/claude",
+      "status": "active",
+      "last_activity": "2026-07-20T04:00:00.000000Z",
+      "last_messaged_at": "2026-07-20T03:59:00.000000Z",
+      "created_at": "2026-07-20T03:55:00.000000Z",
+      "updated_at": "2026-07-20T04:00:00.000000Z",
+      "git_branch": "demo/radio-claude",
+      "my_role": "owner",
+      "hostname": "demo-host",
+      "launcher_id": "20000000-0000-4000-8000-000000000064",
+      "launcher_version": "demo",
+      "pr_url": "https://github.com/meawoppl/agent-portal/pull/1439",
+      "repo_url": "https://github.com/meawoppl/agent-portal",
+      "open_prs": [
+        {
+          "number": 1439,
+          "url": "https://github.com/meawoppl/agent-portal/pull/1439",
+          "branch": "demo/radio-claude"
+        }
+      ],
+      "agent_type": "claude",
+      "client_version": "demo",
+      "paused": false,
+      "claude_args": [
+        "--model",
+        "claude-sonnet-4-5-20250929"
+      ],
+      "last_model": "claude-sonnet-4-5-20250929",
+      "spawned_by": null,
+      "spawn_depth": 1
+    },
+    "messages": [
+      {
+        "content": "{\"content\":\"Pretend this session is exchanging coordination messages with another agent.\",\"type\":\"user\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:07.000000Z",
+          "source": {
+            "kind": "human",
+            "account_id": "10000000-0000-4000-8000-000000000001",
+            "name": "Demo User"
+          }
+        }
+      },
+      {
+        "content": "\"I see your catalog run. Please verify the image and equation cards after the next playback loop.\"",
+        "meta": {
+          "created_at": "2026-07-20T04:01:11.000000Z",
+          "source": {
+            "kind": "agent",
+            "session_id": "20000000-0000-4000-8000-000000000004",
+            "agent_type": "codex"
+          }
+        }
+      },
+      {
+        "content": "{\"content\":[{\"from_agent_type\":\"codex\",\"from_session_id\":\"20000000-0000-4000-8000-000000000004\",\"text\":\"Received. I will compare the pill states and transcript cards after replay.\",\"type\":\"agent_message\"}],\"type\":\"portal\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:13.000000Z",
+          "source": {
+            "kind": "portal"
+          }
+        }
+      },
+      {
+        "content": "{\"message\":{\"content\":[{\"text\":\"Preparing a short broadcast for the Codex peer. The next cards use the production inter-agent message renderer.\",\"type\":\"text\"}],\"id\":\"msg_20260720T040115000000Z\",\"model\":\"claude-sonnet-4-5-20250929\",\"role\":\"assistant\",\"usage\":{\"cache_creation_input_tokens\":64,\"cache_read_input_tokens\":256,\"input_tokens\":860,\"output_tokens\":180,\"service_tier\":\"standard\"}},\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"type\":\"assistant\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:15.000000Z"
+        }
+      },
+      {
+        "content": "{\"message\":{\"content\":[{\"id\":\"toolu_radio_ack\",\"input\":{\"command\":\"agent-portal message send peer \\\"ack\\\"\"},\"name\":\"Bash\",\"type\":\"tool_use\"}],\"id\":\"msg_20260720T040117000000Z\",\"model\":\"claude-sonnet-4-5-20250929\",\"role\":\"assistant\",\"usage\":{\"cache_creation_input_tokens\":64,\"cache_read_input_tokens\":256,\"input_tokens\":860,\"output_tokens\":180,\"service_tier\":\"standard\"}},\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"type\":\"assistant\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:17.000000Z"
+        }
+      },
+      {
+        "content": "{\"message\":{\"content\":[{\"content\":\"Delivered (seq 42).\",\"tool_use_id\":\"toolu_radio_ack\",\"type\":\"tool_result\"}],\"role\":\"user\"},\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"type\":\"user\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:19.000000Z"
+        }
+      },
+      {
+        "content": "{\"duration_api_ms\":7200,\"duration_ms\":8600,\"is_error\":false,\"model\":\"claude-sonnet-4-5-20250929\",\"num_turns\":1,\"result\":\"Demo turn complete\",\"session_id\":\"20000000-0000-4000-8000-000000000001\",\"subtype\":\"success\",\"total_cost_usd\":0.0187,\"type\":\"result\",\"usage\":{\"cache_creation_input_tokens\":64,\"cache_read_input_tokens\":512,\"input_tokens\":740,\"output_tokens\":150,\"service_tier\":\"standard\"}}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:21.000000Z"
+        }
+      }
+    ]
+  },
+  {
+    "session": {
+      "id": "20000000-0000-4000-8000-000000000004",
+      "user_id": "10000000-0000-4000-8000-000000000001",
+      "session_name": "Codex Radio Peer",
+      "session_key": "codex-radio-demo",
+      "working_directory": "/workspace/agents/codex",
+      "status": "active",
+      "last_activity": "2026-07-20T04:00:00.000000Z",
+      "last_messaged_at": "2026-07-20T03:59:00.000000Z",
+      "created_at": "2026-07-20T03:55:00.000000Z",
+      "updated_at": "2026-07-20T04:00:00.000000Z",
+      "git_branch": "demo/radio-codex",
+      "my_role": "owner",
+      "hostname": "demo-host",
+      "launcher_id": "20000000-0000-4000-8000-000000000064",
+      "launcher_version": "demo",
+      "pr_url": "https://github.com/meawoppl/agent-portal/pull/1439",
+      "repo_url": "https://github.com/meawoppl/agent-portal",
+      "open_prs": [
+        {
+          "number": 1439,
+          "url": "https://github.com/meawoppl/agent-portal/pull/1439",
+          "branch": "demo/radio-codex"
+        }
+      ],
+      "agent_type": "codex",
+      "client_version": "demo",
+      "paused": false,
+      "claude_args": [
+        "--model",
+        "gpt-5-codex-mini"
+      ],
+      "last_model": "gpt-5-codex-mini",
+      "spawned_by": null,
+      "spawn_depth": 1
+    },
+    "messages": [
+      {
+        "content": "{\"content\":\"Pretend this session is exchanging coordination messages with another agent.\",\"type\":\"user\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:07.000000Z",
+          "source": {
+            "kind": "human",
+            "account_id": "10000000-0000-4000-8000-000000000001",
+            "name": "Demo User"
+          }
+        }
+      },
+      {
+        "content": "\"I see your catalog run. Please verify the image and equation cards after the next playback loop.\"",
+        "meta": {
+          "created_at": "2026-07-20T04:01:11.000000Z",
+          "source": {
+            "kind": "agent",
+            "session_id": "20000000-0000-4000-8000-000000000003",
+            "agent_type": "claude"
+          }
+        }
+      },
+      {
+        "content": "{\"content\":[{\"from_agent_type\":\"claude\",\"from_session_id\":\"20000000-0000-4000-8000-000000000003\",\"text\":\"Received. I will compare the pill states and transcript cards after replay.\",\"type\":\"agent_message\"}],\"type\":\"portal\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:13.000000Z",
+          "source": {
+            "kind": "portal"
+          }
+        }
+      },
+      {
+        "content": "{\"item\":{\"id\":\"msg_radio_codex\",\"text\":\"Preparing a short broadcast for the Claude peer. The next cards use the production inter-agent message renderer.\",\"type\":\"agent_message\"},\"type\":\"item.completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:15.000000Z"
+        }
+      },
+      {
+        "content": "{\"item\":{\"aggregated_output\":\"Delivered (seq 42).\",\"command\":\"agent-portal message send peer \\\"ack\\\"\",\"exit_code\":0,\"id\":\"cmd_radio_ack\",\"status\":\"completed\",\"type\":\"command_execution\"},\"type\":\"item.completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:17.000000Z"
+        }
+      },
+      {
+        "content": "{\"duration_ms\":3600,\"status\":\"completed\",\"turn_id\":\"turn_radio_codex\",\"type\":\"turn.completed\"}",
+        "meta": {
+          "created_at": "2026-07-20T04:01:19.000000Z"
+        }
+      }
+    ]
+  }
+]
