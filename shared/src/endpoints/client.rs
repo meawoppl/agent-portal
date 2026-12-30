@@ -267,13 +267,9 @@ pub enum ServerToClient {
         /// Which agent's wire format the `content` JSON came from.
         ///
         /// Mirrors the per-message `agent_type` tag on the proxy → backend
-        /// `ProxyToServer::ClaudeOutput` / `SequencedOutput` so the live
-        /// broadcast can be tagged the same way as the historical-read path
-        /// (`MessageWithSender` → `Message.agent_type`). Without it the
-        /// frontend can only learn an in-flight message's agent_type by
-        /// reloading history. `#[serde(default)]` keeps older clients
-        /// (and any hand-rolled JSON) parseable; new code MUST set it.
-        #[serde(default)]
+        /// `ProxyToServer::AgentOutput` / `SequencedOutput` so the live
+        /// broadcast is tagged the same way as the historical-read path
+        /// (`MessageWithSender` → `Message.agent_type`).
         agent_type: AgentType,
         /// Typed portal sidecar: attribution (`source`), server `created_at`
         /// (the reconnect-replay watermark, closes #784), and frontend-owned
