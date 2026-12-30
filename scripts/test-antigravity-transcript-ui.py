@@ -17,7 +17,7 @@ import asyncio
 import copy
 import json
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from playwright.async_api import async_playwright, expect
 
@@ -71,8 +71,8 @@ async def exercise(browser, base, device, name, shots):
 
     async def api(route):
         path = urlparse(route.request.url).path
-        if path == f'/api/sessions/{SESSION}/files/pull':
-            assert urlparse(route.request.url).query == 'path=option_b_laser_files.zip'
+        if (path == f'/api/sessions/{SESSION}/files/pull'
+                and parse_qs(urlparse(route.request.url).query).get('path') == ['option_b_laser_files.zip']):
             await route.fulfill(content_type='application/zip', body=b'fixture bytes')
             return
         if path == '/api/sessions':
