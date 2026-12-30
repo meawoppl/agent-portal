@@ -5,9 +5,8 @@ use std::time::{Duration, Instant};
 
 use claude_codes::ClaudeOutput;
 use shared::{AgentType, ProxyToServer};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::Mutex;
 use tracing::{debug, error, info, warn};
-use uuid::Uuid;
 
 use crate::agent::Agent;
 use crate::output_buffer::PendingOutputBuffer;
@@ -15,7 +14,7 @@ use crate::session::Session;
 
 use super::claude_frames::automated_user_echo_value;
 
-use super::git_metadata::{check_and_send_branch_update_if_branch_changed, GitMetadataState};
+use super::git_metadata::check_and_send_branch_update_if_branch_changed;
 use super::{
     ack_portal_input, emit_input_failure, emit_input_progress, format_duration, truncate,
     ConnectionResult, PortalInput, SharedWsWrite,
@@ -82,19 +81,19 @@ pub struct WiggumState {
 /// emitting the [`InputDeliveryStage`](shared::InputDeliveryStage) progress
 /// events (#939) along the way. Returns `Some(ConnectionResult)` to end the
 /// connection (agent exited), or `None` to continue the loop.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_wiggum_activation<A: Agent>(
-    ws_write: &SharedWsWrite,
-    session_id: Uuid,
-    working_directory: &str,
-    git_metadata: &GitMetadataState,
-    wiggum_state: &mut Option<WiggumState>,
-    reminder_pending: &std::sync::atomic::AtomicBool,
-    output_buffer: &Arc<Mutex<PendingOutputBuffer>>,
-    agent_type: AgentType,
+    state: &mut super::ConnectionState,
     claude_session: &mut Session<A>,
     wiggum_input: PortalInput,
 ) -> Option<ConnectionResult> {
+    let ws_write = &state.ws_write;
+    let session_id = state.session_id;
+    let working_directory = &state.working_directory;
+    let git_metadata = &state.git_metadata;
+    let wiggum_state = &mut state.wiggum_state;
+    let reminder_pending = &state.reminder_pending;
+    let output_buffer = &state.output_buffer;
+    let agent_type = state.agent_type;
     info!(
         "Wiggum mode activated with prompt: {}",
         truncate(&wiggum_input.text, 60)
@@ -229,20 +228,21 @@ pub(super) async fn handle_wiggum_activation<A: Agent>(
 }
 
 /// Handle a session event from session-lib, with wiggum loop support
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_session_event_with_wiggum<A: Agent>(
     event: Option<crate::SessionEvent>,
-    session_id: Uuid,
-    output_tx: &mpsc::UnboundedSender<serde_json::Value>,
-    ws_write: &SharedWsWrite,
-    connection_start: Instant,
-    wiggum_state: &mut Option<WiggumState>,
-    output_buffer: &Arc<Mutex<PendingOutputBuffer>>,
+    state: &mut super::ConnectionState,
     claude_session: &mut Session<A>,
-    agent_type: AgentType,
-    reminder_pending: &std::sync::atomic::AtomicBool,
 ) -> Option<ConnectionResult> {
     use crate::SessionEvent;
+
+    let session_id = state.session_id;
+    let output_tx = &state.output_tx;
+    let ws_write = &state.ws_write;
+    let connection_start = state.connection_start;
+    let wiggum_state = &mut state.wiggum_state;
+    let output_buffer = &state.output_buffer;
+    let agent_type = state.agent_type;
+    let reminder_pending = &state.reminder_pending;
 
     match event {
         Some(SessionEvent::RawOutput(ref value)) => {

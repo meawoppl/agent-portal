@@ -516,6 +516,22 @@ mod tests {
     }
 
     #[test]
+    fn model_list_change_is_session_neutral() {
+        // The picker uses CodexModel::known(), so there is no model/list cache to refresh.
+        let msg = ServerMessage::from_value(json!({
+            "method": "model/list/changed",
+            "params": { "modelProvider": "openai" }
+        }))
+        .unwrap();
+        assert!(matches!(
+            &msg,
+            ServerMessage::Notification(Notification::ModelListChanged(event))
+                if event.model_provider == "openai"
+        ));
+        assert_eq!(classify(msg), vec![AgentOutput::Noop]);
+    }
+
+    #[test]
     fn item_started_is_visible_item_event() {
         let notif: codex_codes::ItemStartedNotification = serde_json::from_value(json!({
             "item": { "type": "userMessage", "id": "i1", "content": [] },

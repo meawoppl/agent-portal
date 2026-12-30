@@ -66,7 +66,7 @@ impl SessionView {
                 self.claude_live_turn
                     .live_messages()
                     .flat_map(|live| {
-                        crate::components::message_renderer::render_live_assistant_parts(
+                        crate::components::renderers::message::render_live_assistant_parts(
                             live, masked, session_id,
                         )
                     })
@@ -76,13 +76,13 @@ impl SessionView {
         let claude_live_label = live_reply_group.and_then(|_| {
             self.claude_live_turn
                 .live_messages()
-                .find_map(crate::components::message_renderer::live_assistant_label)
+                .find_map(crate::components::renderers::message::live_assistant_label)
         });
         let unmatched_muse_tree = if ctx.props().session.agent_type == shared::AgentType::Muse
             && !self.muse_live_turn.events.is_empty()
             && live_muse_group.is_none()
         {
-            let mut tree = crate::components::muse_renderer::TaskTree::default();
+            let mut tree = crate::components::renderers::muse::TaskTree::default();
             for event in self.muse_live_turn.events.iter() {
                 tree.apply(event);
             }
@@ -137,10 +137,19 @@ impl SessionView {
                     // uniformly. `last_model` comes from turn metrics (all
                     // three agents emit them) with the live-turn overlay from
                     // the page, so it tracks mid-session model switches.
-                    if let Some(model) = ctx.props().session.last_model.as_deref() {
-                        <span class="session-model" title="Model this session last reported">
-                            { model }
-                        </span>
+                    if ctx.props().portal.is_linked() {
+                        if let Some(model) = ctx.props().session.last_model.as_deref() {
+                            <span class="session-model" title="Model this session last reported">
+                                { model }
+                            </span>
+                        }
+                    } else {
+                        <crate::components::SessionModelPicker
+                            key={ctx.props().session.id.to_string()}
+                            session_id={ctx.props().session.id}
+                            agent_type={ctx.props().session.agent_type}
+                            current={ctx.props().session.last_model.clone()}
+                        />
                     }
                     <span class="session-hostname">{ &ctx.props().session.hostname }</span>
                     <span class="session-path">{ &ctx.props().session.working_directory }</span>
@@ -266,7 +275,7 @@ impl SessionView {
                                 })}
                                 if live_reply_group.is_none() {
                                     { for self.claude_live_turn.live_messages().map(|live| {
-                                        crate::components::message_renderer::render_live_assistant(live, masked, session_id)
+                                        crate::components::renderers::message::render_live_assistant(live, masked, session_id)
                                     })}
                                 }
                                 { self.item_previews.view(session_id) }
@@ -276,7 +285,7 @@ impl SessionView {
                                             <span class="message-type-badge assistant">{ "Muse" }</span>
                                         </div>
                                         <div class="message-body">
-                                            { crate::components::muse_renderer::render_task_tree(&tree) }
+                                            { crate::components::renderers::muse::render_task_tree(&tree) }
                                         </div>
                                     </div>
                                 }

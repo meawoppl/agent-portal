@@ -169,6 +169,7 @@ pub mod tool_input_preview;
 pub mod user_messages;
 
 // Compact model-version extraction for the session-pill watermark
+pub mod model_args;
 pub mod model_version;
 pub use model_version::{compact_model_version, context_window_for};
 

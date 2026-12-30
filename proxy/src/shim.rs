@@ -150,16 +150,20 @@ pub async fn run_shim(config: ProxySessionConfig) -> Result<()> {
     // During resume replay, Claude re-emits all past user messages and VS Code needs them.
     let filtering_active = Arc::new(AtomicBool::new(!config.resume));
 
-    // Run the connection loop (reconnects automatically)
-    run_shim_loop(
-        &config,
-        claude_stdout,
+    let shared = ShimSharedState {
         claude_stdin,
         permissions,
         output_buffer,
         portal_text_tx,
+    };
+
+    // Run the connection loop (reconnects automatically)
+    run_shim_loop(
+        &config,
+        claude_stdout,
         portal_text_rx,
         filtering_active,
+        shared,
     )
     .await;
 
@@ -176,6 +180,14 @@ pub async fn run_shim(config: ProxySessionConfig) -> Result<()> {
     info!("Claude exited with code {}", code);
     drop(tool_reminders);
     std::process::exit(code);
+}
+
+/// Shared handles passed across the shim reconnect loop and per-connection task.
+struct ShimSharedState {
+    claude_stdin: Arc<Mutex<tokio::process::ChildStdin>>,
+    permissions: Arc<Mutex<PermissionTracker>>,
+    output_buffer: Arc<Mutex<PendingOutputBuffer>>,
+    portal_text_tx: mpsc::UnboundedSender<String>,
 }
 
 /// Spawn the claude binary with piped stdin/stdout/stderr.
@@ -220,17 +232,16 @@ fn spawn_claude(
 ///
 /// Reads claude's stdout and forwards to both our stdout and the portal backend.
 /// Reads our stdin and portal WebSocket input, forwards both to claude's stdin.
-#[allow(clippy::too_many_arguments)]
 async fn run_shim_loop(
     config: &ProxySessionConfig,
     claude_stdout: tokio::process::ChildStdout,
-    claude_stdin: Arc<Mutex<tokio::process::ChildStdin>>,
-    permissions: Arc<Mutex<PermissionTracker>>,
-    output_buffer: Arc<Mutex<PendingOutputBuffer>>,
-    portal_text_tx: mpsc::UnboundedSender<String>,
     portal_text_rx: mpsc::UnboundedReceiver<String>,
     filtering_active: Arc<AtomicBool>,
+    shared: ShimSharedState,
 ) {
+    let claude_stdin = &shared.claude_stdin;
+    let permissions = &shared.permissions;
+    let output_buffer = &shared.output_buffer;
     let mut backoff = Backoff::new();
     let mut first_connection = true;
     let mut claude_stdout_reader = BufReader::new(claude_stdout).lines();
@@ -579,10 +590,7 @@ async fn run_shim_loop(
             conn,
             &mut output_line_rx,
             &mut perm_request_rx,
-            claude_stdin.clone(),
-            permissions.clone(),
-            output_buffer.clone(),
-            portal_text_tx.clone(),
+            &shared,
             tunnel_data_grant,
         )
         .await;
@@ -662,18 +670,18 @@ enum ShimConnectionResult {
 }
 
 /// Run the message loop for a single WebSocket connection.
-#[allow(clippy::too_many_arguments)]
 async fn run_shim_connection(
     config: &ProxySessionConfig,
     conn: crate::session::NativeConnection,
     output_line_rx: &mut mpsc::UnboundedReceiver<(u64, serde_json::Value)>,
     perm_request_rx: &mut mpsc::UnboundedReceiver<ProxyToServer>,
-    claude_stdin: Arc<Mutex<tokio::process::ChildStdin>>,
-    permissions: Arc<Mutex<PermissionTracker>>,
-    output_buffer: Arc<Mutex<PendingOutputBuffer>>,
-    portal_text_tx: mpsc::UnboundedSender<String>,
+    shared: &ShimSharedState,
     tunnel_data_grant: Option<(String, shared::TunnelSizing)>,
 ) -> ShimConnectionResult {
+    let claude_stdin = &shared.claude_stdin;
+    let permissions = &shared.permissions;
+    let output_buffer = &shared.output_buffer;
+    let portal_text_tx = &shared.portal_text_tx;
     let (ws_write, ws_read) = conn.split();
     let ws_write: SharedWsWrite = Arc::new(Mutex::new(ws_write));
 
@@ -790,7 +798,11 @@ async fn run_shim_connection(
                         }
                     }
                     Some(WsEvent::FileDownloadRequest(request)) => {
-                        let response = read_download_file(&config.working_directory, &request).await;
+                        let response = session_lib::proxy_session::file_transfer::read_download_file(
+                            &config.working_directory,
+                            &request,
+                        )
+                        .await;
                         let msg = ProxyToServer::FileDownloadResponse(response);
                         let mut ws = ws_write.lock().await;
                         if let Err(e) = ws.send(msg).await {
@@ -849,83 +861,6 @@ where
     writer.write_all(line.as_bytes()).await?;
     writer.write_all(b"\n").await?;
     writer.flush().await
-}
-
-async fn read_download_file(
-    working_directory: &str,
-    request: &shared::FileDownloadRequestFields,
-) -> shared::FileDownloadResponseFields {
-    use base64::Engine;
-    use std::path::{Component, Path};
-
-    let fail = |error: &str| shared::FileDownloadResponseFields {
-        request_id: request.request_id,
-        success: false,
-        filename: None,
-        media_type: None,
-        size: None,
-        data_base64: None,
-        error: Some(error.to_string()),
-    };
-
-    let requested = Path::new(&request.path);
-    if requested.is_absolute()
-        || requested.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
-        return fail("invalid relative path");
-    }
-
-    let root = match tokio::fs::canonicalize(working_directory).await {
-        Ok(path) => path,
-        Err(_) => return fail("working directory is unavailable"),
-    };
-    let canonical = match tokio::fs::canonicalize(root.join(requested)).await {
-        Ok(path) => path,
-        Err(_) => return fail("file not found"),
-    };
-    if !canonical.starts_with(&root) {
-        return fail("path escapes working directory");
-    }
-
-    let metadata = match tokio::fs::metadata(&canonical).await {
-        Ok(metadata) => metadata,
-        Err(_) => return fail("file not found"),
-    };
-    if !metadata.is_file() {
-        return fail("path is not a file");
-    }
-    if metadata.len() > request.max_bytes {
-        return fail("file exceeds size limit");
-    }
-
-    let bytes = match tokio::fs::read(&canonical).await {
-        Ok(bytes) => bytes,
-        Err(_) => return fail("failed to read file"),
-    };
-    if bytes.len() as u64 > request.max_bytes {
-        return fail("file exceeds size limit");
-    }
-
-    let filename = canonical
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("download")
-        .to_string();
-
-    shared::FileDownloadResponseFields {
-        request_id: request.request_id,
-        success: true,
-        filename: Some(filename),
-        media_type: Some("application/octet-stream".to_string()),
-        size: Some(bytes.len() as u64),
-        data_base64: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
-        error: None,
-    }
 }
 
 /// Extract the text content from a user message echo.

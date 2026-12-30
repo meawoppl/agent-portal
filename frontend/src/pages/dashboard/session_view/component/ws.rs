@@ -33,7 +33,13 @@ impl SessionView {
                 )
                 .await
             {
-                last_message_time = data.messages.last().map(|m| m.created_at.clone());
+                // An empty page keeps the fallback cursor: subscribing with
+                // no watermark would replay the whole retained history.
+                last_message_time = data
+                    .messages
+                    .last()
+                    .map(|m| m.created_at.clone())
+                    .or(last_message_time);
 
                 link.send_message(SessionViewMsg::LoadHistory(
                     data.messages,
@@ -128,7 +134,7 @@ impl SessionView {
                 }
                 let fresh = self.persisted_rows.unseen_replay(messages);
                 let buffer = self.messages.edit();
-                buffer.extend(fresh);
+                merge_replay_by_time(buffer, fresh, |message| message.raw_iso());
                 deduplicate_secret_notices(buffer);
                 self.enforce_render_budget(ctx.props().session.agent_type);
                 // Set the reconnect-replay watermark to the server-assigned

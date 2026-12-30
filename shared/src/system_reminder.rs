@@ -32,6 +32,33 @@ const TASK_OPEN_TAG: &str = "<task-notification>";
 const TASK_CLOSE_TAG: &str = "</task-notification>";
 const BASE_PORTAL_INSTRUCTIONS_PREFIX: &str = "Agent Portal version ";
 
+/// Where the user recorded their voice, independent of the speech-to-text provider.
+#[derive(Clone, Copy)]
+pub enum VoiceSource {
+    Browser,
+    PebbleIndex,
+}
+
+const VOICE_WARNING: &str = "Voice input was transcribed automatically. If a word or name seems wrong in context, consider phonetic interpretations of the transcript.";
+
+impl VoiceSource {
+    /// Keep the agent-facing warning and the collapsed transcript title together.
+    pub fn prompt(self, text: &str) -> String {
+        let title = match self {
+            Self::Browser => "Voice transcription · Browser",
+            Self::PebbleIndex => "Voice transcription · Pebble Index",
+        };
+        format!("{text}\n\n{OPEN_TAG}{title}\n{VOICE_WARNING}{CLOSE_TAG}")
+    }
+}
+
+/// Read the title from the stored reminder so new origins render on replay
+/// without a renderer-specific list of supported devices.
+pub fn voice_transcription_title(body: &str) -> Option<&str> {
+    let (title, warning) = body.trim().split_once('\n')?;
+    (title.starts_with("Voice transcription · ") && warning == VOICE_WARNING).then_some(title)
+}
+
 /// Whether a reminder body is the Portal's base-instructions injection.
 ///
 /// Kept in `shared` so transcript renderers can distinguish this reminder

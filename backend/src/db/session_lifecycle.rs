@@ -45,7 +45,7 @@ pub(crate) fn lock_proxy_lifecycle(session_id: &Uuid) -> std::sync::MutexGuard<'
 /// `Replaced` is strictly terminal. `Inactive` is a legacy status that is
 /// never written as a target, though existing `Inactive` rows may still
 /// transition to `Active`, `Disconnected`, or `Replaced`.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn can_transition(from: SessionStatus, to: SessionStatus) -> bool {
     if from.is_terminal() {
         return false;

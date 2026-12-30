@@ -25,7 +25,7 @@ pub use session_manager::{
     PROXY_CHANNEL_CAPACITY, PROXY_LIVENESS_DEADLINE_SECS, WEB_CLIENT_CHANNEL_CAPACITY,
 };
 pub(crate) use session_manager::{
-    CompactionGate, CompactionPhase, EnqueueInput, LauncherRpcError, LauncherRpcKind,
+    CompactionGate, CompactionPhase, EnqueueInput, LauncherRpcError, LauncherRpcKind, StoredInput,
 };
 
 /// Hand off CPU-heavy work or legacy callers with borrowed state.

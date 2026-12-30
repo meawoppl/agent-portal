@@ -34,20 +34,18 @@ pub(super) struct SystemReminderBarProps {
 
 #[function_component(SystemReminderBar)]
 pub(super) fn system_reminder_bar(props: &SystemReminderBarProps) -> Html {
-    let title = system_reminder_title(&props.body);
+    let title = AttrValue::from(system_reminder_title(&props.body).to_owned());
     html! {
         <CollapsibleNoticeBar {title} body={props.body.clone()} />
     }
 }
 
-/// The session-start injection is the one reminder whose identity matters in
-/// the collapsed state: it contains the exact base instructions attached to
-/// the first prompt. Other machine-authored reminders keep the generic title.
-fn system_reminder_title(body: &str) -> &'static str {
+/// Keep the capture source visible even when the warning is collapsed.
+fn system_reminder_title(body: &str) -> &str {
     if shared::system_reminder::is_base_portal_instructions(body) {
         BASE_PORTAL_INSTRUCTIONS_TITLE
     } else {
-        "System reminder"
+        shared::system_reminder::voice_transcription_title(body).unwrap_or("System reminder")
     }
 }
 
@@ -128,6 +126,26 @@ mod tests {
             system_reminder_title("Voice input was transcribed automatically."),
             "System reminder"
         );
+    }
+
+    #[test]
+    fn voice_notices_show_the_capture_source_above_the_same_warning() {
+        use shared::system_reminder::{split_system_reminders, Segment, VoiceSource};
+        for (source, title) in [
+            (VoiceSource::Browser, "Voice transcription · Browser"),
+            (
+                VoiceSource::PebbleIndex,
+                "Voice transcription · Pebble Index",
+            ),
+        ] {
+            let segments = split_system_reminders(&source.prompt("Open the report"));
+            let [Segment::Text(text), Segment::Reminder(body)] = segments.as_slice() else {
+                panic!("expected a transcript followed by one reminder")
+            };
+            assert_eq!(text.trim(), "Open the report");
+            assert_eq!(system_reminder_title(body), title);
+            assert!(body.contains("consider phonetic interpretations"));
+        }
     }
 
     #[test]

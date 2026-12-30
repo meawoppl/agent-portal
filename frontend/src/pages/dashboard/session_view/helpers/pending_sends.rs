@@ -1,8 +1,8 @@
 //! Optimistic-send reconciliation.
 
 use super::activity::{extract_user_text, ActivityTag};
-use crate::components::message_renderer::types::ClaudeMessage;
-use crate::components::message_renderer::RenderedMessage;
+use crate::components::renderers::message::types::ClaudeMessage;
+use crate::components::renderers::message::RenderedMessage;
 
 /// Drain pending optimistic-send entries when the server confirms our input.
 ///
@@ -19,7 +19,7 @@ pub(crate) fn reconcile_pending_sends(
     tag: ActivityTag,
     output: &str,
 ) {
-    use crate::components::codex_renderer::CodexEvent;
+    use crate::components::renderers::codex::CodexEvent;
 
     if pending_sends.is_empty() {
         return;

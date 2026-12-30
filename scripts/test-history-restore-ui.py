@@ -6,24 +6,26 @@ Build frontend with trunk first, then run this from the repository root.
 No real backend, native agent, credentials, or conversation is used.
 """
 import asyncio
-import functools
-import http.server
 import json
-from pathlib import Path
-import sys
 import threading
 from urllib.parse import urlparse
 
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+from ui_harness import make_spa_handler, serve_dist
+
 USER = "00000000-0000-4000-8000-000000000001"
 HOST = "00000000-0000-4000-8000-000000000002"
 SOURCE = "00000000-0000-4000-8000-000000000003"
 RESTORED = "00000000-0000-5000-8000-000000000004"
 
+_BaseHandler = make_spa_handler(
+    spa_paths=("/history", "/dashboard"),
+    spa_prefixes=("/history/",),
+)
 
-class Handler(http.server.SimpleHTTPRequestHandler):
+
+class Handler(_BaseHandler):
     release_transcript = threading.Event()
 
     def serve_messages(self):
@@ -41,24 +43,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.release_transcript.wait(timeout=20)
         self.wfile.write(last[cut:])
 
-
     def do_GET(self):
         if self.path.endswith("/messages"):
             return self.serve_messages()
-        if urlparse(self.path).path in ("/history", "/dashboard") or urlparse(self.path).path.startswith("/history/"):
-            self.path = "/index.html"
         super().do_GET()
-
-    def log_message(self, *_args):
-        pass
 
 
 async def main():
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0), functools.partial(Handler, directory=str(ROOT))
-    )
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{server.server_port}"
     fixture = dict(owner=True, existing=None, capable=True, hosts=True, fail=True)
     posts = []
     manifest = dict(
@@ -105,7 +96,7 @@ async def main():
                                            result=dict(Ok=dict(operation="launchers", data=hosts)))))
         route.on_message(receive)
 
-    try:
+    with serve_dist(handler_cls=Handler) as base:
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(headless=True)
             page = await browser.new_page(viewport=dict(width=1280, height=1000))
@@ -173,8 +164,6 @@ async def main():
             assert not errors, errors
             await browser.close()
             print("History UI: navigation, native failure, context retry, focus, host gates, owner gate, existing-session link, desktop/mobile passed")
-    finally:
-        server.shutdown()
 
 
 if __name__ == "__main__":

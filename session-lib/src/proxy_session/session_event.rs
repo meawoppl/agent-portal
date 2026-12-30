@@ -201,19 +201,7 @@ pub(super) async fn handle_next_event<A: Agent>(
         DispatchResult::Unhandled(event) => event,
     };
 
-    handle_session_event_with_wiggum(
-        event,
-        state.session_id,
-        &state.output_tx,
-        &state.ws_write,
-        state.connection_start,
-        &mut state.wiggum_state,
-        &state.output_buffer,
-        claude_session,
-        state.agent_type,
-        &state.reminder_pending,
-    )
-    .await
+    handle_session_event_with_wiggum(event, state, claude_session).await
 }
 
 #[cfg(test)]
