@@ -150,16 +150,20 @@ pub async fn run_shim(config: ProxySessionConfig) -> Result<()> {
     // During resume replay, Claude re-emits all past user messages and VS Code needs them.
     let filtering_active = Arc::new(AtomicBool::new(!config.resume));
 
-    // Run the connection loop (reconnects automatically)
-    run_shim_loop(
-        &config,
-        claude_stdout,
+    let shared = ShimSharedState {
         claude_stdin,
         permissions,
         output_buffer,
         portal_text_tx,
+    };
+
+    // Run the connection loop (reconnects automatically)
+    run_shim_loop(
+        &config,
+        claude_stdout,
         portal_text_rx,
         filtering_active,
+        shared,
     )
     .await;
 
@@ -176,6 +180,14 @@ pub async fn run_shim(config: ProxySessionConfig) -> Result<()> {
     info!("Claude exited with code {}", code);
     drop(tool_reminders);
     std::process::exit(code);
+}
+
+/// Shared handles passed across the shim reconnect loop and per-connection task.
+struct ShimSharedState {
+    claude_stdin: Arc<Mutex<tokio::process::ChildStdin>>,
+    permissions: Arc<Mutex<PermissionTracker>>,
+    output_buffer: Arc<Mutex<PendingOutputBuffer>>,
+    portal_text_tx: mpsc::UnboundedSender<String>,
 }
 
 /// Spawn the claude binary with piped stdin/stdout/stderr.
@@ -220,17 +232,16 @@ fn spawn_claude(
 ///
 /// Reads claude's stdout and forwards to both our stdout and the portal backend.
 /// Reads our stdin and portal WebSocket input, forwards both to claude's stdin.
-#[allow(clippy::too_many_arguments)]
 async fn run_shim_loop(
     config: &ProxySessionConfig,
     claude_stdout: tokio::process::ChildStdout,
-    claude_stdin: Arc<Mutex<tokio::process::ChildStdin>>,
-    permissions: Arc<Mutex<PermissionTracker>>,
-    output_buffer: Arc<Mutex<PendingOutputBuffer>>,
-    portal_text_tx: mpsc::UnboundedSender<String>,
     portal_text_rx: mpsc::UnboundedReceiver<String>,
     filtering_active: Arc<AtomicBool>,
+    shared: ShimSharedState,
 ) {
+    let claude_stdin = &shared.claude_stdin;
+    let permissions = &shared.permissions;
+    let output_buffer = &shared.output_buffer;
     let mut backoff = Backoff::new();
     let mut first_connection = true;
     let mut claude_stdout_reader = BufReader::new(claude_stdout).lines();
@@ -579,10 +590,7 @@ async fn run_shim_loop(
             conn,
             &mut output_line_rx,
             &mut perm_request_rx,
-            claude_stdin.clone(),
-            permissions.clone(),
-            output_buffer.clone(),
-            portal_text_tx.clone(),
+            &shared,
             tunnel_data_grant,
         )
         .await;
@@ -662,18 +670,18 @@ enum ShimConnectionResult {
 }
 
 /// Run the message loop for a single WebSocket connection.
-#[allow(clippy::too_many_arguments)]
 async fn run_shim_connection(
     config: &ProxySessionConfig,
     conn: crate::session::NativeConnection,
     output_line_rx: &mut mpsc::UnboundedReceiver<(u64, serde_json::Value)>,
     perm_request_rx: &mut mpsc::UnboundedReceiver<ProxyToServer>,
-    claude_stdin: Arc<Mutex<tokio::process::ChildStdin>>,
-    permissions: Arc<Mutex<PermissionTracker>>,
-    output_buffer: Arc<Mutex<PendingOutputBuffer>>,
-    portal_text_tx: mpsc::UnboundedSender<String>,
+    shared: &ShimSharedState,
     tunnel_data_grant: Option<(String, shared::TunnelSizing)>,
 ) -> ShimConnectionResult {
+    let claude_stdin = &shared.claude_stdin;
+    let permissions = &shared.permissions;
+    let output_buffer = &shared.output_buffer;
+    let portal_text_tx = &shared.portal_text_tx;
     let (ws_write, ws_read) = conn.split();
     let ws_write: SharedWsWrite = Arc::new(Mutex::new(ws_write));
 

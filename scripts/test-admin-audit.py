@@ -1,22 +1,13 @@
 #!/usr/bin/env python3
 """Real WASM smoke test of the admin audit tab with synthetic API fixtures."""
 import asyncio
-import functools
-import http.server
 import json
-import os
-import threading
-from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import REPO_ROOT as ROOT, chromium_launch_kwargs, serve_dist
+
 USER = '11111111-1111-4111-8111-111111111111'
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path == '/admin': self.path = '/index.html'
-        super().do_GET()
-    def log_message(self, *_): pass
 
 def event(i, category, name, outcome):
     return dict(id=f'00000000-0000-4000-8000-{i:012}', occurred_at='2026-11-13T03:00:00.000000Z', category=category,
@@ -69,13 +60,10 @@ async def exercise(browser, base, width):
     await context.close()
 
 async def main():
-    server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(ROOT/'frontend/dist')))
-    threading.Thread(target=server.serve_forever,daemon=True).start()
-    try:
+    with serve_dist(spa_paths=('/admin',)) as base:
         async with async_playwright() as p:
-            browser=await p.chromium.launch(headless=True, executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
-            for width in (1280,390): await exercise(browser,f'http://127.0.0.1:{server.server_port}',width)
+            browser=await p.chromium.launch(**chromium_launch_kwargs(headless=True))
+            for width in (1280,390): await exercise(browser,base,width)
             await browser.close()
-    finally: server.shutdown()
     print('Audit tab: desktop/mobile filters, cursor pagination, details, and layout passed')
 if __name__ == '__main__': asyncio.run(main())

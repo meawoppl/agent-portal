@@ -600,6 +600,525 @@ impl ClaudeIoState {
     }
 }
 
+struct ClaudeIoRuntime {
+    session_id: Uuid,
+    client: ClaudeAsyncClient,
+    stderr_reader: Option<tokio::io::BufReader<tokio::process::ChildStderr>>,
+    event_tx: mpsc::UnboundedSender<IoEvent>,
+    /// Rate-limit retry machine + stdin-echo-drop bookkeeping (issue #917).
+    state: ClaudeIoState,
+    /// Per-turn performance metrics tracker.
+    turn_tracker: TurnTracker,
+    cost_tracker: shared::claude_cost::ClaudeTurnCostTracker,
+    effort_controller: crate::effort::EffortController,
+    /// Model observed from `System(Init)` and assistant frames.
+    current_model: Option<String>,
+    /// Context-occupancy anchor (#1517): tokens from the last real assistant usage.
+    context_anchor_tokens: Option<i64>,
+    /// Message id the anchor came from, so streamed chunks sharing an id don't re-anchor.
+    context_anchor_msg_id: Option<String>,
+    current_service_tier: Option<String>,
+    /// Session-lifetime subagent (`Task`) usage rollup (claude-codes 2.1.160, #1275).
+    subagent_rollup: claude_codes::SubagentUsageRollup,
+    subagent_tokens_at_turn_start: i64,
+    saw_user_input: bool,
+}
+
+impl ClaudeIoRuntime {
+    fn new(
+        session_id: Uuid,
+        resume: bool,
+        mut client: ClaudeAsyncClient,
+        event_tx: mpsc::UnboundedSender<IoEvent>,
+    ) -> Self {
+        let stderr_reader = client.take_stderr();
+        Self {
+            session_id,
+            client,
+            stderr_reader,
+            event_tx,
+            state: ClaudeIoState::default(),
+            turn_tracker: TurnTracker::new(session_id),
+            cost_tracker: shared::claude_cost::ClaudeTurnCostTracker::default(),
+            effort_controller: crate::effort::EffortController::default(),
+            current_model: None,
+            context_anchor_tokens: None,
+            context_anchor_msg_id: None,
+            current_service_tier: None,
+            subagent_rollup: claude_codes::SubagentUsageRollup::default(),
+            subagent_tokens_at_turn_start: 0,
+            saw_user_input: resume,
+        }
+    }
+
+    async fn run(&mut self, command_rx: &mut mpsc::UnboundedReceiver<IoCommand>) {
+        loop {
+            let effort_deadline = self.effort_controller.deadline();
+            tokio::select! {
+                _ = async {
+                    if let Some(deadline) = effort_deadline {
+                        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    self.handle_effort_timeout();
+                }
+                // Handle incoming commands (input to send to Claude).
+                Some(cmd) = command_rx.recv() => {
+                    if !self.handle_command(cmd, false).await {
+                        break;
+                    }
+                }
+                // Read output from Claude.
+                result = self.client.receive() => {
+                    match result {
+                        Ok(output) => {
+                            if !self.handle_output(output, command_rx).await {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            if !self.handle_receive_error(error).await {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_effort_timeout(&mut self) {
+        let reason = "Claude did not acknowledge the effort change. The prompt was not sent; retry with Auto or restart the session.";
+        if self.effort_controller.cancel(reason) {
+            let _ = self.event_tx.send(IoEvent::RawOutput(
+                PortalMessage::text(reason.to_string()).to_json(),
+            ));
+        }
+    }
+
+    /// Execute an inbound [`IoCommand`]. Returns `false` if the loop should exit.
+    async fn handle_command(&mut self, cmd: IoCommand, during_retry_backoff: bool) -> bool {
+        let result = match cmd {
+            IoCommand::UserInput {
+                text,
+                reasoning_effort,
+                delivered,
+                display_event,
+            } => {
+                // Each fresh user input gets its own retry budget.
+                self.state.reset_turn_retry_state();
+                let r = prepare_claude_user_input(
+                    ClaudeUserInputSend {
+                        client: &mut self.client,
+                        session_id: self.session_id,
+                        text,
+                        delivered,
+                        display_event,
+                        event_tx: &self.event_tx,
+                        pending_echo_drops: &mut self.state.pending_echo_drops,
+                        synthesize_visible_echo: true,
+                    },
+                    reasoning_effort,
+                    &mut self.effort_controller,
+                )
+                .await;
+                if let Ok(Some(input)) = &r {
+                    self.saw_user_input = true;
+                    self.subagent_tokens_at_turn_start =
+                        self.subagent_rollup.subagent_tokens as i64;
+                    self.turn_tracker.start(Instant::now(), Utc::now());
+                    self.state.set_last_input(input.clone());
+                }
+                r.map(|_| ())
+            }
+            IoCommand::Permission {
+                request_id,
+                decision,
+            } => {
+                let response = claude_control_response(&request_id, decision);
+                self.client.send_control_response(response).await
+            }
+            IoCommand::Interrupt => {
+                if during_retry_backoff {
+                    // Interrupt while waiting to retry a rate-limited turn:
+                    // abandon the retry and cancel.
+                    self.state.reset_turn_retry_state();
+                } else {
+                    self.effort_controller
+                        .cancel("Input cancelled before its effort setting was acknowledged.");
+                }
+                // Cancel claude's in-flight turn. Sent as a wrapped
+                // `control_request` (see `interrupt_input`); a no-op on the
+                // CLI side when no turn is active.
+                self.client.send(&interrupt_input()).await.map(|_| ())
+            }
+            IoCommand::Shutdown { completed } => {
+                let _ = completed.send(());
+                return false;
+            }
+        };
+        if let Err(e) = result {
+            let _ = self
+                .event_tx
+                .send(IoEvent::Error(SessionError::Agent(e.to_string())));
+        }
+        true
+    }
+
+    async fn handle_effort_ack(
+        &mut self,
+        acknowledgement: Result<crate::effort::UserInput, String>,
+    ) {
+        match acknowledgement {
+            Ok(input) => {
+                self.saw_user_input = true;
+                self.subagent_tokens_at_turn_start = self.subagent_rollup.subagent_tokens as i64;
+                self.turn_tracker.start(Instant::now(), Utc::now());
+                let sent = send_claude_user_input(ClaudeUserInputSend {
+                    client: &mut self.client,
+                    session_id: self.session_id,
+                    text: input.text,
+                    delivered: input.delivered,
+                    display_event: input.display_event,
+                    event_tx: &self.event_tx,
+                    pending_echo_drops: &mut self.state.pending_echo_drops,
+                    synthesize_visible_echo: true,
+                })
+                .await;
+                match sent {
+                    Ok(input) => self.state.set_last_input(input),
+                    Err(error) => {
+                        let _ = self
+                            .event_tx
+                            .send(IoEvent::Error(SessionError::Agent(error.to_string())));
+                    }
+                }
+            }
+            Err(reason) => {
+                let _ = self
+                    .event_tx
+                    .send(IoEvent::RawOutput(PortalMessage::text(reason).to_json()));
+            }
+        }
+    }
+
+    fn observe_output(&mut self, output: &ClaudeOutput) {
+        // Feed every frame to the subagent rollup (cheap no-op for non-Task
+        // frames; agentId-deduped).
+        self.subagent_rollup.observe(output);
+        match output {
+            ClaudeOutput::System(sys) => {
+                // Init frames carry the model name — latch it so we can stamp
+                // the turn metrics.
+                if let Some(init) = sys.as_init() {
+                    if init.model.is_some() {
+                        self.current_model = init.model.clone();
+                    }
+                }
+            }
+            ClaudeOutput::Assistant(asst) => {
+                if self.turn_tracker.is_running() {
+                    self.turn_tracker.record_content_frame(Instant::now());
+                }
+                if is_reportable_model(&asst.message.model) {
+                    self.current_model = Some(asst.message.model.clone());
+                }
+                if let Some(usage) = &asst.message.usage {
+                    if let Some(tier) = &usage.service_tier {
+                        self.current_service_tier = Some(tier.clone());
+                    }
+                    // Re-anchor context occupancy on this frame unless it
+                    // repeats the current message id or is CLI-injected.
+                    let id = asst.message.id.as_str();
+                    let same_group = self.context_anchor_msg_id.as_deref() == Some(id);
+                    if !same_group && can_anchor_context(asst) {
+                        self.context_anchor_msg_id = Some(id.to_string());
+                        self.context_anchor_tokens = Some(context_snapshot_tokens(usage));
+                    }
+                }
+                for block in &asst.message.content {
+                    if matches!(
+                        block,
+                        ContentBlock::ToolUse(_)
+                            | ContentBlock::ServerToolUse(_)
+                            | ContentBlock::McpToolUse(_)
+                    ) {
+                        self.turn_tracker.record_tool_call();
+                    }
+                }
+                if let Some((reset_at, source_message)) = assistant_usage_limit(asst) {
+                    self.state.note_session_limit(reset_at, source_message);
+                }
+                // Account limits wait for their exact reset; they must not
+                // enter the short upstream-429 retry loop.
+                if !matches!(
+                    asst.api_error.as_deref(),
+                    Some("usage_limit_reached" | "model_requires_usage_credits")
+                ) {
+                    for block in &asst.message.content {
+                        if let ContentBlock::Text(text) = block {
+                            if text.text.starts_with(RATE_LIMIT_TEXT_PREFIX) {
+                                self.state.note_rate_limited_turn();
+                            }
+                        }
+                    }
+                }
+            }
+            ClaudeOutput::Result(r) if !r.is_error => {
+                // Successful turn — clear consecutive-failure state.
+                self.state.reset_turn_retry_state();
+            }
+            _ => {}
+        }
+    }
+
+    fn finalize_turn_metrics(&mut self, r: &claude_codes::io::ResultMessage) {
+        self.state.clear_stale_echo_markers();
+        let usage = r.usage.as_ref();
+        let model = self.current_model.clone();
+        // `model_usage` is the CLI-resolved, provider-aware source of truth for
+        // the window that actually served this turn (#1529/#1533).
+        let model_context_window =
+            reported_model_context_window(r.model_usage.as_ref(), model.as_deref());
+        let outcome = TurnOutcome {
+            agent_type: shared::AgentType::Claude,
+            model,
+            service_tier: self.current_service_tier.clone().or_else(|| {
+                usage
+                    .map(|u| u.service_tier.clone())
+                    .filter(|s| shared::strings::is_non_empty(s))
+            }),
+            input_tokens: usage.map(|u| u.input_tokens as i64).unwrap_or(0),
+            output_tokens: usage.map(|u| u.output_tokens as i64).unwrap_or(0),
+            cache_creation_tokens: usage
+                .map(|u| u.cache_creation_input_tokens as i64)
+                .unwrap_or(0),
+            cache_read_tokens: usage.map(|u| u.cache_read_input_tokens as i64).unwrap_or(0),
+            thinking_tokens: result_thinking_tokens(usage),
+            // Per-request occupancy snapshot (#1517), not the roll-up in the
+            // token fields above.
+            context_snapshot_tokens: self.context_anchor_tokens,
+            // Subagent (`Task`) tokens attributed to THIS turn (#1275).
+            subagent_tokens: (self.subagent_rollup.subagent_tokens as i64)
+                .saturating_sub(self.subagent_tokens_at_turn_start),
+            stop_reason: r.stop_reason.clone(),
+            is_error: r.is_error,
+            total_cost_usd: self.cost_tracker.observe(r),
+            model_context_window,
+        };
+        if let Some(metrics) = self
+            .turn_tracker
+            .finalize(Instant::now(), Utc::now(), outcome)
+        {
+            if metrics.has_known_model() {
+                let _ = self
+                    .event_tx
+                    .send(IoEvent::TurnMetricsReady(Box::new(metrics)));
+            } else {
+                tracing::warn!(
+                    "Claude result completed without model metadata for session {}; dropping turn metrics",
+                    self.session_id
+                );
+            }
+        }
+    }
+
+    async fn handle_rate_limit_retry(
+        &mut self,
+        command_rx: &mut mpsc::UnboundedReceiver<IoCommand>,
+    ) -> bool {
+        // Advance the retry machine on the rate-limited error terminator;
+        // the loop executes the resulting effect.
+        let (input, delay_secs, attempt, max) = match self.state.on_rate_limit_terminator() {
+            RateLimitDecision::NoInput => return true,
+            RateLimitDecision::GiveUp { attempts } => {
+                let _ = self.event_tx.send(IoEvent::RawOutput(
+                    PortalMessage::text(format!(
+                        "Rate-limited by upstream API {} times in a row \u{2014} not retrying. Send your message again to try once more.",
+                        attempts
+                    ))
+                    .to_json(),
+                ));
+                return true;
+            }
+            RateLimitDecision::Retry {
+                input,
+                exp_cap,
+                attempt,
+                max,
+            } => {
+                let delay_secs = {
+                    let mut rng = rand::thread_rng();
+                    rng.gen_range(0.0..=exp_cap as f64)
+                };
+                (input, delay_secs, attempt, max)
+            }
+        };
+        let _ = self.event_tx.send(IoEvent::RawOutput(
+            PortalMessage::text(format!(
+                "Rate-limited by upstream API. Retrying in {:.1}s (attempt {}/{}).",
+                delay_secs, attempt, max
+            ))
+            .to_json(),
+        ));
+
+        // Wait for the backoff window, but let a new user input cancel the
+        // retry and run normally.
+        let sleep = tokio::time::sleep(Duration::from_secs_f64(delay_secs));
+        tokio::pin!(sleep);
+        tokio::select! {
+            _ = &mut sleep => {
+                // Auto-retry of the same user input — fresh turn from a
+                // metrics standpoint, tagged with a stream-restart count.
+                self.subagent_tokens_at_turn_start = self.subagent_rollup.subagent_tokens as i64;
+                self.turn_tracker.start(Instant::now(), Utc::now());
+                self.turn_tracker.record_stream_restart();
+                if let Err(e) = self.client.send(&input).await {
+                    let _ = self.event_tx.send(IoEvent::Error(
+                        SessionError::Agent(e.to_string()),
+                    ));
+                } else if let Some(expected_text) = plain_input_text(&input) {
+                    self.state.push_echo_drop(expected_text);
+                }
+                true
+            }
+            Some(cmd) = command_rx.recv() => {
+                self.handle_command(cmd, true).await
+            }
+        }
+    }
+
+    async fn handle_output(
+        &mut self,
+        output: ClaudeOutput,
+        command_rx: &mut mpsc::UnboundedReceiver<IoCommand>,
+    ) -> bool {
+        if let Some(acknowledgement) = self.effort_controller.acknowledge(&output) {
+            self.handle_effort_ack(acknowledgement).await;
+            return true;
+        }
+        if !self.saw_user_input && should_drop_fresh_start_output(&output) {
+            tracing::warn!(
+                "Dropping Claude output before first user input for fresh session {}: {}",
+                self.session_id,
+                output.message_type()
+            );
+            if should_interrupt_fresh_start_output(&output) {
+                if let Err(error) = self.client.send(&interrupt_input()).await {
+                    tracing::warn!(
+                        "Failed to interrupt Claude after pre-input output for fresh session {}: {}",
+                        self.session_id,
+                        error
+                    );
+                }
+            }
+            return true;
+        }
+
+        if self.state.should_drop_user_echo(&output) {
+            return true;
+        }
+
+        self.observe_output(&output);
+
+        // Finalize the per-turn metrics on the terminator before auto-retry so
+        // the metrics row reflects this turn, not the eventual retried turn.
+        if let ClaudeOutput::Result(ref r) = output {
+            self.finalize_turn_metrics(r);
+        }
+
+        let terminator_is_error = matches!(&output, ClaudeOutput::Result(r) if r.is_error);
+        let is_rate_limit_terminator = terminator_is_error
+            && self.state.current_turn_was_rate_limited()
+            && self.effort_controller.deadline().is_none();
+        let is_session_limit_terminator =
+            terminator_is_error && self.state.has_pending_session_limit();
+
+        // Classify the frame into neutral decisions here (the boundary that
+        // keeps `Session` free of `ClaudeOutput`) and forward each.
+        let mut value = effort_capable_output(&output);
+        if is_rate_limit_terminator || is_session_limit_terminator {
+            if let Some(object) = value.as_object_mut() {
+                object.insert(shared::CLAUDE_RESULT_WILL_RETRY.into(), true.into());
+            }
+        }
+        let mut classifier = ClaudeAdapter;
+        for decision in classifier.classify(value) {
+            if self.event_tx.send(IoEvent::Classified(decision)).is_err() {
+                // Receiver dropped, session ended.
+                return false;
+            }
+        }
+
+        if is_session_limit_terminator {
+            if let Some((reset_at, source_message)) = self.state.take_session_limit() {
+                let _ = self.event_tx.send(IoEvent::SessionLimitReached {
+                    session_id: self.session_id,
+                    reset_at,
+                    source_message,
+                    prompt: USAGE_LIMIT_CONTINUE_PROMPT.to_string(),
+                });
+            }
+        }
+
+        if !is_rate_limit_terminator {
+            return true;
+        }
+
+        self.handle_rate_limit_retry(command_rx).await
+    }
+
+    async fn handle_receive_error(&mut self, e: claude_codes::Error) -> bool {
+        // Deserialization errors are non-fatal: the CLI sent a message we don't
+        // understand yet. Wrap in a portal message so the frontend renders it
+        // cleanly, and keep the session alive.
+        if let claude_codes::Error::Deserialization(ref parse_err) = e {
+            tracing::warn!(
+                "Unparsable message from CLI (session continues): {}",
+                parse_err.error_message
+            );
+
+            let raw_display = parse_err
+                .raw_json
+                .as_ref()
+                .and_then(|v| serde_json::to_string_pretty(v).ok())
+                .unwrap_or_else(|| parse_err.error_message.clone());
+
+            let portal_json = PortalMessage::text(format!(
+                "Received an unrecognized message from the agent CLI. \
+                The session will continue normally.\n\n\
+                {}\n\n\
+                If you believe this is a bug, please report it at:\n\
+                https://github.com/meawoppl/rust-code-agent-sdks/issues",
+                raw_display
+            ))
+            .to_json();
+            let _ = self.event_tx.send(IoEvent::RawOutput(portal_json));
+            return true;
+        }
+
+        let err_str = e.to_string();
+        if err_str.contains("exit")
+            || err_str.contains("terminated")
+            || matches!(e, claude_codes::Error::ConnectionClosed)
+        {
+            let _ = self.event_tx.send(IoEvent::Exited { code: 1 });
+            return false;
+        }
+
+        // Try to read stderr for more context.
+        let stderr_output = read_stderr(&mut self.stderr_reader).await;
+        let enriched_error = if let Some(stderr) = stderr_output {
+            SessionError::CommunicationError(format!("{}\nClaude stderr: {}", e, stderr))
+        } else {
+            SessionError::Agent(e.to_string())
+        };
+        self.event_tx.send(IoEvent::Error(enriched_error)).is_ok()
+    }
+}
+
 /// Background task that owns the Claude process and handles all I/O.
 ///
 /// This task:
@@ -611,554 +1130,12 @@ impl ClaudeIoState {
 pub(crate) async fn claude_io_task(
     session_id: Uuid,
     resume: bool,
-    mut client: ClaudeAsyncClient,
+    client: ClaudeAsyncClient,
     mut command_rx: mpsc::UnboundedReceiver<IoCommand>,
     event_tx: mpsc::UnboundedSender<IoEvent>,
 ) {
-    // Take stderr so we can read it if Claude exits unexpectedly.
-    let mut stderr_reader = client.take_stderr();
-
-    // Rate-limit retry machine + stdin-echo-drop bookkeeping, gathered into a
-    // state struct with pure transition methods (issue #917).
-    let mut state = ClaudeIoState::default();
-
-    // Per-turn performance metrics tracker. `start`ed on each user input,
-    // `record_content_frame`d on assistant/text frames, finalized on
-    // `ClaudeOutput::Result`. See `session_lib::turn_tracker`.
-    let mut turn_tracker = TurnTracker::new(session_id);
-    let mut cost_tracker = shared::claude_cost::ClaudeTurnCostTracker::default();
-    let mut effort_controller = crate::effort::EffortController::default();
-    // Model + service tier observed for the current turn. Picked up from
-    // `ClaudeOutput::System(Init)` (issued at session start) and the
-    // assistant message's `model` field (per-message); the tracker doesn't
-    // know either on its own.
-    let mut current_model: Option<String> = None;
-    // Context-occupancy anchor (#1517): tokens from the LAST real assistant
-    // usage, which is a per-API-call snapshot. Deliberately not the Result
-    // frame's usage — that is an accumulated roll-up across the turn's
-    // iterations (the CLI sums usage field-by-field in `vTo`), so its
-    // cache_read re-counts nearly the whole context once per tool call and a
-    // tool-heavy turn reads many times over the window.
-    let mut context_anchor_tokens: Option<i64> = None;
-    // Message id the anchor came from, so streamed chunks sharing an id don't
-    // re-anchor: the CLI takes the first chunk of a group (`e1d` de-dupes on
-    // `message.id`).
-    let mut context_anchor_msg_id: Option<String> = None;
-    let mut current_service_tier: Option<String> = None;
-    // Session-lifetime subagent (`Task`) usage rollup (claude-codes 2.1.160,
-    // #1275). Unlike the hand-rolled per-turn sum it replaces, the rollup
-    // dedupes Task results by agentId — so frames replayed on resume can
-    // never double-count. Per-turn attribution is total-at-finalize minus
-    // total-at-turn-start; resume-replayed results that arrive BEFORE the
-    // first turn starts land outside every turn window.
-    let mut subagent_rollup = claude_codes::SubagentUsageRollup::default();
-    let mut subagent_tokens_at_turn_start: i64 = 0;
-    let mut saw_user_input = resume;
-
-    loop {
-        let effort_deadline = effort_controller.deadline();
-        tokio::select! {
-            _ = async {
-                if let Some(deadline) = effort_deadline {
-                    tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
-                } else { std::future::pending::<()>().await; }
-            } => {
-                let reason = "Claude did not acknowledge the effort change. The prompt was not sent; retry with Auto or restart the session.";
-                if effort_controller.cancel(reason) {
-                    let _ = event_tx.send(IoEvent::RawOutput(PortalMessage::text(reason.to_string()).to_json()));
-                }
-            }
-            // Handle incoming commands (input to send to Claude).
-            Some(cmd) = command_rx.recv() => {
-                let result = match cmd {
-                    IoCommand::UserInput {
-                        text,
-                        reasoning_effort,
-                        delivered,
-                        display_event,
-                    } => {
-                        // Each fresh user input gets its own retry budget.
-                        state.reset_turn_retry_state();
-                        let r = prepare_claude_user_input(ClaudeUserInputSend {
-                            client: &mut client,
-                            session_id,
-                            text,
-                            delivered,
-                            display_event,
-                            event_tx: &event_tx,
-                            pending_echo_drops: &mut state.pending_echo_drops,
-                            synthesize_visible_echo: true,
-                        }, reasoning_effort, &mut effort_controller)
-                        .await;
-                        if let Ok(Some(input)) = &r {
-                            saw_user_input = true;
-                            subagent_tokens_at_turn_start = subagent_rollup.subagent_tokens as i64;
-                            turn_tracker.start(Instant::now(), chrono::Utc::now());
-                            state.set_last_input(input.clone());
-                        }
-                        r.map(|_| ())
-                    }
-                    IoCommand::Permission {
-                        request_id,
-                        decision,
-                    } => {
-                        let response = claude_control_response(&request_id, decision);
-                        client.send_control_response(response).await
-                    }
-                    IoCommand::Interrupt => {
-                        effort_controller.cancel("Input cancelled before its effort setting was acknowledged.");
-                        // Cancel claude's in-flight turn. Sent as a wrapped
-                        // `control_request` (see `interrupt_input`); a no-op on
-                        // the CLI side when no turn is active.
-                        client.send(&interrupt_input()).await.map(|_| ())
-                    }
-                    IoCommand::Shutdown { completed } => {
-                        let _ = completed.send(());
-                        break;
-                    }
-                };
-                if let Err(e) = result {
-                    let _ = event_tx.send(IoEvent::Error(SessionError::Agent(e.to_string())));
-                }
-            }
-
-            // Read output from Claude.
-            result = client.receive() => {
-                match result {
-                    Ok(output) => {
-                        if let Some(acknowledgement) = effort_controller.acknowledge(&output) {
-                            match acknowledgement {
-                                Ok(input) => {
-                                    saw_user_input = true;
-                                    subagent_tokens_at_turn_start = subagent_rollup.subagent_tokens as i64;
-                                    turn_tracker.start(Instant::now(), chrono::Utc::now());
-                                    let sent = send_claude_user_input(ClaudeUserInputSend {
-                                        client: &mut client, session_id, text: input.text,
-                                        delivered: input.delivered, display_event: input.display_event,
-                                        event_tx: &event_tx, pending_echo_drops: &mut state.pending_echo_drops,
-                                        synthesize_visible_echo: true,
-                                    }).await;
-                                    match sent {
-                                        Ok(input) => state.set_last_input(input),
-                                        Err(error) => { let _ = event_tx.send(IoEvent::Error(SessionError::Agent(error.to_string()))); }
-                                    }
-                                }
-                                Err(reason) => { let _ = event_tx.send(IoEvent::RawOutput(PortalMessage::text(reason).to_json())); }
-                            }
-                            continue;
-                        }
-                        if !saw_user_input && should_drop_fresh_start_output(&output) {
-                            tracing::warn!(
-                                "Dropping Claude output before first user input for fresh session {}: {}",
-                                session_id,
-                                output.message_type()
-                            );
-                            if should_interrupt_fresh_start_output(&output) {
-                                if let Err(error) = client.send(&interrupt_input()).await {
-                                    tracing::warn!(
-                                        "Failed to interrupt Claude after pre-input output for fresh session {}: {}",
-                                        session_id,
-                                        error
-                                    );
-                                }
-                            }
-                            continue;
-                        }
-
-                        if state.should_drop_user_echo(&output) {
-                            continue;
-                        }
-
-                        // Feed every frame to the subagent rollup (cheap
-                        // no-op for non-Task-result frames; agentId-deduped).
-                        subagent_rollup.observe(&output);
-                        // Classify the frame before forwarding so we can
-                        // decide whether the turn's terminator triggers an
-                        // auto-retry, and feed the per-turn metrics tracker.
-                        match &output {
-                            ClaudeOutput::System(sys) => {
-                                // Init frames carry the model name — latch
-                                // it so we can stamp the turn metrics.
-                                if let Some(init) = sys.as_init() {
-                                    if init.model.is_some() {
-                                        current_model = init.model.clone();
-                                    }
-                                }
-                            }
-                            ClaudeOutput::Assistant(asst) => {
-                                // Any assistant frame counts as a content
-                                // frame for TTFT / inter-token-gap purposes.
-                                // The Result frame carries the *terminator*
-                                // and is excluded from "content".
-                                if turn_tracker.is_running() {
-                                    turn_tracker.record_content_frame(Instant::now());
-                                }
-                                // Refresh per-turn model + service tier from
-                                // the most recent assistant frame.
-                                if is_reportable_model(&asst.message.model) {
-                                    current_model = Some(asst.message.model.clone());
-                                }
-                                if let Some(usage) = &asst.message.usage {
-                                    if let Some(tier) = &usage.service_tier {
-                                        current_service_tier = Some(tier.clone());
-                                    }
-                                    // Re-anchor context occupancy on this frame
-                                    // unless it repeats the current message id
-                                    // (a streamed continuation) or is CLI-
-                                    // injected content. Later groups overwrite
-                                    // earlier ones, leaving the turn's last real
-                                    // usage as the anchor.
-                                    let id = asst.message.id.as_str();
-                                    let same_group =
-                                        context_anchor_msg_id.as_deref() == Some(id);
-                                    if !same_group && can_anchor_context(asst) {
-                                        context_anchor_msg_id = Some(id.to_string());
-                                        context_anchor_tokens =
-                                            Some(context_snapshot_tokens(usage));
-                                    }
-                                }
-                                // Count tool-use blocks for the turn.
-                                for block in &asst.message.content {
-                                    if matches!(
-                                        block,
-                                        ContentBlock::ToolUse(_)
-                                            | ContentBlock::ServerToolUse(_)
-                                            | ContentBlock::McpToolUse(_)
-                                    ) {
-                                        turn_tracker.record_tool_call();
-                                    }
-                                }
-                                if let Some((reset_at, source_message)) = assistant_usage_limit(asst) {
-                                    state.note_session_limit(reset_at, source_message);
-                                }
-                                // Account limits wait for their exact reset; they
-                                // must not enter the short upstream-429 retry loop.
-                                if !matches!(asst.api_error.as_deref(), Some("usage_limit_reached" | "model_requires_usage_credits")) {
-                                    for block in &asst.message.content {
-                                        if let ContentBlock::Text(text) = block {
-                                            if text.text.starts_with(RATE_LIMIT_TEXT_PREFIX) {
-                                                state.note_rate_limited_turn();
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            ClaudeOutput::Result(r) if !r.is_error => {
-                                // Successful turn — clear consecutive-failure state.
-                                state.reset_turn_retry_state();
-                            }
-                            _ => {}
-                        }
-
-                        // Finalize the per-turn metrics on the terminator.
-                        // Done before the auto-retry branch so the metrics
-                        // row reflects this turn, not the eventual retried
-                        // turn (which will get its own row when `start` runs
-                        // again).
-                        if let ClaudeOutput::Result(ref r) = output {
-                            state.clear_stale_echo_markers();
-                            let usage = r.usage.as_ref();
-                            let model = current_model.clone();
-                            // `model_usage` is the CLI-resolved, provider-aware
-                            // source of truth for the window that actually
-                            // served this turn. Prefer it over the backend's
-                            // model-name approximation: it captures native-1M
-                            // capability, beta entitlement, and proxy-host
-                            // environment resolution without duplicating the
-                            // CLI's private capability table (#1529/#1533).
-                            let model_context_window = reported_model_context_window(
-                                r.model_usage.as_ref(),
-                                model.as_deref(),
-                            );
-                            let outcome = TurnOutcome {
-                                agent_type: shared::AgentType::Claude,
-                                model,
-                                service_tier: current_service_tier.clone().or_else(|| {
-                                    usage
-                                        .map(|u| u.service_tier.clone())
-                                        .filter(|s| shared::strings::is_non_empty(s))
-                                }),
-                                input_tokens: usage
-                                    .map(|u| u.input_tokens as i64)
-                                    .unwrap_or(0),
-                                output_tokens: usage
-                                    .map(|u| u.output_tokens as i64)
-                                    .unwrap_or(0),
-                                cache_creation_tokens: usage
-                                    .map(|u| u.cache_creation_input_tokens as i64)
-                                    .unwrap_or(0),
-                                cache_read_tokens: usage
-                                    .map(|u| u.cache_read_input_tokens as i64)
-                                    .unwrap_or(0),
-                                thinking_tokens: result_thinking_tokens(usage),
-                                // Per-request occupancy snapshot (#1517), not
-                                // the roll-up in the token fields above.
-                                context_snapshot_tokens: context_anchor_tokens,
-                                // Subagent (`Task`) tokens attributed to THIS
-                                // turn: the session-lifetime rollup's total
-                                // minus its value when the turn started —
-                                // the `<subagent_tokens>` line the CLI renders
-                                // in its terminal `<usage>` (2.1.160, #1275).
-                                subagent_tokens: (subagent_rollup.subagent_tokens as i64)
-                                    .saturating_sub(subagent_tokens_at_turn_start),
-                                stop_reason: r.stop_reason.clone(),
-                                is_error: r.is_error,
-                                total_cost_usd: cost_tracker.observe(r),
-                                model_context_window,
-                            };
-                            if let Some(metrics) = turn_tracker.finalize(
-                                Instant::now(),
-                                chrono::Utc::now(),
-                                outcome,
-                            ) {
-                                if metrics.has_known_model() {
-                                    let _ = event_tx
-                                        .send(IoEvent::TurnMetricsReady(Box::new(metrics)));
-                                } else {
-                                    tracing::warn!(
-                                        "Claude result completed without model metadata for session {}; dropping turn metrics",
-                                        session_id
-                                    );
-                                }
-                            }
-                        }
-
-                        let terminator_is_error =
-                            matches!(&output, ClaudeOutput::Result(r) if r.is_error);
-                        let is_rate_limit_terminator =
-                            terminator_is_error && state.current_turn_was_rate_limited()
-                                && effort_controller.deadline().is_none();
-                        let is_session_limit_terminator =
-                            terminator_is_error && state.has_pending_session_limit();
-
-                        // Classify the frame into neutral decisions here (the
-                        // boundary that keeps `Session` free of `ClaudeOutput`)
-                        // and forward each. `Session` buffers every `Visible`
-                        // value before emitting it, preserving ordering.
-                        let mut value = effort_capable_output(&output);
-                        if is_rate_limit_terminator || is_session_limit_terminator {
-                            if let Some(object) = value.as_object_mut() {
-                                object.insert(shared::CLAUDE_RESULT_WILL_RETRY.into(), true.into());
-                            }
-                        }
-                        let mut classifier = ClaudeAdapter;
-                        let mut send_failed = false;
-                        for decision in classifier.classify(value) {
-                            if event_tx.send(IoEvent::Classified(decision)).is_err() {
-                                // Receiver dropped, session ended.
-                                send_failed = true;
-                                break;
-                            }
-                        }
-                        if send_failed {
-                            break;
-                        }
-
-                        if is_session_limit_terminator {
-                            if let Some((reset_at, source_message)) = state.take_session_limit() {
-                                let _ = event_tx.send(IoEvent::SessionLimitReached {
-                                    session_id,
-                                    reset_at,
-                                    source_message,
-                                    prompt: USAGE_LIMIT_CONTINUE_PROMPT.to_string(),
-                                });
-                            }
-                        }
-
-                        if !is_rate_limit_terminator {
-                            continue;
-                        }
-
-                        // Advance the retry machine on the rate-limited error
-                        // terminator; the loop executes the resulting effect.
-                        let (input, delay_secs, attempt, max) = match state
-                            .on_rate_limit_terminator()
-                        {
-                            RateLimitDecision::NoInput => continue,
-                            RateLimitDecision::GiveUp { attempts } => {
-                                let _ = event_tx.send(IoEvent::RawOutput(
-                                    PortalMessage::text(format!(
-                                        "Rate-limited by upstream API {} times in a row \u{2014} not retrying. Send your message again to try once more.",
-                                        attempts
-                                    ))
-                                    .to_json(),
-                                ));
-                                continue;
-                            }
-                            RateLimitDecision::Retry {
-                                input,
-                                exp_cap,
-                                attempt,
-                                max,
-                            } => {
-                                let delay_secs = {
-                                    let mut rng = rand::thread_rng();
-                                    rng.gen_range(0.0..=exp_cap as f64)
-                                };
-                                (input, delay_secs, attempt, max)
-                            }
-                        };
-                        let _ = event_tx.send(IoEvent::RawOutput(
-                            PortalMessage::text(format!(
-                                "Rate-limited by upstream API. Retrying in {:.1}s (attempt {}/{}).",
-                                delay_secs, attempt, max
-                            ))
-                            .to_json(),
-                        ));
-
-                        // Wait for the backoff window, but let a new user
-                        // input cancel the retry and run normally.
-                        let sleep = tokio::time::sleep(Duration::from_secs_f64(delay_secs));
-                        tokio::pin!(sleep);
-                        tokio::select! {
-                            _ = &mut sleep => {
-                                // Auto-retry of the same user input — fresh
-                                // turn from a metrics standpoint, but tag
-                                // the new turn with a stream-restart count
-                                // so the dashboard can spot retried turns.
-                                subagent_tokens_at_turn_start = subagent_rollup.subagent_tokens as i64;
-                                turn_tracker.start(Instant::now(), chrono::Utc::now());
-                                turn_tracker.record_stream_restart();
-                                if let Err(e) = client.send(&input).await {
-                                    let _ = event_tx.send(IoEvent::Error(
-                                        SessionError::Agent(e.to_string()),
-                                    ));
-                                } else if let Some(expected_text) = plain_input_text(&input) {
-                                    state.push_echo_drop(expected_text);
-                                }
-                            }
-                            Some(cmd) = command_rx.recv() => {
-                                match cmd {
-                                    IoCommand::UserInput {
-                                        text,
-                                        reasoning_effort,
-                                        delivered,
-                                        display_event,
-                                    } => {
-                                        // User typed something while we were waiting
-                                        // — honor that, abandon the retry, and reset
-                                        // the budget for the new prompt. (The
-                                        // rate-limit latch was already cleared by
-                                        // `on_rate_limit_terminator`.)
-                                        state.reset_turn_retry_state();
-                                        let r = prepare_claude_user_input(ClaudeUserInputSend {
-                                            client: &mut client,
-                                            session_id,
-                                            text,
-                                            delivered,
-                                            display_event,
-                                            event_tx: &event_tx,
-                                            pending_echo_drops: &mut state.pending_echo_drops,
-                                            synthesize_visible_echo: true,
-                                        }, reasoning_effort, &mut effort_controller)
-                                        .await;
-                                        match r {
-                                            Ok(Some(new_input)) => {
-                                                subagent_tokens_at_turn_start = subagent_rollup.subagent_tokens as i64;
-                                                turn_tracker.start(Instant::now(), chrono::Utc::now());
-                                                state.set_last_input(new_input);
-                                            }
-                                            Ok(None) => {}
-                                            Err(e) => {
-                                                let _ = event_tx.send(IoEvent::Error(
-                                                    SessionError::Agent(e.to_string()),
-                                                ));
-                                            }
-                                        }
-                                    }
-                                    IoCommand::Permission {
-                                        request_id,
-                                        decision,
-                                    } => {
-                                        let response =
-                                            claude_control_response(&request_id, decision);
-                                        if let Err(e) =
-                                            client.send_control_response(response).await
-                                        {
-                                            let _ = event_tx.send(IoEvent::Error(
-                                                SessionError::Agent(e.to_string()),
-                                            ));
-                                        }
-                                    }
-                                    IoCommand::Interrupt => {
-                                        // Interrupt while waiting to retry a
-                                        // rate-limited turn: abandon the retry
-                                        // and cancel (a no-op on the CLI if the
-                                        // turn isn't running).
-                                        state.reset_turn_retry_state();
-                                        if let Err(e) =
-                                            client.send(&interrupt_input()).await
-                                        {
-                                            let _ = event_tx.send(IoEvent::Error(
-                                                SessionError::Agent(e.to_string()),
-                                            ));
-                                        }
-                                    }
-                                    IoCommand::Shutdown { completed } => {
-                                        let _ = completed.send(());
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        // Deserialization errors are non-fatal: the CLI sent a message
-                        // we don't understand yet. Wrap in a portal message so the
-                        // frontend renders it cleanly, and keep the session alive.
-                        if let claude_codes::Error::Deserialization(ref parse_err) = e {
-                            tracing::warn!(
-                                "Unparsable message from CLI (session continues): {}",
-                                parse_err.error_message
-                            );
-
-                            let raw_display = parse_err
-                                .raw_json
-                                .as_ref()
-                                .and_then(|v| serde_json::to_string_pretty(v).ok())
-                                .unwrap_or_else(|| parse_err.error_message.clone());
-
-                            let portal_json = PortalMessage::text(format!(
-                                "Received an unrecognized message from the agent CLI. \
-                                The session will continue normally.\n\n\
-                                {}\n\n\
-                                If you believe this is a bug, please report it at:\n\
-                                https://github.com/meawoppl/rust-code-agent-sdks/issues",
-                                raw_display
-                            ))
-                            .to_json();
-                            let _ = event_tx.send(IoEvent::RawOutput(portal_json));
-                            continue;
-                        }
-
-                        let err_str = e.to_string();
-                        if err_str.contains("exit") || err_str.contains("terminated") {
-                            let _ = event_tx.send(IoEvent::Exited { code: 1 });
-                            break;
-                        }
-                        // Connection closed is fatal.
-                        if matches!(e, claude_codes::Error::ConnectionClosed) {
-                            let _ = event_tx.send(IoEvent::Exited { code: 1 });
-                            break;
-                        }
-                        // Try to read stderr for more context.
-                        let stderr_output = read_stderr(&mut stderr_reader).await;
-                        let enriched_error = if let Some(stderr) = stderr_output {
-                            SessionError::CommunicationError(format!(
-                                "{}\nClaude stderr: {}",
-                                e, stderr
-                            ))
-                        } else {
-                            SessionError::Agent(e.to_string())
-                        };
-                        if event_tx.send(IoEvent::Error(enriched_error)).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let mut runtime = ClaudeIoRuntime::new(session_id, resume, client, event_tx);
+    runtime.run(&mut command_rx).await;
 }
 
 /// Read available stderr output from the Claude process.

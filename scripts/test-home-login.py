@@ -6,30 +6,14 @@ WebKit installed. All API/socket traffic is intercepted; no real login is used.
 """
 import argparse
 import asyncio
-import functools
-import http.server
 import json
-import threading
-from pathlib import Path
 from urllib.parse import urlparse
 
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import serve_dist
+
 USER = "00000000-0000-4000-8000-000000000001"
-
-
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path in ("/dashboard", "/demo"):
-            self.path = "/index.html"
-        try:
-            super().do_GET()
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # Reopening/navigating can cancel an in-flight static asset.
-
-    def log_message(self, *_):
-        pass
 
 
 async def exercise(browser, device, base, name):
@@ -131,12 +115,7 @@ async def exercise(browser, device, base, name):
 
 
 async def main(selected_browser):
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0),
-        functools.partial(Handler, directory=str(ROOT / "frontend/dist")),
-    )
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
+    with serve_dist(spa_paths=("/dashboard", "/demo")) as base:
         async with async_playwright() as p:
             for key, engine, device, name in (
                 ("chromium", p.chromium, p.devices["Pixel 7"], "Android Chromium"),
@@ -146,11 +125,9 @@ async def main(selected_browser):
                     continue
                 browser = await engine.launch()
                 try:
-                    await exercise(browser, device, f"http://127.0.0.1:{server.server_port}", name)
+                    await exercise(browser, device, base, name)
                 finally:
                     await browser.close()
-    finally:
-        server.shutdown()
 
 
 if __name__ == "__main__":
