@@ -217,37 +217,24 @@ pub fn audit_context(
     outcome: &str,
     context: crate::audit::Context,
 ) -> Result<(), AppError> {
-    use crate::schema::secret_audit_events as table;
-    // Keep the existing secrets trail compatible, atomically with the admin trail.
-    conn.transaction(|conn| {
-        diesel::insert_into(table::table)
-            .values((
-                table::id.eq(Uuid::new_v4()),
-                table::actor_user_id.eq(Some(actor)),
-                table::secret_id.eq(target),
-                table::action.eq(action),
-                table::outcome.eq(outcome),
-            ))
-            .execute(conn)?;
-        // Sharing is captured with recipient/permission details by the ACL
-        // history trigger in this same transaction.
-        if matches!(action, "grant" | "revoke") {
-            return Ok(());
-        }
-        let event_type = format!("secret.{action}");
-        crate::audit::write(
-            conn,
-            crate::audit::AuditEntry {
-                category: shared::audit::AuditCategory::Secrets,
-                event_type: &event_type,
-                actor: Some(actor),
-                target_kind: "secret",
-                target,
-                outcome,
-                context,
-            },
-        )
-    })
+    // Sharing is captured with recipient/permission details by the ACL
+    // history trigger in this same transaction.
+    if matches!(action, "grant" | "revoke") {
+        return Ok(());
+    }
+    let event_type = format!("secret.{action}");
+    crate::audit::write(
+        conn,
+        crate::audit::AuditEntry {
+            category: shared::audit::AuditCategory::Secrets,
+            event_type: &event_type,
+            actor: Some(actor),
+            target_kind: "secret",
+            target,
+            outcome,
+            context,
+        },
+    )
 }
 
 pub fn require_generation(row: &SecretRow, expected: i64) -> Result<(), AppError> {
