@@ -44,6 +44,20 @@ fn command_status_meta(it: &CommandExecutionItem, completed: bool) -> Html {
     }
 }
 
+pub(crate) fn render_terminal_output(output: &str, is_error: bool) -> Html {
+    html! {
+        <div class={classes!("tool-result", is_error.then_some("error"))}>
+            <ExpandableText
+                full_text={output.to_owned()}
+                max_len={crate::components::expandable::limits::TOOL_OUTPUT}
+                tag="pre"
+                class={classes!("tool-result-content")}
+                ansi=true
+            />
+        </div>
+    }
+}
+
 pub(super) fn render_command_execution(
     it: &CommandExecutionItem,
     completed: bool,
@@ -66,23 +80,8 @@ pub(super) fn render_command_execution(
                 tag="pre"
                 class={classes!("tool-input-content")}
             />
-            {
-                if !out.is_empty() {
-                    let class = if is_error { "tool-result error" } else { "tool-result" };
-                    html! {
-                        <div class={class}>
-                            <ExpandableText
-                                full_text={out.to_string()}
-                                max_len={crate::components::expandable::limits::TOOL_OUTPUT}
-                                tag="pre"
-                                class={classes!("tool-result-content")}
-                                ansi=true
-                            />
-                        </div>
-                    }
-                } else {
-                    html! {}
-                }
+            if !out.is_empty() {
+                { render_terminal_output(out, is_error) }
             }
         </>
     };

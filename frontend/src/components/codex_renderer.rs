@@ -15,6 +15,7 @@ mod patch;
 #[cfg(test)]
 mod tests;
 mod tool_calls;
+pub(crate) use tool_calls::render_terminal_output;
 mod tool_card;
 mod turns;
 pub use events::{codex_event_item_id, CodexEvent, CodexItem};
