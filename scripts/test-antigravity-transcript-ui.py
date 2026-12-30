@@ -17,7 +17,7 @@ import asyncio
 import copy
 import json
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from playwright.async_api import async_playwright, expect
 
@@ -63,10 +63,18 @@ async def exercise(browser, base, device, name, shots):
                    working_directory='/tmp/agcapture', status='active', paused=False,
                    hostname='test-host', agent_type='antigravity', my_role='owner',
                    last_activity=AT, created_at=AT, updated_at=AT)
-    archived = stamped(archive_turns(), 1)
+    frames = archive_turns()
+    reply = next(f for f in frames if f.get('source') == 'SOURCE_MODEL'
+                 and f.get('target') == 'TARGET_USER' and f.get('text'))
+    reply['text'] += '\n[Download ZIP](portal://file/option_b_laser_files.zip)'
+    archived = stamped(frames, 1)
 
     async def api(route):
         path = urlparse(route.request.url).path
+        if (path == f'/api/sessions/{SESSION}/files/pull'
+                and parse_qs(urlparse(route.request.url).query).get('path') == ['option_b_laser_files.zip']):
+            await route.fulfill(content_type='application/zip', body=b'fixture bytes')
+            return
         if path == '/api/sessions':
             data = dict(sessions=[session])
         elif path == '/api/config':
@@ -122,6 +130,12 @@ async def exercise(browser, base, device, name, shots):
     await expect(page.locator('[title="~1439 thinking tokens"]')).to_have_count(1)
     await expect(page.locator('[title="~302 thinking tokens"]')).to_have_count(1)
     await expect(page.locator('.thinking-run').first).to_contain_text('thinking completed')
+    link = page.get_by_role('link', name='Download ZIP')
+    async with page.expect_download() as event:
+        await link.click()
+    downloaded = await event.value
+    assert downloaded.suggested_filename == 'option_b_laser_files.zip'
+    assert (await downloaded.path()).read_bytes() == b'fixture bytes'
     for label, summary in [('List directory', 'file:///tmp/agcapture'), ('View file', 'data.txt'),
                            ('Run command', 'ls -la'), ('Edit file', 'main.rs')]:
         card = cards.filter(has=page.locator('.tool-name', has_text=label)).first
