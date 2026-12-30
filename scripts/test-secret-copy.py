@@ -2,24 +2,16 @@
 """Real WASM clipboard tests with local canaries and mocked secrets API."""
 import argparse
 import asyncio
-import functools
-import http.server
 import json
-import threading
 from pathlib import Path
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import REPO_ROOT as ROOT, serve_dist
+
 USER = '11111111-1111-4111-8111-111111111111'
 SECRET = '00000000-0000-4000-8000-000000000001'
 CANARY = 'synthetic-clipboard-only\nsecond line'
-
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path == '/settings': self.path = '/index.html'
-        super().do_GET()
-    def log_message(self, *_): pass
 
 async def exercise(browser, base, output, width):
     context = await browser.new_context(viewport=dict(width=width, height=950), permissions=['clipboard-read', 'clipboard-write'], service_workers='block')
@@ -82,14 +74,11 @@ async def exercise(browser, base, output, width):
 
 async def main(args):
     args.output.mkdir(parents=True, exist_ok=True)
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Handler, directory=str(args.dist)))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
+    with serve_dist(args.dist, spa_paths=('/settings',)) as base:
         async with async_playwright() as p:
             browser = await p.chromium.launch()
-            for width in [1100, 390]: await exercise(browser, f'http://127.0.0.1:{server.server_port}', args.output, width)
+            for width in [1100, 390]: await exercise(browser, base, args.output, width)
             await browser.close()
-    finally: server.shutdown()
     print('PASS: verification gate, delayed clipboard write, exact value, denied fetch/write, retry, no DOM disclosure')
 
 if __name__ == '__main__':

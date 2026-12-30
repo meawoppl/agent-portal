@@ -1,31 +1,16 @@
 #!/usr/bin/env python3
 """Exercise session selection across a server-version reconnect (synthetic APIs)."""
-import asyncio, functools, http.server, json, re, threading
-from pathlib import Path
+import asyncio, json, re
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import serve_dist
+
 USER, A, B = [f"00000000-0000-4000-8000-{i:012d}" for i in range(1, 4)]
 
 
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path == "/dashboard":
-            self.path = "/index.html"
-        super().do_GET()
-
-    def log_message(self, *_):
-        pass
-
-
 async def main():
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0),
-        functools.partial(Handler, directory=str(ROOT / "frontend/dist")),
-    )
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
+    with serve_dist(spa_paths=("/dashboard",)) as base:
         async with async_playwright() as p:
             browser = await p.chromium.launch()
             page = await browser.new_page(viewport=dict(width=1440, height=900))
@@ -104,7 +89,7 @@ async def main():
             await page.route("**/api/**", api)
             await page.route_web_socket("**/ws/**", ws)
             await page.goto(
-                f"http://127.0.0.1:{server.server_port}/dashboard?session={A}"
+                f"{base}/dashboard?session={A}"
             )
             pill = lambda id: page.locator(f'.session-pill[data-session-key="0/{id}"]')
             await expect(pill(A)).to_have_class(
@@ -167,8 +152,6 @@ async def main():
             assert not errors, errors
             print("PASS update reconnect navigation")
             await browser.close()
-    finally:
-        server.shutdown()
 
 
 if __name__ == "__main__":
