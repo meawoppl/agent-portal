@@ -87,6 +87,7 @@ pub(super) struct GroupPillProps {
     pub id: Uuid,
     pub name: String,
     pub members: Vec<(SessionKey, shared::AgentType)>,
+    pub down: std::collections::HashMap<SessionKey, String>,
     pub focused: bool,
     pub hidden: bool,
     pub awaiting: bool,
@@ -113,19 +114,26 @@ pub(super) fn group_pill(props: &GroupPillProps) -> Html {
     } else {
         format!("{count} sessions")
     };
+    let mut description = format!("{} · {count_label}", props.name);
+    for (key, _) in &props.members {
+        if let Some(reason) = props.down.get(key) {
+            description.push_str(" · ");
+            description.push_str(reason);
+        }
+    }
     html! {
         <button type="button"
             class={classes!("session-pill", "working-group-pill", props.focused.then_some("focused"),
                 props.hidden.then_some("hidden"), props.awaiting.then_some("awaiting"), props.working.then_some("session-working"),
                 props.nav_mode.then_some("nav-mode"), props.broadcast_sender.then_some("broadcast-sender"),
                 props.broadcast_receiver.then_some("broadcast-receiver"))}
-            title={format!("{} · {count_label}", props.name)}
-            aria-label={format!("Open working group {}, {count_label}", props.name)}
+            title={description.clone()}
+            aria-label={format!("Open working group {description}")}
             data-rail-group={props.id.to_string()}
             data-session-key={props.members.first().map(|(key, _)| key.to_string())}
             {onclick}
         >
-            { pill::group_watermark(props.members.iter().map(|(_, agent)| *agent)) }
+            { pill::group_watermark(props.members.iter().map(|(key, agent)| (*agent, props.down.contains_key(key)))) }
             { pill::broadcast_effect() }
             if props.nav_mode && props.display_number < 9 {
                 <span class="pill-number">{ props.display_number + 1 }</span>

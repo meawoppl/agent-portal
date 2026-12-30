@@ -11,6 +11,7 @@ use yew::prelude::*;
 #[derive(Properties, PartialEq)]
 pub(super) struct Props {
     pub sessions: Vec<PortalSession>,
+    pub down_members: HashMap<SessionKey, String>,
     pub working_sessions: HashSet<SessionKey>,
     pub rows: HashMap<SessionKey, SessionAttention>,
     pub hidden: HashSet<SessionKey>,
@@ -279,16 +280,20 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
                                 let on_open = props.on_open_group.clone();
                                 let close = close.clone();
                                 let count = group.lanes.len();
+                                let members = group.lanes.iter().filter_map(|lane| props.sessions.iter().find(|s| s.key == SessionKey::home(lane.session_id))).collect::<Vec<_>>();
+                                let reasons = members.iter().filter_map(|s| props.down_members.get(&s.key).cloned()).collect::<Vec<_>>().join(" · ");
                                 html! {
                                     <article class="ready-row" key={format!("group-{id}")}>
                                         <button type="button" class={classes!("ready-open", "ready-group-pill", group_working(group).then_some("session-working"))}
+                                            aria-label={(!reasons.is_empty()).then(|| format!("{} · {count} sessions · {reasons}", group.name))}
                                             aria-current={(props.open_group == Some(id)).then_some("true")}
                                             onclick={Callback::from(move |_| { on_open.emit(Some(id)); close.emit(()); })}>
                                             <span class="ready-row-heading">
                                                 <strong>{ &group.name }</strong>
                                                 <span class="ready-label">{ "Working group" }</span>
                                             </span>
-                                            <span class="ready-location">
+                                            <span class="ready-location ready-group-members">
+                                                {super::session_rail::group_watermark(members.iter().map(|s| (s.info.agent_type, props.down_members.contains_key(&s.key))))}
                                                 { if count == 1 { "1 session".into() } else { format!("{count} sessions") } }
                                             </span>
                                         </button>

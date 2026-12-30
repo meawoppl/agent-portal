@@ -407,6 +407,29 @@ pub fn dashboard_page() -> Html {
         })
         .map(|session| session.key)
         .collect();
+    let down_members: std::collections::HashMap<_, _> = active_sessions
+        .iter()
+        .filter_map(|session| {
+            let info = &session.info;
+            if info.paused || info.status == shared::SessionStatus::Replaced {
+                return None;
+            }
+            let reason = if let Some(failure) = ws_hook.session_failures.get(&session.key) {
+                failure.message()
+            } else if attention
+                .rows
+                .get(&session.key)
+                .map_or(info.status == shared::SessionStatus::Disconnected, |row| {
+                    !row.connected
+                })
+            {
+                "Disconnected".to_owned()
+            } else {
+                return None;
+            };
+            Some((session.key, format!("{}: {reason}", info.session_name)))
+        })
+        .collect();
     let working_sessions: HashSet<_> = active_sessions
         .iter()
         .filter(|session| {
@@ -557,6 +580,7 @@ pub fn dashboard_page() -> Html {
                     >
                         if !is_mobile_dashboard {
                             <SessionRail
+                                down_members={down_members.clone()}
                                 on_renamed={sessions_hook.refresh.clone()}
                                 sessions={active_sessions.clone()}
                                 focused_index={focus.focused_index}
@@ -673,6 +697,7 @@ pub fn dashboard_page() -> Html {
 
                     if is_mobile_dashboard {
                         <super::mobile_ready::MobileReady
+                            down_members={down_members}
                             working_sessions={working_sessions}
                             sessions={active_sessions.clone()}
                             rows={attention.rows.clone()}

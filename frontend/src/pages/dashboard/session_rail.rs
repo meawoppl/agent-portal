@@ -21,6 +21,7 @@ use broadcast::{render_broadcasts, RailAxis};
 pub use broadcast::{AgentMessageBroadcast, BroadcastRef};
 use group_pill::{rail_entries, GroupPill, RailEntry};
 pub(crate) use menu_host::{use_session_menu, SessionMenuInputs};
+pub(super) use pill::group_watermark;
 use pill::SessionPill;
 pub use sparkline::ActivityRef;
 
@@ -172,8 +173,18 @@ fn render_pill_section(
                 let awaiting = member_keys
                     .iter()
                     .any(|(key, _)| props.awaiting_sessions.contains(key));
+                let down: std::collections::HashMap<_, _> = member_keys
+                    .iter()
+                    .filter_map(|(key, _)| {
+                        props
+                            .down_members
+                            .get(key)
+                            .map(|reason| (*key, reason.clone()))
+                    })
+                    .collect();
                 return html! {
                     <GroupPill key={group.id.to_string()} id={group.id} name={group.name.clone()}
+                        {down}
                         members={member_keys}
                         focused={props.open_group == Some(group.id) || (props.open_group.is_none() && members.contains(&props.focused_index))}
                         hidden={section_key == "hidden"} {awaiting} {working}
@@ -288,6 +299,8 @@ pub struct SessionRailProps {
     pub on_open_group: Callback<Option<uuid::Uuid>>,
     pub sessions: Vec<PortalSession>,
     pub focused_index: usize,
+    #[prop_or_default]
+    pub down_members: std::collections::HashMap<SessionKey, String>,
     pub awaiting_sessions: HashSet<SessionKey>,
     #[prop_or_default]
     pub working_sessions: HashSet<SessionKey>,
