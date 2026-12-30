@@ -268,6 +268,7 @@ pub enum InputBarMsg {
     DragEnter,
     DragLeave,
     UploadDismiss,
+    UploadDismissed,
     VoiceRecordingChanged(bool),
     VoiceTranscription(String),
     VoiceInterimTranscription(String),
@@ -726,18 +727,28 @@ impl Component for InputBar {
                 self.awaiting_confirm = true;
                 true
             }
+            InputBarMsg::UploadDismiss | InputBarMsg::UploadDismissed
+                if self.in_flight.is_some() =>
+            {
+                false
+            }
             InputBarMsg::UploadDismiss => {
                 self.upload_departing = true;
                 self.upload_dismiss_timer = None;
                 let link = ctx.link().clone();
                 // After the CSS collapse animation finishes, clear the bar
-                // by reusing the error path (which also wipes the state).
+                // without affecting another upload.
                 self.upload_dismiss_timer = Some(Timeout::new(400, move || {
-                    link.send_message(InputBarMsg::FileUploadError("dismiss".into()));
+                    link.send_message(InputBarMsg::UploadDismissed);
                 }));
                 true
             }
-            InputBarMsg::FileUploadError(_err) => {
+            InputBarMsg::FileUploadError(err) => {
+                self.fail_upload();
+                self.queue_notice = Some((true, err));
+                true
+            }
+            InputBarMsg::UploadDismissed => {
                 self.upload_progress = None;
                 self.upload_files.clear();
                 self.upload_departing = false;
