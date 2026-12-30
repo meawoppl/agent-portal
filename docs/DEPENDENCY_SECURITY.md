@@ -92,8 +92,8 @@ Reviewed 2026-12-09 against `95f9f89a66da919016f377dda7845b47ff598e06`,
 using cargo-audit 0.22.2 and advisory database commit
 `94bf588e60c2b4779286058de56a44d65725d6ec`. The full-lock scan reports zero
 **unignored vulnerabilities**, 16 unmaintained-package warnings, five unsoundness
-warnings and ten yanked package versions. The RSA exception below remains in
-force; a successful audit does not mean an empty advisory set.
+warnings and ten yanked package versions. The RSA exception was active at the
+time of that scan. Informational warnings remain visible.
 
 Owner for all dispositions: the repository maintainer (@meawoppl). Recheck by
 **2026-12-16**, or sooner when a parent dependency or affected feature changes.
@@ -143,30 +143,14 @@ PACKAGE@VERSION`. This is lock/feature reachability, not a call-graph proof.
 The per-target distinction matters: desktop warnings are retained by the
 full-lock gate even when the server and WASM artifacts do not contain them.
 
-## Specific RSA exposure exception
+## RSA exception removed on 2026-12-23
 
-[RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) affects
-RSA private-key operations. The locked `rsa` 0.9.10 arrives through
-`backend -> web-push -> jwt-simple -> superboring -> rsa`. RustSec lists 0.10.0
-as patched. The locked superboring 0.1.17 requires rsa 0.9, so taking the fix
-requires updating or replacing that dependency path. The exposure review
-verified these signing paths:
-
-- `backend/src/push/webpush.rs` uses `VapidSignatureBuilder` to sign VAPID.
-- In the vendored web-push 0.11.0, `src/vapid/key.rs` wraps `ES256KeyPair` and
-  `src/vapid/builder.rs` parses only EC keys. Portal does not select an RSA
-  algorithm or call RSA private-key operations through that chain.
-- FCM's separate RSA service-account signing uses `jsonwebtoken` 9/ring, not
-  the affected `rsa` crate. Do not confuse those two implementations.
-
-Sources: [web-push's VAPID key type](https://docs.rs/crate/web-push/0.11.0/source/src/vapid/key.rs)
-and [VAPID builder](https://docs.rs/crate/web-push/0.11.0/source/src/vapid/builder.rs).
-Owner: @meawoppl. Reviewed 2026-11-22. Review again by **2026-12-22** and whenever
-web-push, jwt-simple, their features or signing call sites change. Remove the
-exception when the dependency is patched/removed. If an RSA private-key path
-is introduced, this rationale no longer holds: remove the exception and fix
-or replace the path before shipping. No TLS advisory exceptions are allowed by
-this assessment.
+The backend's only dependency chain to `rsa` runs through `web-push`,
+`jwt-simple` and `superboring`. Updating `superboring` from 0.1.17 to 0.1.19
+moves the lockfile to `rsa` 0.10.0, the patched release for
+[RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html).
+The audit now runs without exceptions. Check the resolved version with
+`cargo tree --locked --target all --invert rsa` when updating this chain.
 
 ## Update procedure and SDK ownership
 
@@ -210,7 +194,3 @@ vendor patch once a published web-push release supports patched arithmetic.
 The backend verifies a generated VAPID ES256 JWT independently with
 jsonwebtoken/ring, including its audience and expiry. CI continues to audit
 the entire lockfile; no advisory is suppressed by this fix.
-
-The RSA exposure exception remains applicable: jwt-simple's RSA path is still
-unused; VAPID selects ES256 only and FCM uses jsonwebtoken/ring. Reviewed
-2026-10-25. Informational audit warnings remain visible.

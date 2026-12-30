@@ -8,7 +8,7 @@
 //!
 //! All diagnostic output goes to stderr only — stdout is reserved for claude I/O.
 
-use std::collections::HashMap;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,27 +20,82 @@ use crate::session::{
 use anyhow::Result;
 use claude_codes::io::{
     ContentBlock, ControlRequestPayload, ControlResponse, ControlResponseMessage,
-    ControlResponsePayload, PermissionResult, UserMessage,
+    ControlResponsePayload, UserMessage,
 };
 use claude_codes::{ClaudeInput, ClaudeOutput};
 use claude_session_lib::{
-    add_portal_tool_reminders, claude_cli_args, claude_supports_prompt_suggestions,
+    add_portal_tool_reminders, claude_cli_args, claude_control_response,
+    claude_supports_prompt_suggestions,
 };
 use session_lib::git_metadata::get_git_branch;
 use session_lib::output_buffer::PendingOutputBuffer;
+use session_lib::PermissionDecision;
 use shared::ProxyToServer;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
+use tokio::time::sleep;
 use tracing::{debug, error, info, warn};
 
-/// Permission tracking for deduplication between VS Code and portal responses.
-#[derive(Debug)]
-enum PermissionState {
-    /// Waiting for a response from either source.
-    Pending,
-    /// Already answered — ignore duplicate responses.
-    Answered,
+/// How many answered request ids to remember for duplicate suppression. A
+/// duplicate is the other client (VS Code or the portal) answering the same
+/// prompt moments later, so recent history is all that matters; older ids are
+/// forgotten to keep long sessions bounded.
+const ANSWERED_MEMORY: usize = 256;
+
+/// Permission requests both VS Code and the portal may answer, so the second
+/// answer to reach the shim can be dropped.
+///
+/// A request is pending until either client answers it or Claude withdraws it
+/// (`control_cancel_request`); it is then remembered as answered, in a bounded
+/// FIFO, so a late duplicate is still recognised.
+#[derive(Debug, Default)]
+struct PermissionTracker {
+    pending: HashSet<String>,
+    answered: VecDeque<String>,
+}
+
+/// What an incoming answer is relative to the tracked requests.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    /// The first answer to a pending request.
+    First,
+    /// The request was already answered or withdrawn.
+    Duplicate,
+    /// Not a request this shim saw (e.g. issued before a restart).
+    Unknown,
+}
+
+impl PermissionTracker {
+    fn track(&mut self, request_id: String) {
+        self.pending.insert(request_id);
+    }
+
+    /// Record an answer and classify it.
+    fn answer(&mut self, request_id: &str) -> Answer {
+        if self.pending.remove(request_id) {
+            self.remember_answered(request_id);
+            Answer::First
+        } else if self.answered.iter().any(|id| id == request_id) {
+            Answer::Duplicate
+        } else {
+            Answer::Unknown
+        }
+    }
+
+    /// Claude withdrew the request; any answer that still arrives is stale.
+    fn cancel(&mut self, request_id: &str) {
+        if self.pending.remove(request_id) {
+            self.remember_answered(request_id);
+        }
+    }
+
+    fn remember_answered(&mut self, request_id: &str) {
+        self.answered.push_back(request_id.to_string());
+        if self.answered.len() > ANSWERED_MEMORY {
+            self.answered.pop_front();
+        }
+    }
 }
 
 /// Run the shim: spawn claude, bridge stdin/stdout, connect to portal.
@@ -72,8 +127,7 @@ pub async fn run_shim(config: ProxySessionConfig) -> Result<()> {
     let claude_stdin = Arc::new(Mutex::new(claude_stdin));
 
     // Permission dedup state
-    let permissions: Arc<Mutex<HashMap<String, PermissionState>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let permissions = Arc::new(Mutex::new(PermissionTracker::default()));
 
     // Pipe claude's stderr to our stderr
     let stderr_task = tokio::spawn(async move {
@@ -96,16 +150,20 @@ pub async fn run_shim(config: ProxySessionConfig) -> Result<()> {
     // During resume replay, Claude re-emits all past user messages and VS Code needs them.
     let filtering_active = Arc::new(AtomicBool::new(!config.resume));
 
-    // Run the connection loop (reconnects automatically)
-    run_shim_loop(
-        &config,
-        claude_stdout,
+    let shared = ShimSharedState {
         claude_stdin,
         permissions,
         output_buffer,
         portal_text_tx,
+    };
+
+    // Run the connection loop (reconnects automatically)
+    run_shim_loop(
+        &config,
+        claude_stdout,
         portal_text_rx,
         filtering_active,
+        shared,
     )
     .await;
 
@@ -122,6 +180,14 @@ pub async fn run_shim(config: ProxySessionConfig) -> Result<()> {
     info!("Claude exited with code {}", code);
     drop(tool_reminders);
     std::process::exit(code);
+}
+
+/// Shared handles passed across the shim reconnect loop and per-connection task.
+struct ShimSharedState {
+    claude_stdin: Arc<Mutex<tokio::process::ChildStdin>>,
+    permissions: Arc<Mutex<PermissionTracker>>,
+    output_buffer: Arc<Mutex<PendingOutputBuffer>>,
+    portal_text_tx: mpsc::UnboundedSender<String>,
 }
 
 /// Spawn the claude binary with piped stdin/stdout/stderr.
@@ -166,17 +232,16 @@ fn spawn_claude(
 ///
 /// Reads claude's stdout and forwards to both our stdout and the portal backend.
 /// Reads our stdin and portal WebSocket input, forwards both to claude's stdin.
-#[allow(clippy::too_many_arguments)]
 async fn run_shim_loop(
     config: &ProxySessionConfig,
     claude_stdout: tokio::process::ChildStdout,
-    claude_stdin: Arc<Mutex<tokio::process::ChildStdin>>,
-    permissions: Arc<Mutex<HashMap<String, PermissionState>>>,
-    output_buffer: Arc<Mutex<PendingOutputBuffer>>,
-    portal_text_tx: mpsc::UnboundedSender<String>,
     portal_text_rx: mpsc::UnboundedReceiver<String>,
     filtering_active: Arc<AtomicBool>,
+    shared: ShimSharedState,
 ) {
+    let claude_stdin = &shared.claude_stdin;
+    let permissions = &shared.permissions;
+    let output_buffer = &shared.output_buffer;
     let mut backoff = Backoff::new();
     let mut first_connection = true;
     let mut claude_stdout_reader = BufReader::new(claude_stdout).lines();
@@ -202,6 +267,10 @@ async fn run_shim_loop(
     let permissions_for_reader = permissions.clone();
     let filtering_for_reader = filtering_active.clone();
     let session_id_for_reader = config.session_id;
+
+    // Flips to true when Claude's stdout ends, so the reconnect loop below can
+    // stop waiting for the backend and let the shim exit with Claude's code.
+    let (claude_exited_tx, mut claude_exited) = watch::channel(false);
 
     // Claude stdout reader task: reads lines, forwards to stdout and queues for portal.
     //
@@ -301,18 +370,40 @@ async fn run_shim_loop(
                         continue;
                     }
 
-                    let mut perms = permissions_for_reader.lock().await;
-                    perms.insert(req.request_id.clone(), PermissionState::Pending);
+                    permissions_for_reader
+                        .lock()
+                        .await
+                        .track(req.request_id.clone());
                     debug!("Tracking permission request: {}", req.request_id);
 
                     if let ControlRequestPayload::CanUseTool(tool_req) = req.request {
+                        // Suggestions come from the raw line so every key and
+                        // update type Claude sent survives.
+                        let permission_suggestions = serde_json::from_str(&line)
+                            .map(|raw| {
+                                shared::PermissionSuggestion::from_claude_control_request(&raw)
+                            })
+                            .unwrap_or_default();
                         let _ = perm_request_tx.send(ProxyToServer::PermissionRequest {
                             request_id: req.request_id,
                             tool_name: tool_req.tool_name,
                             input: tool_req.input,
-                            permission_suggestions: tool_req.permission_suggestions,
+                            permission_suggestions,
                         });
                     }
+                    continue;
+                }
+                // Claude withdrew a prompt: stop treating it as pending and tell
+                // the portal to dismiss the card, as the managed session does.
+                // The frame is control state, not transcript output.
+                Some(ClaudeOutput::ControlCancelRequest(cancel)) => {
+                    permissions_for_reader
+                        .lock()
+                        .await
+                        .cancel(&cancel.request_id);
+                    let _ = perm_request_tx.send(ProxyToServer::PermissionCancelled {
+                        request_id: cancel.request_id,
+                    });
                     continue;
                 }
                 // Other typed variants: buffer and forward to portal as raw Value.
@@ -347,6 +438,7 @@ async fn run_shim_loop(
             }
         }
         info!("Claude stdout ended");
+        let _ = claude_exited_tx.send(true);
     });
 
     // Stdin reader task: reads VS Code input, forwards to claude + tracks permissions
@@ -369,19 +461,17 @@ async fn run_shim_loop(
                     ControlResponsePayload::Success { request_id, .. }
                     | ControlResponsePayload::Error { request_id, .. } => request_id,
                 };
-                let mut perms = permissions_for_stdin.lock().await;
-                if let Some(state) = perms.get_mut(request_id) {
-                    if matches!(state, PermissionState::Pending) {
-                        *state = PermissionState::Answered;
-                        debug!("Permission {} answered by VS Code (stdin)", request_id);
-                    } else {
-                        // Already answered by portal — still forward to claude
-                        // (claude handles duplicate gracefully)
-                        debug!(
-                            "Permission {} already answered, forwarding anyway",
-                            request_id
-                        );
+                match permissions_for_stdin.lock().await.answer(request_id) {
+                    Answer::First => {
+                        debug!("Permission {} answered by VS Code (stdin)", request_id)
                     }
+                    // Already answered by portal — still forward to claude
+                    // (claude handles duplicate gracefully)
+                    Answer::Duplicate => debug!(
+                        "Permission {} already answered, forwarding anyway",
+                        request_id
+                    ),
+                    Answer::Unknown => {}
                 }
             }
 
@@ -395,10 +485,20 @@ async fn run_shim_loop(
         info!("Own stdin ended (parent process disconnected)");
     });
 
-    // WebSocket connection loop with reconnection
+    // WebSocket connection loop with reconnection. Every wait outside a live
+    // connection races Claude's exit: once Claude is gone there is nothing to
+    // reconnect for, and the shim must exit with Claude's code (#2719).
     loop {
         // Connect to portal backend
-        let conn = match connect_to_backend(&config.backend_url, first_connection).await {
+        let Some(connected) = unless_claude_exited(
+            &mut claude_exited,
+            connect_to_backend(&config.backend_url, first_connection),
+        )
+        .await
+        else {
+            break;
+        };
+        let conn = match connected {
             Ok(conn) => {
                 if !first_connection {
                     info!("Reconnected to portal backend");
@@ -415,7 +515,12 @@ async fn run_shim_loop(
                         backoff.current_secs()
                     );
                 }
-                tokio::time::sleep(backoff.sleep_duration()).await;
+                if unless_claude_exited(&mut claude_exited, sleep(backoff.sleep_duration()))
+                    .await
+                    .is_none()
+                {
+                    break;
+                }
                 backoff.advance();
                 first_connection = false;
                 continue;
@@ -429,14 +534,27 @@ async fn run_shim_loop(
             ..config.clone()
         };
 
-        let tunnel_data_grant = match register_session(&mut conn, &config_with_branch).await {
+        let Some(registered) = unless_claude_exited(
+            &mut claude_exited,
+            register_session(&mut conn, &config_with_branch),
+        )
+        .await
+        else {
+            break;
+        };
+        let tunnel_data_grant = match registered {
             Ok(grant) => grant,
             Err(_) => {
                 warn!(
                     "Registration failed, retrying in {}s",
                     backoff.current_secs()
                 );
-                tokio::time::sleep(backoff.sleep_duration()).await;
+                if unless_claude_exited(&mut claude_exited, sleep(backoff.sleep_duration()))
+                    .await
+                    .is_none()
+                {
+                    break;
+                }
                 backoff.advance();
                 first_connection = false;
                 continue;
@@ -472,10 +590,7 @@ async fn run_shim_loop(
             conn,
             &mut output_line_rx,
             &mut perm_request_rx,
-            claude_stdin.clone(),
-            permissions.clone(),
-            output_buffer.clone(),
-            portal_text_tx.clone(),
+            &shared,
             tunnel_data_grant,
         )
         .await;
@@ -500,7 +615,12 @@ async fn run_shim_loop(
                     pending,
                     backoff.current_secs()
                 );
-                tokio::time::sleep(backoff.sleep_duration()).await;
+                if unless_claude_exited(&mut claude_exited, sleep(backoff.sleep_duration()))
+                    .await
+                    .is_none()
+                {
+                    break;
+                }
                 backoff.advance();
             }
             ShimConnectionResult::ServerShutdown(delay) => {
@@ -509,7 +629,12 @@ async fn run_shim_loop(
                     "Server shutting down, reconnecting in {}ms",
                     delay.as_millis()
                 );
-                tokio::time::sleep(delay).await;
+                if unless_claude_exited(&mut claude_exited, sleep(delay))
+                    .await
+                    .is_none()
+                {
+                    break;
+                }
             }
             ShimConnectionResult::SessionTerminated => {
                 info!("Session terminated by server, not reconnecting");
@@ -518,6 +643,22 @@ async fn run_shim_loop(
                 return;
             }
         }
+    }
+
+    info!("Claude exited while disconnected from the portal, shutting down shim");
+    stdout_reader_task.abort();
+    stdin_reader_task.abort();
+}
+
+/// Run `fut`, or give up with `None` as soon as Claude has exited (or the
+/// stdout reader that reports it is gone).
+async fn unless_claude_exited<F: std::future::Future>(
+    claude_exited: &mut watch::Receiver<bool>,
+    fut: F,
+) -> Option<F::Output> {
+    tokio::select! {
+        out = fut => Some(out),
+        _ = claude_exited.wait_for(|exited| *exited) => None,
     }
 }
 
@@ -529,18 +670,18 @@ enum ShimConnectionResult {
 }
 
 /// Run the message loop for a single WebSocket connection.
-#[allow(clippy::too_many_arguments)]
 async fn run_shim_connection(
     config: &ProxySessionConfig,
     conn: crate::session::NativeConnection,
     output_line_rx: &mut mpsc::UnboundedReceiver<(u64, serde_json::Value)>,
     perm_request_rx: &mut mpsc::UnboundedReceiver<ProxyToServer>,
-    claude_stdin: Arc<Mutex<tokio::process::ChildStdin>>,
-    permissions: Arc<Mutex<HashMap<String, PermissionState>>>,
-    output_buffer: Arc<Mutex<PendingOutputBuffer>>,
-    portal_text_tx: mpsc::UnboundedSender<String>,
+    shared: &ShimSharedState,
     tunnel_data_grant: Option<(String, shared::TunnelSizing)>,
 ) -> ShimConnectionResult {
+    let claude_stdin = &shared.claude_stdin;
+    let permissions = &shared.permissions;
+    let output_buffer = &shared.output_buffer;
+    let portal_text_tx = &shared.portal_text_tx;
     let (ws_write, ws_read) = conn.split();
     let ws_write: SharedWsWrite = Arc::new(Mutex::new(ws_write));
 
@@ -549,14 +690,10 @@ async fn run_shim_connection(
     let tunnel = session_lib::tunnel::TunnelManager::new(ws_write.clone());
 
     // Bring up the binary data plane, if the backend issued a ticket (#1506).
-    // Detached and non-fatal: any failure leaves tunneling on the control socket.
+    // Non-fatal, and owned by the manager: `tunnel.shutdown()` at the end of
+    // this connection aborts it, so reconnects don't leak sockets (#1859).
     if let Some((ticket, sizing)) = tunnel_data_grant {
-        tokio::spawn(session_lib::tunnel::run_data_plane(
-            tunnel.clone(),
-            config.backend_url.clone(),
-            ticket,
-            sizing,
-        ));
+        tunnel.start_data_plane(config.backend_url.clone(), ticket, sizing);
     }
 
     // Single event channel for all WebSocket reader events
@@ -572,7 +709,7 @@ async fn run_shim_connection(
             event = event_rx.recv() => {
                 match event {
                     Some(WsEvent::Input(input)) => {
-                        debug!("Portal input: {}", &input.text[..input.text.len().min(80)]);
+                        debug!("Portal input: {}", shared::fmt::truncate_str(&input.text, 80));
                         let _ = portal_text_tx.send(input.text.clone());
                         let mut stdin = claude_stdin.lock().await;
                         let claude_input =
@@ -590,7 +727,7 @@ async fn run_shim_connection(
                         let ack = input.ack;
                         debug!(
                             "Portal wiggum input: {}",
-                            &prompt_text[..prompt_text.len().min(60)]
+                            shared::fmt::truncate_str(&prompt_text, 60)
                         );
                         let prompt = wiggum_prompt(&prompt_text);
                         let _ = portal_text_tx.send(prompt.clone());
@@ -606,22 +743,18 @@ async fn run_shim_connection(
                     }
                     Some(WsEvent::PermissionResponse(perm_response)) => {
                         let request_id = &perm_response.request_id;
-                        let should_forward = {
-                            let mut perms = permissions.lock().await;
-                            match perms.get_mut(request_id) {
-                                Some(state @ PermissionState::Pending) => {
-                                    *state = PermissionState::Answered;
-                                    debug!("Permission {} answered by portal", request_id);
-                                    true
-                                }
-                                Some(PermissionState::Answered) => {
-                                    debug!("Permission {} already answered, ignoring portal response", request_id);
-                                    false
-                                }
-                                None => {
-                                    warn!("Unknown permission {}, forwarding", request_id);
-                                    true
-                                }
+                        let should_forward = match permissions.lock().await.answer(request_id) {
+                            Answer::First => {
+                                debug!("Permission {} answered by portal", request_id);
+                                true
+                            }
+                            Answer::Duplicate => {
+                                debug!("Permission {} already answered, ignoring portal response", request_id);
+                                false
+                            }
+                            Answer::Unknown => {
+                                warn!("Unknown permission {}, forwarding", request_id);
+                                true
                             }
                         };
 
@@ -665,7 +798,11 @@ async fn run_shim_connection(
                         }
                     }
                     Some(WsEvent::FileDownloadRequest(request)) => {
-                        let response = read_download_file(&config.working_directory, &request).await;
+                        let response = session_lib::proxy_session::file_transfer::read_download_file(
+                            &config.working_directory,
+                            &request,
+                        )
+                        .await;
                         let msg = ProxyToServer::FileDownloadResponse(response);
                         let mut ws = ws_write.lock().await;
                         if let Err(e) = ws.send(msg).await {
@@ -680,8 +817,14 @@ async fn run_shim_connection(
                 }
             }
 
-            // Claude output ready to send to portal (seq was assigned at buffer push time)
-            Some((seq, content)) = output_line_rx.recv() => {
+            // Claude output ready to send to portal (seq was assigned at buffer
+            // push time). The channel closes only once the stdout reader has
+            // ended and every queued line was delivered: Claude has exited.
+            output = output_line_rx.recv() => {
+                let Some((seq, content)) = output else {
+                    info!("Claude stdout closed, ending portal connection");
+                    break ShimConnectionResult::ClaudeExited;
+                };
                 let msg = ProxyToServer::SequencedOutput {
                     seq,
                     content,
@@ -694,7 +837,7 @@ async fn run_shim_connection(
                 }
             }
 
-            // Permission request from claude → send as typed PermissionRequest
+            // Permission request or cancellation from claude → send as typed frame
             Some(perm_msg) = perm_request_rx.recv() => {
                 let mut ws = ws_write.lock().await;
                 if let Err(e) = ws.send(perm_msg).await {
@@ -718,83 +861,6 @@ where
     writer.write_all(line.as_bytes()).await?;
     writer.write_all(b"\n").await?;
     writer.flush().await
-}
-
-async fn read_download_file(
-    working_directory: &str,
-    request: &shared::FileDownloadRequestFields,
-) -> shared::FileDownloadResponseFields {
-    use base64::Engine;
-    use std::path::{Component, Path};
-
-    let fail = |error: &str| shared::FileDownloadResponseFields {
-        request_id: request.request_id,
-        success: false,
-        filename: None,
-        media_type: None,
-        size: None,
-        data_base64: None,
-        error: Some(error.to_string()),
-    };
-
-    let requested = Path::new(&request.path);
-    if requested.is_absolute()
-        || requested.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
-        return fail("invalid relative path");
-    }
-
-    let root = match tokio::fs::canonicalize(working_directory).await {
-        Ok(path) => path,
-        Err(_) => return fail("working directory is unavailable"),
-    };
-    let canonical = match tokio::fs::canonicalize(root.join(requested)).await {
-        Ok(path) => path,
-        Err(_) => return fail("file not found"),
-    };
-    if !canonical.starts_with(&root) {
-        return fail("path escapes working directory");
-    }
-
-    let metadata = match tokio::fs::metadata(&canonical).await {
-        Ok(metadata) => metadata,
-        Err(_) => return fail("file not found"),
-    };
-    if !metadata.is_file() {
-        return fail("path is not a file");
-    }
-    if metadata.len() > request.max_bytes {
-        return fail("file exceeds size limit");
-    }
-
-    let bytes = match tokio::fs::read(&canonical).await {
-        Ok(bytes) => bytes,
-        Err(_) => return fail("failed to read file"),
-    };
-    if bytes.len() as u64 > request.max_bytes {
-        return fail("file exceeds size limit");
-    }
-
-    let filename = canonical
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("download")
-        .to_string();
-
-    shared::FileDownloadResponseFields {
-        request_id: request.request_id,
-        success: true,
-        filename: Some(filename),
-        media_type: Some("application/octet-stream".to_string()),
-        size: Some(bytes.len() as u64),
-        data_base64: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
-        error: None,
-    }
 }
 
 /// Extract the text content from a user message echo.
@@ -829,38 +895,24 @@ fn interrupt_control_request_line() -> Result<String, serde_json::Error> {
     serde_json::to_string(&input)
 }
 
-/// Build a ControlResponse from a portal PermissionResponse.
-/// Mirrors the logic in session.rs run_main_loop's permission handling.
+/// Build a ControlResponse from a portal PermissionResponse with the same
+/// mapping the managed Claude session uses.
 fn build_control_response(perm: &PermissionResponseData) -> ControlResponse {
-    use claude_codes::io::Permission;
-
-    let input_value = perm
-        .input
-        .clone()
-        .unwrap_or(serde_json::Value::Object(Default::default()));
-
-    if perm.allow {
-        let permissions: Vec<Permission> = perm
-            .permissions
-            .iter()
-            .map(Permission::from_suggestion)
-            .collect();
-
-        if permissions.is_empty() {
-            ControlResponse::from_result(&perm.request_id, PermissionResult::allow(input_value))
-        } else {
-            ControlResponse::from_result(
-                &perm.request_id,
-                PermissionResult::allow_with_typed_permissions(input_value, permissions),
-            )
-        }
-    } else {
-        let reason = perm
-            .reason
-            .clone()
-            .unwrap_or_else(|| "User denied".to_string());
-        ControlResponse::from_result(&perm.request_id, PermissionResult::deny(reason))
-    }
+    claude_control_response(
+        &perm.request_id,
+        PermissionDecision {
+            human_decision: perm.human_decision,
+            allow: perm.allow,
+            modified_input: perm.input.clone(),
+            remember: perm
+                .permissions
+                .iter()
+                .cloned()
+                .map(serde_json::Value::from)
+                .collect(),
+            reason: perm.reason.clone(),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -884,5 +936,111 @@ mod tests {
         let line2 = interrupt_control_request_line().expect("serialize interrupt");
         let v2: serde_json::Value = serde_json::from_str(&line2).unwrap();
         assert_ne!(v["request_id"], v2["request_id"]);
+    }
+
+    /// The debug preview of portal input used to slice at byte 80 and panic
+    /// when a multi-byte character straddled it (#2719).
+    #[test]
+    fn input_preview_survives_multibyte_char_at_cut() {
+        let text = format!("{}é tail", "a".repeat(79));
+        assert!(!text.is_char_boundary(80));
+        assert_eq!(shared::fmt::truncate_str(&text, 80), "a".repeat(79));
+    }
+
+    #[test]
+    fn permission_answers_are_first_then_duplicate() {
+        let mut tracker = PermissionTracker::default();
+        tracker.track("r1".into());
+        assert_eq!(tracker.answer("r1"), Answer::First);
+        assert_eq!(tracker.answer("r1"), Answer::Duplicate);
+        assert_eq!(tracker.answer("never-seen"), Answer::Unknown);
+        assert!(tracker.pending.is_empty());
+    }
+
+    /// A prompt Claude withdrew is no longer pending, and an answer that
+    /// still arrives for it is treated as a stale duplicate.
+    #[test]
+    fn cancelled_permission_is_settled() {
+        let mut tracker = PermissionTracker::default();
+        tracker.track("r1".into());
+        tracker.cancel("r1");
+        assert!(tracker.pending.is_empty());
+        assert_eq!(tracker.answer("r1"), Answer::Duplicate);
+    }
+
+    /// "Always allow" returns Claude's suggestions verbatim, including the
+    /// whole-tool rule (no `ruleContent`) and `addDirectories` update the
+    /// old `Permission::from_suggestion` conversion dropped.
+    #[test]
+    fn remembered_suggestions_are_returned_verbatim() {
+        let suggestions = serde_json::json!([
+            {"type": "addRules", "rules": [{"toolName": "Bash"}],
+             "behavior": "allow", "destination": "localSettings"},
+            {"type": "addDirectories", "directories": ["/tmp"], "destination": "session"}
+        ]);
+        let perm = PermissionResponseData {
+            human_decision: None,
+            request_id: "r1".to_string(),
+            allow: true,
+            input: Some(serde_json::json!({"command": "ls"})),
+            permissions: serde_json::from_value(suggestions.clone()).unwrap(),
+            reason: None,
+        };
+        let response = serde_json::to_value(build_control_response(&perm)).unwrap();
+        let result = &response["response"]["response"];
+        assert_eq!(result["behavior"], "allow");
+        assert_eq!(result["updatedInput"], serde_json::json!({"command": "ls"}));
+        assert_eq!(result["updatedPermissions"], suggestions);
+    }
+
+    /// Long sessions must not grow the tracker without bound (#2719).
+    #[test]
+    fn answered_memory_is_bounded() {
+        let mut tracker = PermissionTracker::default();
+        for i in 0..(ANSWERED_MEMORY + 50) {
+            let id = format!("r{i}");
+            tracker.track(id.clone());
+            assert_eq!(tracker.answer(&id), Answer::First);
+        }
+        assert!(tracker.pending.is_empty());
+        assert_eq!(tracker.answered.len(), ANSWERED_MEMORY);
+        // The oldest ids aged out; the newest are still recognised.
+        assert_eq!(tracker.answer("r0"), Answer::Unknown);
+        let newest = format!("r{}", ANSWERED_MEMORY + 49);
+        assert_eq!(tracker.answer(&newest), Answer::Duplicate);
+    }
+
+    /// While the backend is unreachable the reconnect loop sleeps and
+    /// redials; Claude exiting must cut that wait short (#2719).
+    #[tokio::test]
+    async fn claude_exit_interrupts_a_reconnect_wait() {
+        let (tx, mut rx) = watch::channel(false);
+        let waiter = tokio::spawn(async move {
+            unless_claude_exited(&mut rx, sleep(Duration::from_secs(3600))).await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiter.is_finished());
+        tx.send(true).unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .expect("must stop waiting once Claude exits")
+            .unwrap();
+        assert!(outcome.is_none());
+    }
+
+    #[tokio::test]
+    async fn unless_claude_exited_passes_through_while_claude_runs() {
+        let (_tx, mut rx) = watch::channel(false);
+        assert_eq!(unless_claude_exited(&mut rx, async { 7 }).await, Some(7));
+    }
+
+    /// If the stdout reader is gone without reporting, treat Claude as gone
+    /// rather than waiting forever.
+    #[tokio::test]
+    async fn lost_exit_reporter_counts_as_exit() {
+        let (tx, mut rx) = watch::channel(false);
+        drop(tx);
+        let outcome = unless_claude_exited(&mut rx, sleep(Duration::from_secs(3600))).await;
+        assert!(outcome.is_none());
     }
 }

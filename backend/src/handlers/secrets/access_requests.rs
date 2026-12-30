@@ -266,7 +266,7 @@ fn resolve_live(
     store::require_live(&row)?;
     Ok(row)
 }
-pub(super) fn publish(
+pub(crate) fn publish(
     state: &AppState,
     message: Option<crate::models::Message>,
 ) -> Result<(), AppError> {
@@ -275,7 +275,7 @@ pub(super) fn publish(
         let content = serde_json::from_str(&message.content)
             .map_err(|_| AppError::ServiceUnavailable("Stored approval notice unavailable"))?;
         state.session_manager.broadcast_to_web_clients(
-            &message.session_id.to_string(),
+            &message.session_id,
             shared::ServerToClient::AgentOutput {
                 content,
                 agent_type,
@@ -382,9 +382,7 @@ fn create_row(
         .find(process.session)
         .first::<crate::models::Session>(conn)?;
     if state.session_manager.launcher_owner(process.launcher) != Some(process.user)
-        || !state
-            .session_manager
-            .is_proxy_connected(&session.session_key)
+        || !state.session_manager.is_proxy_connected(&session.id)
     {
         return Err(AppError::Conflict("Requesting process is not connected"));
     }

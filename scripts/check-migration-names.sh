@@ -69,8 +69,8 @@ if [[ $ERRORS -gt 0 ]]; then
     echo "To fix, rename the migration directory to match the format:"
     echo "  YYYY-MM-DD-HHMMSS_snake_case_description"
     echo ""
-    echo "If renaming an existing migration, update the database with:"
-    echo "  See scripts/fix_migration_names.sql for an example"
+    echo "If renaming an already-applied migration, reconcile its version row in"
+    echo "  __diesel_schema_migrations (only when the corresponding DDL is already applied)."
     exit 1
 else
     echo "PASSED: All migrations follow naming convention"

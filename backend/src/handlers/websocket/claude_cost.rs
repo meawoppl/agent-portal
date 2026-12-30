@@ -1,6 +1,6 @@
 //! Durable accounting for Claude results, separate from transcript retention.
 
-use claude_codes::io::ResultMessage;
+use crate::provider::claude::ResultDetails;
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Bool, Double, Nullable, Text, Uuid as SqlUuid};
 use shared::claude_cost::ClaudeResultCost;
@@ -19,7 +19,7 @@ pub(super) fn record_result_metadata(
     content: &serde_json::Value,
     subagent_tokens: i64,
 ) -> QueryResult<()> {
-    if let Ok(result) = serde::Deserialize::deserialize(content) {
+    if let Ok(result) = ResultDetails::decode(content) {
         return record_typed_result(conn, session_id, &result, subagent_tokens);
     }
 
@@ -44,16 +44,12 @@ pub(super) fn record_result_metadata(
 fn record_typed_result(
     conn: &mut PgConnection,
     session_id: Uuid,
-    result: &ResultMessage,
+    result: &ResultDetails,
     subagent_tokens: i64,
 ) -> QueryResult<()> {
-    let tokens = result.usage.as_ref().map(|usage| {
-        [
-            usage.input_tokens as i64,
-            usage.output_tokens as i64 + subagent_tokens,
-            usage.cache_creation_input_tokens as i64,
-            usage.cache_read_input_tokens as i64,
-        ]
+    let tokens = result.tokens.map(|mut totals| {
+        totals[1] += subagent_tokens;
+        totals
     });
     conn.transaction(|conn| {
         let (cost, additive) = claim_result_cost(conn, session_id, result)?;
@@ -64,10 +60,10 @@ fn record_typed_result(
 fn claim_result_cost(
     conn: &mut PgConnection,
     session_id: Uuid,
-    result: &ResultMessage,
+    result: &ResultDetails,
 ) -> QueryResult<(Option<f64>, bool)> {
     let result_uuid = result.uuid.as_deref().filter(|id| !id.trim().is_empty());
-    let cost = ClaudeResultCost::from_result(result);
+    let cost = result.cost;
     if cost == ClaudeResultCost::Unavailable {
         return Ok((None, false));
     }
@@ -129,7 +125,7 @@ mod tests {
     use super::*;
     use crate::schema::{claude_result_cost_ledger, sessions, users};
     use crate::test_support::{insert_session, insert_user, shared_pool};
-    use claude_codes::io::ModelUsageEntry;
+    use claude_codes::io::{ModelUsageEntry, ResultMessage};
     use diesel::connection::SimpleConnection;
     use std::collections::BTreeMap;
 
@@ -138,7 +134,7 @@ mod tests {
         id: Uuid,
         result: &ResultMessage,
     ) -> QueryResult<()> {
-        record_typed_result(conn, id, result, 0)
+        record_result_metadata(conn, id, &serde_json::to_value(result).unwrap(), 0)
     }
 
     fn result(id: &str, cumulative: f64, delta: Option<f64>) -> ResultMessage {
@@ -272,19 +268,39 @@ mod tests {
             // A transaction-local schema exercises the actual migration,
             // including malformed old content, without touching shared tables.
             let name = format!("cost_test_{}", Uuid::new_v4().simple());
-            conn.batch_execute(&format!("CREATE SCHEMA {name}; SET LOCAL search_path TO {name}; CREATE TABLE sessions (id uuid PRIMARY KEY, total_cost_usd double precision NOT NULL); CREATE TABLE messages (session_id uuid, role text, agent_type text, content text);"))?;
+            conn.batch_execute(&format!(
+                "CREATE SCHEMA {name}; SET LOCAL search_path TO {name}; CREATE TABLE sessions (
+                id uuid PRIMARY KEY, total_cost_usd double precision NOT NULL,
+                input_tokens bigint DEFAULT 0, output_tokens bigint DEFAULT 0,
+                cache_creation_tokens bigint DEFAULT 0, cache_read_tokens bigint DEFAULT 0,
+                last_activity timestamp DEFAULT now()
+            ); CREATE TABLE messages (session_id uuid, role text, agent_type text, content text);"
+            ))?;
             let id = Uuid::new_v4();
-            diesel::sql_query("INSERT INTO sessions VALUES ($1, 12.0)").bind::<SqlUuid,_>(id).execute(conn)?;
+            diesel::sql_query("INSERT INTO sessions (id, total_cost_usd) VALUES ($1, 12.0)")
+                .bind::<SqlUuid, _>(id)
+                .execute(conn)?;
             let old = result("old-result", 100.0, Some(4.0));
-            for content in [serde_json::to_string(&old).unwrap(), "not-json".to_string(), r#"{"uuid":""}"#.to_string()] {
-                diesel::sql_query("INSERT INTO messages VALUES ($1, 'result', 'claude', $2)").bind::<SqlUuid,_>(id).bind::<Text,_>(content).execute(conn)?;
+            for content in [
+                serde_json::to_string(&old).unwrap(),
+                "not-json".to_string(),
+                r#"{"uuid":""}"#.to_string(),
+            ] {
+                diesel::sql_query("INSERT INTO messages VALUES ($1, 'result', 'claude', $2)")
+                    .bind::<SqlUuid, _>(id)
+                    .bind::<Text, _>(content)
+                    .execute(conn)?;
             }
-            conn.batch_execute(include_str!("../../../migrations/2026-11-09-233000_claude_result_cost_ledger/up.sql"))?;
+            conn.batch_execute(include_str!(
+                "../../../migrations/2026-11-09-233000_claude_result_cost_ledger/up.sql"
+            ))?;
             record_result_cost(conn, id, &old)?;
             assert_eq!(total(conn, id), 12.0);
             record_result_cost(conn, id, &result("new-result", 1.0, Some(1.0)))?;
             assert_eq!(total(conn, id), 13.0);
-            conn.batch_execute(include_str!("../../../migrations/2026-11-09-233000_claude_result_cost_ledger/down.sql"))?;
+            conn.batch_execute(include_str!(
+                "../../../migrations/2026-11-09-233000_claude_result_cost_ledger/down.sql"
+            ))?;
             Ok(())
         });
     }

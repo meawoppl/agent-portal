@@ -551,15 +551,13 @@
 /* Computer lifecycle actions share the agent install button treatment. */
 .launcher-update-actions {
     display: grid;
-    grid-template-columns: max-content;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.5rem;
-    justify-content: start;
     align-items: center;
 }
 
-.launcher-update-primary,
-.launcher-restart-button,
-.launcher-update-secondary {
+.launcher-update-actions > button {
+    width: 100%;
     white-space: nowrap;
 }
 
@@ -586,7 +584,7 @@
 }
 
 .launcher-update-secondary.is-placeholder {
-    display: none;
+    visibility: hidden;
 }
 
 /* Per-launcher update lifecycle feedback (#710 follow-up) */
@@ -607,6 +605,10 @@
     font-size: 0.85rem;
     padding-bottom: 0.25rem;
 }
+.launcher-status:empty::before {
+    content: "\00a0";
+}
+
 .launcher-status--waiting {
     color: var(--text-secondary);
 }
@@ -1612,6 +1614,25 @@
 }
 
 /* Settings ▸ Schedule */
+.schedule-frequent {
+    padding: 0.75rem;
+    margin-bottom: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+
+.schedule-frequent summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.schedule-frequent label {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    padding: 0.4rem 0;
+    overflow-wrap: anywhere;
+}
 .schedule-calendar {
     position: relative;
     max-height: min(65vh, 40rem);
@@ -1888,6 +1909,19 @@
     font-size: 16px;
 }
 
+.pebble-settings :is(input, select),
+.linked-portals input,
+.settings-picker {
+    color-scheme: dark;
+    accent-color: var(--accent);
+}
+
+.pebble-settings :is(input, select):focus-visible,
+.linked-portals input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
 .linked-portal-card {
     margin-block: 16px;
     padding: 16px;
@@ -2052,4 +2086,261 @@
     border-radius: 6px;
     white-space: nowrap;
     text-overflow: ellipsis;
+}
+
+/* Shared computers (Settings → Computers) */
+.shared-hosts-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.shared-host-owner,
+.shared-host-audience {
+    display: block;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
+.shared-host-modal {
+    width: min(640px, 94vw);
+}
+
+.shared-host-summary,
+.shared-host-hint {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
+.shared-host-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.75rem 0;
+    border-top: 1px solid var(--border);
+}
+
+.shared-host-block h3 {
+    margin: 0;
+    font-size: 0.95rem;
+}
+
+.shared-host-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.shared-host-create {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+.shared-host-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+
+.pebble-settings select,
+.pebble-value input,
+.linked-portals input[type="url"],
+.shared-host-field input,
+.shared-host-field select,
+.shared-host-add-person input,
+.shared-host-add-person select,
+.shared-host-transfer select,
+.shared-host-grant select {
+    padding: 0.35rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-darker);
+    color: var(--text-primary);
+    font: inherit;
+}
+
+.shared-host-add-person input {
+    flex: 1 1 12rem;
+    min-width: 0;
+}
+
+.shared-host-audience-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
+
+.shared-host-audience-option {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    cursor: pointer;
+}
+
+.shared-host-audience-option.is-disabled {
+    color: var(--text-muted);
+    cursor: not-allowed;
+}
+
+.shared-host-preview,
+.shared-host-revoke {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-darker);
+}
+
+.shared-host-preview p,
+.shared-host-revoke p {
+    margin: 0;
+}
+
+.shared-host-gained {
+    color: var(--success);
+}
+
+.shared-host-lost,
+.shared-host-failure {
+    color: var(--warning);
+}
+
+.shared-host-terms {
+    margin: 0;
+    padding-left: 1.2rem;
+    font-size: 0.85rem;
+}
+
+.shared-host-grants {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.shared-host-grant {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0;
+}
+
+.shared-host-grant-name {
+    flex: 1 1 10rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.shared-host-grant-running {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
+.shared-host-inherited .shared-host-grant-name {
+    color: var(--text-secondary);
+}
+
+.shared-host-enrollment {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.shared-host-enrollment-code {
+    overflow-wrap: anywhere;
+    user-select: all;
+}
+
+.shared-host-offers {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+}
+
+.shared-host-offer {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 0.75rem;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+}
+
+.shared-host-offer p {
+    margin: 0;
+}
+
+@media (width <= 600px) {
+    .shared-hosts-table .shared-host-access {
+        display: none;
+    }
+
+    .shared-host-actions > button {
+        flex: 1 1 auto;
+    }
+}
+
+.pebble-settings {
+    display: grid;
+    gap: 0.75rem;
+    max-width: 40rem;
+}
+
+.pebble-settings h3 {
+    margin: 1rem 0 0;
+}
+
+.pebble-settings ol {
+    margin: 0;
+    padding-inline-start: 1.5rem;
+}
+
+.pebble-settings li + li {
+    margin-block-start: 0.4rem;
+}
+
+.pebble-settings select,
+.pebble-value input {
+    min-width: 0;
+    width: 100%;
+}
+
+.pebble-value,
+.pebble-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.pebble-actions {
+    flex-wrap: wrap;
+}
+
+.pebble-value .copy-button {
+    position: static;
+    opacity: 1;
+}
+
+.pebble-settings dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.5rem 1rem;
+    margin: 0;
+}
+
+.pebble-settings dd {
+    margin: 0;
 }

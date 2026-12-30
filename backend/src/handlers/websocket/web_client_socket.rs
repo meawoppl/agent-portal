@@ -1,4 +1,5 @@
 mod claude_stream_redaction;
+mod subscriptions;
 
 use super::browser_redaction::{CheckFailed, CheckedRules};
 use super::permissions::{handle_permission_response, replay_pending_permission};
@@ -6,6 +7,7 @@ use super::replay::replay_history;
 use super::session_manager::{outbound::Delivery, DedupVerdict, EnqueueInput, InputDeliveryState};
 use super::uploads::{handle_file_upload_chunk, handle_file_upload_start, PendingUpload};
 use super::{SessionId, SessionManager, WebClientSender};
+use crate::errors::AppError;
 use crate::handlers::session_access::is_session_mutator;
 use crate::AppState;
 use axum::extract::ws::{Message, Utf8Bytes, WebSocket};
@@ -20,36 +22,9 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
-const LINKED_RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Only outbound reads may reuse successful authorization. Incoming commands
-/// always validate freshly, and the idle timer forces validation even under load.
-#[derive(Default)]
-struct OutboundAuthorization {
-    last_success: Option<std::time::Instant>,
-}
-
-impl OutboundAuthorization {
-    fn check<E>(
-        &mut self,
-        now: std::time::Instant,
-        force: bool,
-        validate: impl FnOnce() -> Result<(), E>,
-    ) -> Result<(), E> {
-        if !force
-            && self
-                .last_success
-                .is_some_and(|last| now.duration_since(last) < LINKED_RECHECK_INTERVAL)
-        {
-            return Ok(());
-        }
-        // Never retain a success across a failed forced check.
-        self.last_success = None;
-        validate()?;
-        self.last_success = Some(now);
-        Ok(())
-    }
-}
+mod authorization;
+use authorization::{authorize_linked_outbound, OutboundAuthorization, LINKED_RECHECK_INTERVAL};
+use subscriptions::{SubscriptionEvent, Subscriptions};
 
 struct BrowserWriter {
     sink: SplitSink<WebSocket, Message>,
@@ -114,7 +89,7 @@ async fn with_socket_redaction<T>(
         Ok(checked) => checked,
         Err(CheckFailed::PoolBusy) => {
             warn!(
-                "{}: closing browser socket after waiting for a database connection",
+                "{}: closing browser socket after its redaction database deadline",
                 crate::markers::REDACTION_DB_POOL_BUSY
             );
             return None;
@@ -164,7 +139,6 @@ fn redact_outbound(
     frame: &ServerToClient,
     (viewer_rules, owner_rules): OutboundRules,
 ) -> Result<ServerToClient, crate::errors::AppError> {
-    use crate::errors::AppError;
     let mut value = serde_json::to_value(frame)
         .map_err(|_| AppError::ServiceUnavailable("Content redaction unavailable"))?;
     viewer_rules.redact_transport_json(&mut value);
@@ -257,7 +231,6 @@ fn redact_history(
     rules: Option<OutboundRules>,
     json: String,
 ) -> Result<String, crate::errors::AppError> {
-    use crate::errors::AppError;
     let Some((viewer_rules, owner_rules)) = rules else {
         return Ok(json);
     };
@@ -296,8 +269,11 @@ pub async fn handle_web_client_socket(
     let mut dashboard_jobs = tokio::task::JoinSet::new();
     let mut dashboard_ids = std::collections::HashSet::new();
     let mut compatibility_checked = false;
+    let mut multiplex = false;
+    let mut subscriptions = Subscriptions::default();
     let mut session_list_updates = false;
     let mut working_group_updates = false;
+    let mut attention_updates = false;
     let mut pending_replay: Option<tokio::sync::mpsc::Receiver<std::io::Result<String>>> = None;
     let mut session_key: Option<SessionId> = None;
     let mut verified_session_id: Option<Uuid> = None;
@@ -310,23 +286,16 @@ pub async fn handle_web_client_socket(
         services: crate::service_stats::table_for_user(&app_state, user_id),
     });
 
-    let ctx = WebClientCtx {
-        app_state: &app_state,
-        session_manager: &session_manager,
-        db_pool: &db_pool,
-        tx: &tx,
-        user_id,
-        initial_replay_limit,
-        browser_consent_until,
-    };
-
     // Streaming output shares a two-second authorization window per socket;
     // every incoming command still checks live authority. Forced idle checks
     // close revoked sockets even when no traffic is flowing.
     let mut outbound_auth = OutboundAuthorization::default();
     let mut stream_redaction = claude_stream_redaction::Stream::default();
     let mut recheck = tokio::time::interval(LINKED_RECHECK_INTERVAL);
-    loop {
+    // A home socket can idle without subscriptions. Reopening a session
+    // needs one current access check, even if many ticks elapsed while idle.
+    recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    'socket: loop {
         tokio::select! {
             _ = queue_cancel.cancelled() => { lifetime.reason = "server_closed"; break; },
             completed = dashboard_jobs.join_next(), if !dashboard_jobs.is_empty() => {
@@ -340,8 +309,35 @@ pub async fn handle_web_client_socket(
                     break;
                 }
             }
-            _ = recheck.tick(), if linked.is_some() => {
-                if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), true, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { lifetime.reason = "auth"; break; }
+            _ = recheck.tick(), if linked.is_some() || !subscriptions.is_empty() => {
+                if authorize_linked_outbound(linked.as_ref(), &app_state, &mut outbound_auth, true).await.is_err() { lifetime.reason = "auth"; break; }
+                if !subscriptions.is_empty() {
+                    for ended in subscriptions.sweep_revoked(&app_state, user_id).await {
+                        if ws_sender.send(ended).await.is_err() { lifetime.reason = "write_failed"; break 'socket; }
+                    }
+                }
+            }
+            (subscription_id, event) = subscriptions.next(), if !subscriptions.is_empty() => {
+                let outgoing = match event {
+                    SubscriptionEvent::Ended(reason) => {
+                        subscriptions::Outgoing::Control(subscriptions.end(subscription_id, reason))
+                    }
+                    event => subscriptions.prepare_delivery(subscription_id, event, &app_state, user_id).await,
+                };
+                match outgoing {
+                    subscriptions::Outgoing::Session { session_id, json } => {
+                        // Check after redaction and mailbox waits, immediately before delivery.
+                        if subscriptions::check_delivery(&app_state, linked.as_ref(), session_id, user_id).await.is_err() {
+                            if ws_sender.send(subscriptions.end(subscription_id, "Session access unavailable")).await.is_err() { break; }
+                        } else if ws_sender.send_json(json).await.is_err() {
+                            lifetime.reason = "write_failed";
+                            break;
+                        }
+                    }
+                    subscriptions::Outgoing::Control(frame) => {
+                        if ws_sender.send(frame).await.is_err() { lifetime.reason = "write_failed"; break; }
+                    }
+                }
             }
             replayed = async {
                 match pending_replay.as_mut() {
@@ -351,7 +347,7 @@ pub async fn handle_web_client_socket(
             }, if pending_replay.is_some() => {
                 match replayed {
                     Some(Ok(msg)) => {
-                        if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), false, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { lifetime.reason = "auth"; break; }
+                        if authorize_linked_outbound(linked.as_ref(), &app_state, &mut outbound_auth, false).await.is_err() { lifetime.reason = "auth"; break; }
                         let Some(msg) = with_socket_redaction(&app_state, verified_session_id, |checked| {
                             redact_history(scoped_rules(checked, user_id), msg)
                         }).await else { break; };
@@ -373,7 +369,10 @@ pub async fn handle_web_client_socket(
                 if matches!(frame, ServerToClient::WorkingGroupsChanged) && !working_group_updates {
                     continue;
                 }
-                if linked.as_ref().is_some_and(|auth| outbound_auth.check(std::time::Instant::now(), false, || auth.authorize(&app_state, shared::api::TokenScope::Read)).is_err()) { lifetime.reason = "auth"; break; }
+                if matches!(frame, ServerToClient::SessionAttention { .. }) && !attention_updates {
+                    continue;
+                }
+                if authorize_linked_outbound(linked.as_ref(), &app_state, &mut outbound_auth, false).await.is_err() { lifetime.reason = "auth"; break; }
                 let Some(msg) = with_socket_redaction(&app_state, frame_session(verified_session_id, frame), |checked| {
                     let binding = verified_session_id.map(|id| (id, checked.owner, checked.catalog.generation));
                     sanitize_delivery(scoped_rules(checked, user_id), msg, &mut stream_redaction, binding)
@@ -387,7 +386,6 @@ pub async fn handle_web_client_socket(
                         let Some(client_msg) = with_socket_redaction(&app_state, None, |checked| {
                             crate::secrets::redaction::sanitize_for_user(&checked.catalog.scoped_for(user_id), client_msg)
                         }).await else { break; };
-                        if linked.as_ref().is_some_and(|auth| auth.authorize(&app_state, crate::handlers::federation::message_scope(&client_msg)).is_err()) { lifetime.reason = "auth"; break; }
                         // Negotiate inline: a rejection must reach the socket before
                         // closing, and no later pipelined mutation may dispatch.
                         let version = match &client_msg {
@@ -402,16 +400,31 @@ pub async fn handle_web_client_socket(
                             let error = shared::protocol::check_protocol_version(version, "browser").err();
                             compatibility_checked = error.is_none();
                             if let ClientToServer::Hello { capabilities, .. } = &client_msg {
+                                if session_key.is_some() || !subscriptions.is_empty() { break; }
+                                if let Some(auth) = &linked {
+                                    if auth.authorize_off_thread(&app_state, shared::api::TokenScope::Read).await.is_err() {
+                                        lifetime.reason = "auth";
+                                        break;
+                                    }
+                                }
                                 let rejected = error.is_some();
+                                multiplex = !rejected && capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_SESSION_SUBSCRIPTIONS);
                                 session_list_updates = capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_SESSION_LIST);
                                 working_group_updates = capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_WORKING_GROUPS);
+                                attention_updates = capabilities.iter().any(|cap| cap == shared::protocol::CLIENT_CAPABILITY_SESSION_ATTENTION);
                                 if ws_sender.send(ServerToClient::HelloAck {
                                     protocol_version: shared::protocol::PROTOCOL_VERSION,
+                                    capabilities: if multiplex { vec![shared::protocol::CLIENT_CAPABILITY_SESSION_SUBSCRIPTIONS.into()] } else { Vec::new() },
                                     success: !rejected,
                                     error,
                                 }).await.is_err() || rejected { break; }
                                 if session_list_updates && tx.send(ServerToClient::SessionListChanged).is_err() {
                                     break;
+                                }
+                                // The watcher sends it, keeping this socket's
+                                // snapshots in the order they were read.
+                                if attention_updates {
+                                    session_manager.request_attention_snapshot(user_id);
                                 }
                                 continue;
                             }
@@ -444,8 +457,46 @@ pub async fn handle_web_client_socket(
                             }
                             continue;
                         }
-                        // Message handling checks out pooled connections; see `run_blocking`.
-                        if super::run_blocking(|| handle_web_client_message(client_msg, ctx, &mut session_key, &mut verified_session_id, &mut pending_uploads, &mut pending_replay)) { break; }
+                        if multiplex {
+                            if let Some(reply) = subscriptions.handle(
+                                client_msg, &app_state, linked.as_ref(), user_id, browser_consent_until,
+                            ).await {
+                                if ws_sender.send(reply).await.is_err() { lifetime.reason = "write_failed"; break; }
+                            }
+                            continue;
+                        }
+                        if matches!(client_msg, ClientToServer::Subscribe { .. } | ClientToServer::Unsubscribe { .. } | ClientToServer::Session { .. }) {
+                            if ws_sender.send(ServerToClient::Error { message: "Session subscriptions require negotiation".into() }).await.is_err() { break; }
+                            continue;
+                        }
+                        let state = app_state.clone();
+                        let sender = tx.clone();
+                        let uploads = std::mem::take(&mut pending_uploads);
+                        let replay = pending_replay.take();
+                        let cancel = queue_cancel.clone();
+                        let scope = crate::handlers::federation::message_scope(&client_msg);
+                        let command = move || {
+                            let ctx = WebClientCtx {
+                                app_state: &state, session_manager: &state.session_manager,
+                                db_pool: &state.db_pool, tx: &sender, user_id,
+                                initial_replay_limit, browser_consent_until,
+                            };
+                            let (mut key, mut id, mut uploads, mut replay) =
+                                (session_key, verified_session_id, uploads, replay);
+                            let close = cancel.is_cancelled() || handle_web_client_message(client_msg, ctx, &mut key, &mut id, &mut uploads, &mut replay);
+                            (close, key, id, uploads, replay)
+                        };
+                        let result = if let Some(auth) = &linked {
+                            auth.run_authorized_command(&app_state, scope, command).await
+                        } else {
+                            db_pool.run_db_work(command).await
+                        };
+                        let Ok((close, key, id, uploads, replay)) = result else {
+                            lifetime.reason = if linked.is_some() { "auth" } else { "database_worker_failed" };
+                            break;
+                        };
+                        (session_key, verified_session_id, pending_uploads, pending_replay) = (key, id, uploads, replay);
+                        if close { break; }
                     }
                     Err(e) => { warn!("WebSocket decode error: {}", e); }
                 }
@@ -511,6 +562,9 @@ fn handle_web_client_message(
         ..
     } = ctx;
     match client_msg {
+        ClientToServer::Subscribe { .. }
+        | ClientToServer::Unsubscribe { .. }
+        | ClientToServer::Session { .. } => false, // handled by subscriptions
         ClientToServer::Dashboard { .. } => false, // handled asynchronously by the socket
         // Consumed by the socket handshake before command dispatch.
         ClientToServer::Hello { .. } => false,
@@ -619,20 +673,13 @@ fn handle_web_client_message(
             );
             false
         }
-        ClientToServer::FileUploadStart(shared::FileUploadStartFields {
-            upload_id,
-            filename,
-            content_type,
-            total_chunks,
-            total_size,
-            disposition,
-        }) => {
+        ClientToServer::FileUploadStart(fields) => {
             // File uploads end up as `ClaudeInput` on the proxy side — they're
             // mutations too, gate them on editor/owner role.
             if let Some(session_id) = *verified_session_id {
                 if !is_session_mutator(app_state, session_id, user_id) {
                     warn!("Viewer-role user {user_id} attempted FileUploadStart on session {session_id}");
-                    super::uploads::send_upload_failure(tx, upload_id, "permission denied");
+                    super::uploads::send_upload_failure(tx, fields.upload_id, "permission denied");
                     return false;
                 }
             }
@@ -641,13 +688,8 @@ fn handle_web_client_message(
                 session_key,
                 tx,
                 pending_uploads,
-                upload_id,
-                filename,
-                content_type,
-                total_chunks,
-                total_size,
+                fields,
                 app_state.max_image_mb,
-                disposition,
             );
             false
         }
@@ -807,8 +849,8 @@ fn handle_web_register(
             if let Ok(mut conn) = db_pool.get() {
                 crate::log_context::record_session(&mut conn, session_id);
             }
-            let key = SessionId::new(session_id.to_string());
-            *session_key = Some(key.clone());
+            let key = SessionId::from(session_id);
+            *session_key = Some(key);
             *verified_session_id = Some(session_id);
 
             session_manager.add_web_client_with_progress(session_id, tx.clone());
@@ -966,7 +1008,6 @@ fn handle_web_input(
     let client_msg_id = input.client_msg_id;
     let outcome = session_manager.enqueue_input(
         db_pool,
-        key,
         session_id,
         EnqueueInput {
             content: input.content,
@@ -998,658 +1039,13 @@ fn handle_web_input(
 }
 
 #[cfg(test)]
-mod outbound_authorization_tests {
-    use super::*;
-
-    #[test]
-    fn streaming_reuses_success_but_expiry_and_idle_force_validation() {
-        let mut cache = OutboundAuthorization::default();
-        let start = std::time::Instant::now();
-        let calls = std::cell::Cell::new(0);
-        let validate = || {
-            calls.set(calls.get() + 1);
-            Ok::<_, ()>(())
-        };
-        for _ in 0..1000 {
-            cache.check(start, false, validate).unwrap();
-        }
-        assert_eq!(calls.get(), 1);
-        cache
-            .check(start + LINKED_RECHECK_INTERVAL, false, validate)
-            .unwrap();
-        assert_eq!(calls.get(), 2);
-        cache
-            .check(start + LINKED_RECHECK_INTERVAL, true, validate)
-            .unwrap();
-        assert_eq!(calls.get(), 3);
-    }
-
-    #[test]
-    fn failed_forced_check_invalidates_previous_success() {
-        let mut cache = OutboundAuthorization::default();
-        let now = std::time::Instant::now();
-        cache.check(now, false, || Ok::<_, ()>(())).unwrap();
-        assert!(cache.check(now, true, || Err(())).is_err());
-        assert!(cache.check(now, false, || Err(())).is_err());
-    }
-}
+mod outbound_authorization_tests;
 
 #[cfg(test)]
-mod viewer_rejection_tests {
-    use super::*;
-    use crate::models::NewSessionMember;
-    use crate::schema::session_members;
-    use crate::test_support::{insert_session, insert_user, shared_pool, test_app_state};
-
-    fn send(
-        state: &AppState,
-        tx: &WebClientSender,
-        user_id: Uuid,
-        session: Uuid,
-        uploads: &mut HashMap<String, PendingUpload>,
-        message: ClientToServer,
-    ) {
-        let ctx = WebClientCtx {
-            app_state: state,
-            session_manager: &state.session_manager,
-            db_pool: &state.db_pool,
-            tx,
-            user_id,
-            initial_replay_limit: 0,
-            browser_consent_until: None,
-        };
-        handle_web_client_message(
-            message,
-            ctx,
-            &mut Some(SessionId::from(session.to_string())),
-            &mut Some(session),
-            uploads,
-            &mut None,
-        );
-    }
-
-    #[test]
-    fn managed_decisions_require_home_browser_credentials_and_enabled_server() {
-        let Some(pool) = shared_pool() else { return };
-        let mut conn = pool.get().unwrap();
-        let owner = insert_user(&mut conn, "checkpoint-actor");
-        let session = insert_session(&mut conn, owner.id, "checkpoint-browser");
-        let mut state = test_app_state(pool);
-        for (expiry, enabled) in [(None, true), (Some(i64::MAX), false), (Some(0), true)] {
-            state.managed_human_checkpoints = enabled;
-            let (tx, mut rx) = super::super::session_manager::conn_channel(8);
-            let ctx = WebClientCtx {
-                app_state: &state,
-                session_manager: &state.session_manager,
-                db_pool: &state.db_pool,
-                tx: &tx,
-                user_id: owner.id,
-                initial_replay_limit: 0,
-                browser_consent_until: expiry,
-            };
-            handle_web_client_message(
-                ClientToServer::ManagedPermissionResponse {
-                    request_id: Uuid::new_v4().to_string(),
-                    decision: shared::HumanDecision::Allow,
-                },
-                ctx,
-                &mut Some(SessionId::from(session.id.to_string())),
-                &mut Some(session.id),
-                &mut HashMap::new(),
-                &mut None,
-            );
-            assert!(
-                matches!(rx.try_recv().unwrap(), ServerToClient::Error {message} if message.contains("signed-in browser"))
-            );
-        }
-    }
-
-    fn start(upload_id: &str) -> ClientToServer {
-        ClientToServer::FileUploadStart(shared::FileUploadStartFields {
-            upload_id: upload_id.into(),
-            filename: "notes.txt".into(),
-            content_type: "text/plain".into(),
-            total_chunks: 2,
-            total_size: 10,
-            disposition: shared::FileUploadDisposition::Workspace,
-        })
-    }
-
-    fn chunk(upload_id: &str) -> ClientToServer {
-        ClientToServer::FileUploadChunk(shared::FileUploadChunkFields {
-            upload_id: upload_id.into(),
-            chunk_index: 0,
-            data: "aGVsbG8=".into(),
-        })
-    }
-
-    fn upload_failure(message: ServerToClient) -> (String, Option<String>) {
-        match message {
-            ServerToClient::FileUploadResult(result) => {
-                assert!(!result.success);
-                (result.upload_id, result.error)
-            }
-            other => panic!("expected an upload failure, got {other:?}"),
-        }
-    }
-
-    fn refusal(message: ServerToClient) -> String {
-        match message {
-            ServerToClient::Error { message } => message,
-            other => panic!("expected an error, got {other:?}"),
-        }
-    }
-
-    /// A member demoted to viewer gets an answer for every refused mutation,
-    /// on their own socket only, and a refused chunk drops only their own
-    /// upload.
-    #[test]
-    fn demoted_member_gets_a_reply_for_every_refused_mutation() {
-        let Some(pool) = shared_pool() else { return };
-        let state = test_app_state(pool);
-        let mut conn = state.conn().unwrap();
-        let owner = insert_user(&mut conn, "viewer-reject-owner");
-        let editor = insert_user(&mut conn, "viewer-reject-editor");
-        let session = insert_session(&mut conn, owner.id, "viewer-reject");
-        diesel::insert_into(session_members::table)
-            .values(NewSessionMember {
-                session_id: session.id,
-                user_id: editor.id,
-                role: "editor".into(),
-            })
-            .execute(&mut conn)
-            .unwrap();
-        let (proxy_tx, mut proxy_rx) = super::super::conn_channel(64);
-        state.session_manager.register_session(
-            SessionId::from(session.id.to_string()),
-            proxy_tx,
-            tokio_util::sync::CancellationToken::new(),
-        );
-        let (tx, mut rx) = super::super::conn_channel(64);
-        let (owner_tx, mut owner_rx) = super::super::conn_channel(64);
-        state
-            .session_manager
-            .add_web_client(SessionId::from(session.id.to_string()), owner_tx);
-        let mut uploads = HashMap::new();
-        // Another member's connection, holding an upload with the same id.
-        let mut owner_uploads = HashMap::new();
-        send(
-            &state,
-            &tx,
-            editor.id,
-            session.id,
-            &mut uploads,
-            start("u1"),
-        );
-        send(
-            &state,
-            &tx,
-            owner.id,
-            session.id,
-            &mut owner_uploads,
-            start("u1"),
-        );
-        assert!(uploads.contains_key("u1") && owner_uploads.contains_key("u1"));
-        while proxy_rx.try_recv().is_ok() {}
-
-        diesel::update(session_members::table)
-            .filter(session_members::session_id.eq(session.id))
-            .filter(session_members::user_id.eq(editor.id))
-            .set(session_members::role.eq("viewer"))
-            .execute(&mut conn)
-            .unwrap();
-
-        // Mid-upload: the partial upload is dropped and answered once.
-        send(
-            &state,
-            &tx,
-            editor.id,
-            session.id,
-            &mut uploads,
-            chunk("u1"),
-        );
-        assert_eq!(
-            upload_failure(rx.try_recv().unwrap()),
-            ("u1".into(), Some("permission denied".into()))
-        );
-        assert!(uploads.is_empty());
-        assert!(owner_uploads.contains_key("u1"));
-        send(
-            &state,
-            &tx,
-            editor.id,
-            session.id,
-            &mut uploads,
-            chunk("u1"),
-        );
-        // A guessed id names nothing on this connection: nothing to answer.
-        send(
-            &state,
-            &tx,
-            editor.id,
-            session.id,
-            &mut uploads,
-            chunk("someone-else"),
-        );
-        assert!(rx.try_recv().is_err());
-
-        send(
-            &state,
-            &tx,
-            editor.id,
-            session.id,
-            &mut uploads,
-            start("u2"),
-        );
-        assert_eq!(upload_failure(rx.try_recv().unwrap()).0, "u2");
-
-        let answer = ClientToServer::PermissionResponse(shared::PermissionResponseFields {
-            request_id: "r1".into(),
-            allow: true,
-            input: None,
-            permissions: Vec::new(),
-            reason: None,
-        });
-        send(&state, &tx, editor.id, session.id, &mut uploads, answer);
-        assert!(refusal(rx.try_recv().unwrap()).contains("answer permission requests"));
-
-        send(
-            &state,
-            &tx,
-            editor.id,
-            session.id,
-            &mut uploads,
-            ClientToServer::Interrupt,
-        );
-        assert!(refusal(rx.try_recv().unwrap()).contains("stop the agent"));
-
-        let continuation_id = Uuid::new_v4();
-        send(
-            &state,
-            &tx,
-            editor.id,
-            session.id,
-            &mut uploads,
-            ClientToServer::ScheduleLimitContinuation { continuation_id },
-        );
-        match rx.try_recv().unwrap() {
-            ServerToClient::ContinuationStatus {
-                continuation_id: id,
-                status,
-                ..
-            } => assert_eq!((id, status.as_str()), (continuation_id, "failed")),
-            other => panic!("expected a continuation status, got {other:?}"),
-        }
-        assert!(refusal(rx.try_recv().unwrap()).contains("schedule a continuation"));
-
-        // Nothing reached the agent, and no other member heard about it.
-        assert!(proxy_rx.try_recv().is_err());
-        assert!(owner_rx.try_recv().is_err());
-    }
-}
+mod viewer_rejection_tests;
 
 #[cfg(test)]
-mod queued_input_tests {
-    use super::*;
-    use crate::models::NewPendingInput;
-    use crate::schema::{pending_inputs, sessions};
-    use crate::test_support::{insert_session, insert_user, shared_pool, test_app_state};
-
-    fn send_input(
-        state: &AppState,
-        tx: &WebClientSender,
-        user_id: Uuid,
-        session: Uuid,
-        client_msg_id: Uuid,
-    ) {
-        let ctx = WebClientCtx {
-            app_state: state,
-            session_manager: &state.session_manager,
-            db_pool: &state.db_pool,
-            tx,
-            user_id,
-            initial_replay_limit: 0,
-            browser_consent_until: None,
-        };
-        handle_web_client_message(
-            ClientToServer::AgentInput {
-                content: serde_json::json!("while you were away"),
-                send_mode: None,
-                reasoning_effort: None,
-                client_msg_id: Some(client_msg_id),
-            },
-            ctx,
-            &mut Some(SessionId::from(session.to_string())),
-            &mut Some(session),
-            &mut HashMap::new(),
-            &mut None,
-        );
-    }
-
-    /// The stages the sender saw for one input, with whether each was queued.
-    fn stages(
-        rx: &mut crate::handlers::websocket::ConnReceiver<ServerToClient>,
-    ) -> Vec<(shared::InputDeliveryStage, bool)> {
-        std::iter::from_fn(|| rx.try_recv().ok())
-            .filter_map(|frame| match frame {
-                ServerToClient::InputProgress { stage, queued, .. } => Some((stage, queued)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// With the agent offline, an input says it is queued only once it is
-    /// durably stored; a row that fails to persist after a valid sequence
-    /// bump never claims it.
-    #[test]
-    fn offline_input_is_queued_only_when_durably_stored() {
-        use shared::InputDeliveryStage::{Failed, ServerReceived};
-        let Some(pool) = shared_pool() else { return };
-        let state = test_app_state(pool);
-        let mut conn = state.conn().unwrap();
-        let owner = insert_user(&mut conn, "queued-owner");
-        let session = insert_session(&mut conn, owner.id, "queued");
-        let (tx, mut rx) = super::super::conn_channel(64);
-        let (other_tx, mut other_rx) = super::super::conn_channel(64);
-        state
-            .session_manager
-            .add_web_client(SessionId::from(session.id.to_string()), other_tx);
-
-        send_input(&state, &tx, owner.id, session.id, Uuid::new_v4());
-        assert_eq!(stages(&mut rx), [(ServerReceived, true)]);
-        // The queued notice is the sender's alone.
-        assert!(!std::iter::from_fn(|| other_rx.try_recv().ok())
-            .any(|frame| matches!(frame, ServerToClient::InputProgress { queued: true, .. })));
-
-        // Occupy the next sequence: a conflicting insert must roll back its
-        // sequence bump and explicitly reject the input, never claim delivery.
-        let next: i64 = sessions::table
-            .find(session.id)
-            .select(sessions::input_seq)
-            .first(&mut conn)
-            .unwrap();
-        diesel::insert_into(pending_inputs::table)
-            .values(NewPendingInput {
-                session_id: session.id,
-                seq_num: next + 1,
-                content: "\"squatter\"".into(),
-                send_mode: "normal".into(),
-                client_msg_id: None,
-                reasoning_effort: None,
-            })
-            .execute(&mut conn)
-            .unwrap();
-        let rejected_id = Uuid::new_v4();
-        send_input(&state, &tx, owner.id, session.id, rejected_id);
-        assert_eq!(stages(&mut rx), [(Failed, false)]);
-        // A reconnect that missed the rejection must receive a terminal
-        // verdict rather than leave the browser outbox waiting forever.
-        send_input(&state, &tx, owner.id, session.id, rejected_id);
-        assert_eq!(stages(&mut rx), [(Failed, false)]);
-        assert_eq!(
-            sessions::table
-                .find(session.id)
-                .select(sessions::input_seq)
-                .first::<i64>(&mut conn)
-                .unwrap(),
-            next
-        );
-        assert_eq!(
-            pending_inputs::table
-                .filter(pending_inputs::session_id.eq(session.id))
-                .count()
-                .get_result::<i64>(&mut conn)
-                .unwrap(),
-            2
-        );
-        assert_eq!(
-            pending_inputs::table
-                .filter(pending_inputs::session_id.eq(session.id))
-                .filter(pending_inputs::client_msg_id.eq(Some(rejected_id)))
-                .count()
-                .get_result::<i64>(&mut conn)
-                .unwrap(),
-            0
-        );
-    }
-    #[test]
-    fn sequence_overflow_rejects_the_matching_input_without_dispatch() {
-        let Some(pool) = shared_pool() else { return };
-        let state = test_app_state(pool);
-        let mut conn = state.conn().unwrap();
-        let owner = insert_user(&mut conn, "sequence-fault");
-        let session = insert_session(&mut conn, owner.id, "sequence-fault");
-        diesel::update(sessions::table.find(session.id))
-            .set(sessions::input_seq.eq(i64::MAX))
-            .execute(&mut conn)
-            .unwrap();
-        let (tx, mut rx) = super::super::conn_channel(8);
-        let id = Uuid::new_v4();
-        send_input(&state, &tx, owner.id, session.id, id);
-        assert!(
-            matches!(rx.try_recv().unwrap(), ServerToClient::InputProgress {client_msg_id, stage: shared::InputDeliveryStage::Failed, ..} if client_msg_id == id)
-        );
-        assert!(rx.try_recv().is_err());
-        assert_eq!(
-            pending_inputs::table
-                .filter(pending_inputs::session_id.eq(session.id))
-                .count()
-                .get_result::<i64>(&mut conn)
-                .unwrap(),
-            0
-        );
-    }
-
-    #[test]
-    fn exhausted_pool_returns_correlated_failure() {
-        use diesel::r2d2::{ConnectionManager, Pool};
-        let Ok(url) = std::env::var("DATABASE_URL") else {
-            return;
-        };
-        let pool = Pool::builder()
-            .max_size(1)
-            .connection_timeout(std::time::Duration::from_millis(250))
-            .build(ConnectionManager::<PgConnection>::new(url))
-            .unwrap();
-        let state = test_app_state(pool.into());
-        let _held = state.conn().unwrap();
-        let (tx, mut rx) = super::super::conn_channel(8);
-        let id = Uuid::new_v4();
-        send_input(&state, &tx, Uuid::new_v4(), Uuid::new_v4(), id);
-        assert!(
-            matches!(rx.try_recv().unwrap(), ServerToClient::InputProgress {client_msg_id, stage: shared::InputDeliveryStage::Failed, message:Some(reason), ..} if client_msg_id == id && reason.contains("temporarily unavailable"))
-        );
-        assert!(rx.try_recv().is_err());
-    }
-}
+mod queued_input_tests;
 
 #[cfg(test)]
-mod owner_redaction_tests {
-    use super::*;
-    use crate::handlers::secrets::tests::Database;
-    use crate::secrets::redaction::{RedactionRuntime, MASK};
-    use shared::api::SecretValue;
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn browser_redaction_waits_for_pool_and_still_rejects_stale_rules() {
-        use axum::{extract::ws::WebSocketUpgrade, routing::get, Router};
-        use std::time::Duration;
-
-        let Some(db) = Database::new() else {
-            return;
-        };
-        let state = Arc::new(crate::test_support::test_app_state(db.pool.clone()));
-        let viewer = Uuid::new_v4();
-        let socket_state = state.clone();
-        let router = Router::new().route(
-            "/ws",
-            get(move |ws: WebSocketUpgrade| {
-                let state = socket_state.clone();
-                async move {
-                    ws.on_upgrade(move |socket| {
-                        handle_web_client_socket(socket, state, viewer, None, None)
-                    })
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let (mut browser, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
-            .await
-            .unwrap();
-
-        let deadline = Duration::from_secs(5);
-        for expected in ["SessionProgressReset", "ServiceStatsUpdate"] {
-            let frame = tokio::time::timeout(deadline, browser.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                serde_json::from_str::<serde_json::Value>(frame.to_text().unwrap()).unwrap()
-                    ["type"],
-                expected
-            );
-        }
-
-        let held: Vec<_> = (0..db.pool.max_size())
-            .map(|_| db.pool.get().unwrap())
-            .collect();
-        let diagnostic = || ServerToClient::Error {
-            message: "queued during checkout pressure".into(),
-        };
-        state
-            .session_manager
-            .broadcast_to_user(&viewer, diagnostic());
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), browser.next())
-                .await
-                .is_err(),
-            "the socket should wait for a checkout"
-        );
-        drop(held);
-
-        let frame = tokio::time::timeout(deadline, browser.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert!(matches!(
-            serde_json::from_str::<ServerToClient>(frame.to_text().unwrap()).unwrap(),
-            ServerToClient::Error { message } if message == "queued during checkout pressure"
-        ));
-
-        use crate::schema::secrets_generation as generation;
-        diesel::update(generation::table.find(1i16))
-            .set(generation::generation.eq(1i64))
-            .execute(&mut db.pool.get().unwrap())
-            .unwrap();
-        state
-            .session_manager
-            .broadcast_to_user(&viewer, diagnostic());
-        let next = tokio::time::timeout(deadline, browser.next())
-            .await
-            .expect("the socket must fail closed without current rules");
-        assert!(!matches!(next, Some(Ok(frame)) if frame.is_text()));
-        server.abort();
-    }
-
-    #[test]
-    fn outbound_uses_verified_owner_and_viewer_but_never_nested_agent_session_ids() {
-        let Some(db) = Database::new() else {
-            return;
-        };
-        let mut conn = db.pool.get().unwrap();
-        let owner = crate::test_support::insert_user(&mut conn, "ws-owner");
-        let viewer = crate::test_support::insert_user(&mut conn, "ws-viewer");
-        let third = crate::test_support::insert_user(&mut conn, "ws-unrelated");
-        let session = crate::test_support::insert_session(&mut conn, owner.id, "owner session");
-        let other_session =
-            crate::test_support::insert_session(&mut conn, third.id, "unrelated session");
-        use crate::schema::secrets_generation as generation;
-        let organization = generation::table
-            .find(1i16)
-            .select(generation::organization_id)
-            .first::<Uuid>(&mut conn)
-            .unwrap();
-        diesel::update(generation::table.find(1i16))
-            .set(generation::generation.eq(1i64))
-            .execute(&mut conn)
-            .unwrap();
-        let runtime = RedactionRuntime::new();
-        runtime
-            .install(
-                organization,
-                1,
-                vec![
-                    (Uuid::new_v4(), SecretValue("a".into()), Some(owner.id)),
-                    (
-                        Uuid::new_v4(),
-                        SecretValue("VIEWER_77".into()),
-                        Some(viewer.id),
-                    ),
-                    (
-                        Uuid::new_v4(),
-                        SecretValue("THIRD_99".into()),
-                        Some(third.id),
-                    ),
-                ],
-            )
-            .unwrap();
-        drop(conn);
-        let frame = || ServerToClient::AgentOutput {
-            content: serde_json::json!({"type":"assistant","uuid":"a-provider-id","session_id":other_session.id,"message":{"role":"assistant","content":[{"type":"text","text":"a VIEWER_77 THIRD_99"}]}}),
-            agent_type: shared::AgentType::Claude,
-            meta: Some(shared::PortalMeta {
-                created_at: Some("2026-11-10T01:02:03.000004".into()),
-                ..Default::default()
-            }),
-        };
-        let ServerToClient::AgentOutput { content, meta, .. } =
-            sanitize_outbound(&db.pool, viewer.id, Some(session.id), frame()).unwrap()
-        else {
-            panic!("typed transport changed");
-        };
-        assert_eq!(content["type"], "assistant");
-        assert_eq!(content["uuid"], "a-provider-id");
-        assert_eq!(content["session_id"], other_session.id.to_string());
-        assert_eq!(content["message"]["role"], "assistant");
-        let text = content["message"]["content"][0]["text"].as_str().unwrap();
-        assert!(text.starts_with(MASK));
-        assert!(!text.contains("VIEWER_77"));
-        assert!(text.contains("THIRD_99"));
-        assert_eq!(
-            meta.unwrap().created_at.as_deref(),
-            Some("2026-11-10T01:02:03.000004")
-        );
-        let ServerToClient::AgentOutput { content, .. } =
-            sanitize_outbound(&db.pool, viewer.id, None, frame()).unwrap()
-        else {
-            panic!("typed transport changed");
-        };
-        let text = content["message"]["content"][0]["text"].as_str().unwrap();
-        assert!(text.starts_with("a "));
-        assert!(text.contains("THIRD_99"));
-        let update = ServerToClient::SessionUpdate {
-            session_id: session.id,
-            git_branch: Some("a VIEWER_77 THIRD_99".into()),
-            pr_url: None,
-            repo_url: None,
-            open_prs: vec![],
-        };
-        let ServerToClient::SessionUpdate {
-            session_id,
-            git_branch,
-            ..
-        } = sanitize_outbound(&db.pool, viewer.id, Some(other_session.id), update).unwrap()
-        else {
-            panic!("typed transport changed");
-        };
-        assert_eq!(session_id, session.id);
-        let branch = git_branch.unwrap();
-        assert!(branch.starts_with(MASK));
-        assert!(!branch.contains("VIEWER_77"));
-        assert!(branch.contains("THIRD_99"));
-    }
-}
+mod owner_redaction_tests;

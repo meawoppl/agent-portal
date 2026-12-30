@@ -1,4 +1,5 @@
 use crate::portal_client::{ConnId, SessionKey};
+use shared::api::SessionAttention;
 use shared::{ServerToClient, ServiceStats, TurnMetrics};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -41,6 +42,11 @@ pub(crate) struct ClientWsState {
     pub launch_event_counter: u32,
     pub launcher_event_counter: u32,
     pub session_list_revisions: HashMap<ConnId, u32>,
+    /// The newest pushed `ServerToClient::SessionAttention` snapshot per
+    /// connection. Absent until the first one arrives and again once the
+    /// connection drops, so attention polls `GET /api/session-attention`
+    /// exactly when no live snapshot can be trusted.
+    pub session_attention: HashMap<ConnId, Rc<Vec<SessionAttention>>>,
     /// Ticks on each home `ServerToClient::WorkingGroupsChanged`; the groups
     /// view refetches `/api/groups` when it changes.
     pub working_groups_revision: u32,
@@ -144,6 +150,8 @@ pub(crate) enum ClientWsAction {
     SessionListChanged(ConnId),
     SessionListHint(ConnId),
     SessionListDisconnected(ConnId),
+    /// A pushed attention snapshot replaces the connection's previous one.
+    SessionAttention(ConnId, Vec<SessionAttention>),
     WorkingGroupsChanged,
     /// A launch result for a session: success clears its failure.
     LaunchResult {
@@ -175,6 +183,7 @@ impl Reducible for ClientWsState {
             launch_event_counter: self.launch_event_counter,
             launcher_event_counter: self.launcher_event_counter,
             session_list_revisions: self.session_list_revisions.clone(),
+            session_attention: self.session_attention.clone(),
             working_groups_revision: self.working_groups_revision,
             service_stats: self.service_stats.clone(),
             service_cpu_history: self.service_cpu_history.clone(),
@@ -266,6 +275,10 @@ impl Reducible for ClientWsState {
             }
             ClientWsAction::SessionListDisconnected(conn) => {
                 next.session_list_revisions.remove(&conn);
+                next.session_attention.remove(&conn);
+            }
+            ClientWsAction::SessionAttention(conn, sessions) => {
+                next.session_attention.insert(conn, Rc::new(sessions));
             }
             ClientWsAction::WorkingGroupsChanged => {
                 next.working_groups_revision = next.working_groups_revision.wrapping_add(1);
@@ -293,6 +306,7 @@ impl Reducible for ClientWsState {
             }
             ClientWsAction::ForgetConn(conn) => {
                 next.session_list_revisions.remove(&conn);
+                next.session_attention.remove(&conn);
                 next.session_failures.retain(|key, _| key.conn != conn);
                 next.session_launches.retain(|key, _| key.conn != conn);
             }
@@ -407,6 +421,9 @@ pub(crate) fn handle_server_message(
         }
         ServerToClient::SessionListChanged => {
             live.dispatch(ClientWsAction::SessionListChanged(conn));
+        }
+        ServerToClient::SessionAttention { sessions } => {
+            live.dispatch(ClientWsAction::SessionAttention(conn, sessions));
         }
         ServerToClient::WorkingGroupsChanged => {
             if conn == ConnId::HOME {
@@ -889,6 +906,38 @@ mod tests {
                 .timestamp(),
             10
         );
+    }
+}
+
+#[cfg(test)]
+mod attention_tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn snapshot(unread: bool) -> Vec<SessionAttention> {
+        vec![SessionAttention {
+            session_id: Uuid::nil(),
+            unread,
+            ..Default::default()
+        }]
+    }
+
+    #[test]
+    fn a_snapshot_replaces_the_last_and_lasts_only_as_long_as_its_socket() {
+        let (home, linked) = (ConnId::HOME, ConnId::linked(1));
+        let state = Rc::new(ClientWsState::default())
+            .reduce(ClientWsAction::SessionAttention(home, snapshot(false)))
+            .reduce(ClientWsAction::SessionAttention(linked, snapshot(false)))
+            .reduce(ClientWsAction::SessionAttention(home, snapshot(true)));
+        assert_eq!(*state.session_attention[&home], snapshot(true));
+
+        // Without a live socket the snapshot can go stale, so polling resumes.
+        let state = state.reduce(ClientWsAction::SessionListDisconnected(home));
+        assert!(!state.session_attention.contains_key(&home));
+        assert!(state.session_attention.contains_key(&linked));
+
+        let state = state.reduce(ClientWsAction::ForgetConn(linked));
+        assert!(state.session_attention.is_empty());
     }
 }
 

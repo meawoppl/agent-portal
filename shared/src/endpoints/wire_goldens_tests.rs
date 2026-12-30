@@ -196,11 +196,14 @@ fn server_to_client_agent_output_golden_uses_legacy_claude_tag() {
     assert!(v.get("meta").is_none());
     let _: ServerToClient = serde_json::from_value(v).unwrap();
 
-    // Pre-#784 legacy without meta/agent_type parses as AgentOutput.
-    let legacy: ServerToClient =
-        serde_json::from_value(json!({"type": "ClaudeOutput", "content": {"hello": "world"}}))
-            .unwrap();
-    match legacy {
+    // Frame without meta still parses when agent_type is present.
+    let without_meta: ServerToClient = serde_json::from_value(json!({
+        "type": "ClaudeOutput",
+        "content": {"hello": "world"},
+        "agent_type": "claude"
+    }))
+    .unwrap();
+    match without_meta {
         ServerToClient::AgentOutput {
             agent_type, meta, ..
         } => {
@@ -209,6 +212,12 @@ fn server_to_client_agent_output_golden_uses_legacy_claude_tag() {
         }
         _ => panic!("wrong variant"),
     }
+    // Missing agent_type is rejected rather than silently misattributed.
+    assert!(serde_json::from_value::<ServerToClient>(json!({
+        "type": "ClaudeOutput",
+        "content": {"hello": "world"}
+    }))
+    .is_err());
 }
 
 #[test]
@@ -220,6 +229,7 @@ fn server_to_client_history_batch_golden() {
         }],
         last_created_at: Some("2026-05-18T00:00:00.000000".to_string()),
         truncated: false,
+        replay_complete: false,
     };
     assert_golden(
         &msg,
@@ -532,15 +542,16 @@ fn proxy_to_server_agent_output_golden_uses_legacy_tag() {
     let v = serde_json::to_value(&msg).unwrap();
     assert_eq!(v["type"], "ClaudeOutput");
     assert_eq!(v["agent_type"], "muse");
-    // Pre-2.5.42 omission defaults to Claude.
-    let parsed: ProxyToServer =
-        serde_json::from_value(json!({"type":"ClaudeOutput","content":{"hello":"world"}})).unwrap();
-    match parsed {
-        ProxyToServer::AgentOutput { agent_type, .. } => {
-            assert_eq!(agent_type, AgentType::Claude)
-        }
+    match serde_json::from_value::<ProxyToServer>(v).unwrap() {
+        ProxyToServer::AgentOutput { agent_type, .. } => assert_eq!(agent_type, AgentType::Muse),
         _ => panic!("wrong variant"),
     }
+    // Missing agent_type is rejected rather than silently misattributed.
+    assert!(serde_json::from_value::<ProxyToServer>(json!({
+        "type": "ClaudeOutput",
+        "content": {"hello": "world"}
+    }))
+    .is_err());
 }
 
 #[test]
@@ -564,6 +575,12 @@ fn proxy_to_server_sequenced_output_golden() {
         }
         _ => panic!("wrong variant"),
     }
+    assert!(serde_json::from_value::<ProxyToServer>(json!({
+        "type": "SequencedOutput",
+        "seq": 3,
+        "content": {"hello": "world"}
+    }))
+    .is_err());
 }
 
 #[test]
@@ -970,6 +987,7 @@ fn portal_meta_default_omits_empty_fields_and_roundtrips() {
     let empty = PortalMeta::default();
     assert_eq!(serde_json::to_value(&empty).unwrap(), json!({}));
     let m = PortalMeta {
+        message_id: None,
         source_created_at: None,
         created_at: Some("2026-06-26T12:00:00.000000".into()),
         source: Some(crate::endpoints::client::MessageSource::Portal),
@@ -1124,6 +1142,7 @@ fn browser_hello_wire_contract() {
     assert_golden(
         &ServerToClient::HelloAck {
             protocol_version: 1,
+            capabilities: Vec::new(),
             success: true,
             error: None,
         },
@@ -1132,10 +1151,40 @@ fn browser_hello_wire_contract() {
     assert_golden(
         &ServerToClient::HelloAck {
             protocol_version: 1,
+            capabilities: Vec::new(),
             success: false,
             error: Some("Update the browser".into()),
         },
         json!({"type":"HelloAck","protocol_version":1,"success":false,"error":"Update the browser"}),
+    );
+}
+
+#[test]
+fn browser_session_subscription_wire_contract() {
+    let subscription_id = Uuid::nil();
+    let session_id = Uuid::from_u128(1);
+    assert_golden(
+        &ClientToServer::Subscribe {
+            subscription_id,
+            session_id,
+            replay_after: None,
+            resuming: false,
+        },
+        json!({"type":"Subscribe","subscription_id":subscription_id,"session_id":session_id}),
+    );
+    assert_golden(
+        &ClientToServer::Session {
+            subscription_id,
+            message: Box::new(ClientToServer::Interrupt),
+        },
+        json!({"type":"Session","subscription_id":subscription_id,"message":{"type":"Interrupt"}}),
+    );
+    assert_golden(
+        &ServerToClient::Subscribed {
+            subscription_id,
+            error: None,
+        },
+        json!({"type":"Subscribed","subscription_id":subscription_id}),
     );
 }
 

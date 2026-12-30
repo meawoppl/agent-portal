@@ -154,10 +154,48 @@ fn authenticate_for_refresh(
 impl LinkedAuth {
     pub fn authorize(&self, state: &AppState, required: TokenScope) -> Result<(), AppError> {
         let mut conn = state.conn()?;
+        self.authorize_with_conn(&mut conn, required)
+    }
+
+    pub(crate) async fn authorize_off_thread(
+        &self,
+        state: &AppState,
+        required: TokenScope,
+    ) -> Result<(), AppError> {
+        let auth = self.clone();
+        state
+            .with_db(move |conn| auth.authorize_with_conn(conn, required))
+            .await
+    }
+
+    /// Authorize a queued browser command after it has been admitted to
+    /// the blocking pool. An older decision cannot cross the admission wait.
+    pub(crate) async fn run_authorized_command<T: Send + 'static>(
+        &self,
+        state: &Arc<AppState>,
+        required: TokenScope,
+        command: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, AppError> {
+        let auth = self.clone();
+        let worker_state = state.clone();
+        state
+            .db_pool
+            .run_db_work(move || {
+                auth.authorize(&worker_state, required)?;
+                Ok(command())
+            })
+            .await?
+    }
+
+    pub(crate) fn authorize_with_conn(
+        &self,
+        conn: &mut PgConnection,
+        required: TokenScope,
+    ) -> Result<(), AppError> {
         let token = proxy_auth_tokens::table
             .find(self.token_id)
-            .first::<ProxyAuthToken>(&mut conn)?;
-        let live = validate_row(&mut conn, &token)?;
+            .first::<ProxyAuthToken>(conn)?;
+        let live = validate_row(conn, &token)?;
         if live.grant_id != self.grant_id
             || live.user_id != self.user_id
             || live.client_origin != self.client_origin
@@ -222,10 +260,12 @@ fn route_scope(method: &Method, route: &str) -> Option<TokenScope> {
 /// Exhaustive so new message types require an explicit scope decision.
 pub fn message_scope(message: &shared::ClientToServer) -> TokenScope {
     match message {
-        shared::ClientToServer::Register(_) | shared::ClientToServer::Hello { .. } => {
-            TokenScope::Read
-        }
-        shared::ClientToServer::Dashboard { .. }
+        shared::ClientToServer::Subscribe { .. }
+        | shared::ClientToServer::Unsubscribe { .. }
+        | shared::ClientToServer::Register(_)
+        | shared::ClientToServer::Hello { .. } => TokenScope::Read,
+        shared::ClientToServer::Session { .. }
+        | shared::ClientToServer::Dashboard { .. }
         | shared::ClientToServer::AgentInput { .. }
         | shared::ClientToServer::PermissionResponse(_)
         | shared::ClientToServer::ManagedPermissionResponse { .. }

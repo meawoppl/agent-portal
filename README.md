@@ -214,6 +214,21 @@ Azure, Deepgram, Google, IBM, OpenAI, Rev AI, Simplismart, Speechmatics — whic
 adds Firefox support and vocabulary biasing so `clippy`, `Diesel`, and your
 branch names come back spelled correctly.
 
+#### Pebble Index 01
+
+To send a voice note to a session, open **Settings → Connections → Pebble Index**,
+choose the target session, and enable the webhook. Copy the URL and signing
+secret into the recording gesture under **Index 01 Settings → Webhook** on the
+phone. Enable **Sign requests**, save, and tap **Send test event**. The Portal
+settings panel shows when the test arrived. Only recordings start agent turns.
+
+Choose **Transcription only** to send Pebble’s text, **Both** to include a
+playable recording, or **Recording only** to use the Portal’s configured
+speech-to-text provider. The phone must be able to reach the Portal’s HTTPS
+URL. You can switch sessions in Portal while keeping the same URL and secret
+on your phone. A retry of an accepted recording stays bound to its original
+session. [Pebble webhook setup and payload reference](https://developer.repebble.com/index-01/webhooks/)
+
 ### Notifications
 
 Web Push, APNs, and FCM for turn-complete and permission-needed events, plus an
@@ -295,6 +310,7 @@ the typed Rust parsers for the agent CLIs' JSON protocols.
 | [Codex Support](docs/CODEX_SUPPORT.md) | Codex integration notes |
 | [Self-Hosting](docs/SELF_HOSTING.md) | Run your own portal: one host, released image, HTTPS, backups, upgrades |
 | [Deployment Guide](docs/DEPLOYING.md) | Production deployment and OAuth setup |
+| [Shared Kubernetes launchers](docs/KUBERNETES.md) | Install a shared session host and configure user workspaces and access |
 | [Docker Guide](docs/DOCKER.md) | Docker and Kubernetes with 1Password |
 | [VS Code Setup](docs/VSCODE_SETUP.md) | Portal integration for the VS Code extension |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Common issues and solutions |

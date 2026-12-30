@@ -16,25 +16,14 @@ use web_sys::HtmlSelectElement;
 use yew::prelude::*;
 
 /// Build the CLI args that select `model_value` for the given agent. An empty
-/// value means "agent default" and emits no args. Mirrors the mapping used when
-/// launching a session so the two paths stay identical.
-pub fn model_cli_args(agent_type: AgentType, model_value: &str) -> Vec<String> {
-    if model_value.is_empty() {
-        return Vec::new();
-    }
-    match agent_type {
-        AgentType::Claude => vec!["--model".to_string(), model_value.to_string()],
-        AgentType::Codex => vec!["-c".to_string(), format!("model={model_value}")],
-        AgentType::Muse | AgentType::Antigravity => {
-            vec!["--model".to_string(), model_value.to_string()]
-        }
-    }
-}
+/// value means "agent default" and emits no args. The backend uses the same
+/// encoding when it changes a running session's model.
+pub use shared::model_args::model_cli_args;
 
 /// `(cli_arg, display_name, is_alias)` tuples that populate the picker for
-/// `agent_type`. The Codex auto-review pseudo-model is hidden, mirroring Codex's
-/// own picker.
-fn model_catalog(agent_type: AgentType) -> Vec<(&'static str, &'static str, bool)> {
+/// `agent_type`. CodexModel::known includes hidden models without visibility
+/// metadata. Mirror the CLI picker while preserving explicit args on edit.
+pub(crate) fn model_catalog(agent_type: AgentType) -> Vec<(&'static str, &'static str, bool)> {
     match agent_type {
         AgentType::Claude => ClaudeModel::known()
             .iter()
@@ -50,7 +39,15 @@ fn model_catalog(agent_type: AgentType) -> Vec<(&'static str, &'static str, bool
             .collect(),
         AgentType::Codex => CodexModel::known()
             .iter()
-            .filter(|m| !matches!(m, CodexModel::CodexAutoReview))
+            .filter(|m| {
+                !matches!(
+                    m,
+                    CodexModel::CodexAutoReview
+                        | CodexModel::GptReserve
+                        | CodexModel::Gpt56Sol
+                        | CodexModel::Gpt56Terra
+                )
+            })
             .map(|m| (m.cli_arg(), m.display_name(), false))
             .collect(),
     }
@@ -206,12 +203,21 @@ mod tests {
 
     /// A model that appears in the Codex catalog and is offered by the picker.
     fn a_known_codex_model() -> String {
-        CodexModel::known()
-            .iter()
-            .find(|m| !matches!(m, CodexModel::CodexAutoReview))
-            .unwrap()
-            .cli_arg()
-            .to_string()
+        model_catalog(AgentType::Codex)[0].0.to_string()
+    }
+
+    #[test]
+    fn hidden_codex_models_stay_in_extra_args_when_editing_schedules() {
+        for model in [
+            "codex-auto-review",
+            "gpt-reserve",
+            "gpt-5.6-sol",
+            "gpt-5.6-terra",
+        ] {
+            assert!(!is_known_model(AgentType::Codex, model));
+            let input = args(&["-c", &format!("model={model}"), "--verbose"]);
+            assert_eq!(extract_model_arg(&input, AgentType::Codex), (None, input));
+        }
     }
 
     fn a_known_muse_model() -> String {
@@ -346,13 +352,14 @@ mod tests {
 
     #[test]
     fn round_trips_what_model_cli_args_emits() {
-        let claude = a_known_claude_model();
-        let (found, rest) = extract_model_arg(
-            &model_cli_args(AgentType::Claude, &claude),
-            AgentType::Claude,
-        );
-        assert_eq!(found.as_deref(), Some(claude.as_str()));
-        assert!(rest.is_empty());
+        // Cover new concrete model IDs as well as aliases when the SDK catalog grows.
+        for model in ClaudeModel::known() {
+            let value = model.cli_arg();
+            let args = model_cli_args(AgentType::Claude, value);
+            let (found, rest) = extract_model_arg(&args, AgentType::Claude);
+            assert_eq!(found.as_deref(), Some(value));
+            assert!(rest.is_empty());
+        }
 
         let muse = a_known_muse_model();
         let (found, rest) =

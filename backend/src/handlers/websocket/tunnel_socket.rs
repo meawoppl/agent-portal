@@ -27,7 +27,7 @@ use shared::{TunnelDataEndpoint, TunnelFrame};
 use tracing::{debug, info, warn};
 
 use super::session_manager::DATA_PLANE_CHANNEL_CAPACITY;
-use super::{conn_channel, tunnel_ticket, SessionId};
+use super::{conn_channel, tunnel_ticket};
 use crate::AppState;
 
 /// How long a freshly connected data socket may take to send its `Hello`.
@@ -76,7 +76,7 @@ pub async fn handle_tunnel_data_socket(socket: WebSocket, app_state: Arc<AppStat
         return;
     };
 
-    lifetime.session_id = uuid::Uuid::parse_str(&ticket.session_key).ok();
+    lifetime.session_id = Some(ticket.session_key);
     let session_manager = &app_state.session_manager;
     let (tx, mut rx) = conn_channel::<TunnelFrame>(DATA_PLANE_CHANNEL_CAPACITY);
     let send_reason = tx.close_reason();
@@ -87,7 +87,7 @@ pub async fn handle_tunnel_data_socket(socket: WebSocket, app_state: Arc<AppStat
     // since been superseded, and a socket that finished connecting only after
     // its control connection was replaced.
     if !session_manager.register_data_plane(
-        SessionId::new(ticket.session_key.clone()),
+        ticket.session_key.into(),
         ticket.gen,
         ticket.sizing,
         tx,

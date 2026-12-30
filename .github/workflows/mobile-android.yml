@@ -50,8 +50,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # The action only puts sdkmanager on PATH. Its own license pass fails
+      # with the runner's cmdline-tools 16 (preview-package licenses it can't
+      # answer), so licenses and every package are handled by the next step.
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
+          packages: ''
 
       - name: Install Android NDK + platform + build-tools
         run: |

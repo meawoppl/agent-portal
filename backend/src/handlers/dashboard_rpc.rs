@@ -19,16 +19,19 @@ pub async fn execute(
 ) -> Result<Response, DashboardError> {
     // A user socket outlives its HTTP upgrade: bans must apply to each action.
     let result = async {
-        let mut conn = state.conn()?;
-        let disabled = crate::schema::users::table
-            .find(user)
-            .select(crate::schema::users::disabled)
-            .first::<bool>(&mut conn)
-            .optional()?;
-        if disabled != Some(false) {
-            return Err(AppError::Forbidden);
-        }
-        drop(conn);
+        state
+            .with_db(move |conn| {
+                let disabled = crate::schema::users::table
+                    .find(user)
+                    .select(crate::schema::users::disabled)
+                    .first::<bool>(conn)
+                    .optional()?;
+                if disabled != Some(false) {
+                    return Err(AppError::Forbidden);
+                }
+                Ok(())
+            })
+            .await?;
         execute_inner(state, user, request).await
     }
     .await;

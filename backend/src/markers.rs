@@ -29,7 +29,7 @@ pub const AUDIT_PERSIST_FAILED: &str = "AUDIT_PERSIST_FAILED";
 /// key-provider health and verify refresh. Content is rejected/held, not leaked.
 pub const SECRET_REDACTION_FAILED: &str = "SECRET_REDACTION_FAILED";
 
-/// Browser socket redaction reached its checkout deadline. Check database
+/// Browser socket redaction reached its database deadline. Check database
 /// health and pool pressure. The waiting frame was never sent or dispatched.
 pub const REDACTION_DB_POOL_BUSY: &str = "REDACTION_DB_POOL_BUSY";
 
@@ -233,9 +233,19 @@ pub const PLUGIN_COMMAND_RECORD_FAILED: &str = "PLUGIN_COMMAND_RECORD_FAILED";
 /// in progress. Collect the profiles and read them with `go tool pprof -top`.
 pub const HEAP_PROFILE_CAPTURED: &str = "HEAP_PROFILE_CAPTURED";
 
+/// A shared-host deletion could not finish after worker teardown. It remains
+/// queued for the controller's next reconcile. Check database and archive health.
+pub const SHARED_HOST_DELETE_FAILED: &str = "SHARED_HOST_DELETE_FAILED";
+
 /// The session list revision query or worker failed. Clients fall back to
 /// timed REST refresh until the next successful invalidation sweep.
 pub const SESSION_LIST_WATCH_FAILED: &str = "SESSION_LIST_WATCH_FAILED";
+
+/// The attention watcher could not read connected users' attention rows.
+/// Browsers keep their last pushed snapshot, so unread and approval badges go
+/// stale until a sweep succeeds. A burst means DB trouble; check DB health and
+/// the attention query. Owed reconnect snapshots are retried on the next sweep.
+pub const SESSION_ATTENTION_WATCH_FAILED: &str = "SESSION_ATTENTION_WATCH_FAILED";
 
 /// A committed assistant reply contained a scheduled outcome whose receipt could not be written.
 /// Restore DB access and inspect the run transcript for the reported outcome.
@@ -272,7 +282,9 @@ mod tests {
         PERMISSION_REQUEST_PERSIST_FAILED,
         PLUGIN_COMMAND_RECORD_FAILED,
         MEMBER_STATUS_FANOUT_FAILED,
+        SHARED_HOST_DELETE_FAILED,
         SESSION_LIST_WATCH_FAILED,
+        SESSION_ATTENTION_WATCH_FAILED,
         SCHEDULED_REPORT_PERSIST_FAILED,
         HEAP_PROFILE_CAPTURED,
     ];
@@ -329,6 +341,11 @@ mod tests {
         let sources: &[&str] = &[
             include_str!("audit.rs"),
             include_str!("background.rs"),
+            include_str!("background/archive.rs"),
+            include_str!("background/liveness.rs"),
+            include_str!("background/retention.rs"),
+            include_str!("background/session_attention.rs"),
+            include_str!("background/session_lists.rs"),
             include_str!("heap_profile.rs"),
             include_str!("lib.rs"),
             include_str!("secrets/mod.rs"),
@@ -342,7 +359,12 @@ mod tests {
             include_str!("push/dispatcher.rs"),
             include_str!("handlers/websocket/session_manager/input_queue.rs"),
             include_str!("handlers/media_archive.rs"),
+            include_str!("handlers/shared_host_deletion.rs"),
+            include_str!("handlers/shared_dispatch.rs"),
             include_str!("handlers/websocket/launcher_socket.rs"),
+            include_str!("handlers/websocket/launcher_socket/backoff.rs"),
+            include_str!("handlers/websocket/launcher_socket/messages.rs"),
+            include_str!("handlers/websocket/launcher_socket/reconcile.rs"),
             include_str!("handlers/plugins.rs"),
             include_str!("handlers/secrets/deposits.rs"),
             include_str!("handlers/websocket/member_status.rs"),

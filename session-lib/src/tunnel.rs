@@ -10,9 +10,9 @@
 //! Stream bytes travel on whichever socket a stream was opened on (#1506):
 //!
 //! - **Binary data plane** (preferred) — a second WebSocket carrying raw
-//!   payloads. Attach it with [`run_data_plane`]; stream frames then bypass the
-//!   control socket entirely, so forward traffic no longer competes with agent
-//!   stdio and heartbeats, and payloads skip base64.
+//!   payloads. Attach it with [`TunnelManager::start_data_plane`]; stream
+//!   frames then bypass the control socket entirely, so forward traffic no
+//!   longer competes with agent stdio and heartbeats, and payloads skip base64.
 //! - **Control socket** (fallback) — the original JSON `Tunnel*` frames with
 //!   base64 payloads. Used whenever no data plane is attached, which keeps older
 //!   backends and dropped data sockets working unchanged.
@@ -179,6 +179,11 @@ pub struct TunnelManager {
     /// source of spurious churn.
     last_health: Mutex<HashMap<u16, bool>>,
     prober: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The data-plane reader task from [`TunnelManager::start_data_plane`].
+    /// Owned here so [`TunnelManager::shutdown`] ends it with the connection:
+    /// left running, it parks on its own idle socket and leaks one fd per
+    /// reconnect (#1859).
+    data_plane_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl TunnelManager {
@@ -190,6 +195,7 @@ impl TunnelManager {
             streams: Mutex::new(HashMap::new()),
             last_health: Mutex::new(HashMap::new()),
             prober: std::sync::Mutex::new(None),
+            data_plane_task: std::sync::Mutex::new(None),
         });
         // Background health probe: holds only a Weak so a dropped manager
         // (connection gone) ends the loop; `shutdown` aborts it eagerly.
@@ -356,6 +362,11 @@ impl TunnelManager {
     pub async fn shutdown(&self) {
         if let Some(prober) = shared::sync::lock_recovering_poison(&self.prober).take() {
             prober.abort();
+        }
+        // The old data plane must die with its connection: the next
+        // registration issues a fresh ticket and dials a fresh socket (#1859).
+        if let Some(task) = shared::sync::lock_recovering_poison(&self.data_plane_task).take() {
+            task.abort();
         }
         // Release the data-plane writer too: teardown must be complete on its
         // own, whoever owns the reader task. Leaving the write half attached
@@ -682,6 +693,26 @@ impl TunnelManager {
         }
         true
     }
+
+    /// Bring up the binary data plane in the background (#1506).
+    ///
+    /// The task belongs to this manager: [`TunnelManager::shutdown`] aborts it,
+    /// so a connection's data plane can never outlive the connection (#1859).
+    /// Starting again replaces (and aborts) any previous task. Never gate
+    /// session startup on it; see [`run_data_plane`] for its failure model.
+    pub fn start_data_plane(
+        self: &Arc<Self>,
+        backend_url: String,
+        ticket: String,
+        sizing: shared::TunnelSizing,
+    ) {
+        let task = tokio::spawn(run_data_plane(self.clone(), backend_url, ticket, sizing));
+        if let Some(previous) =
+            shared::sync::lock_recovering_poison(&self.data_plane_task).replace(task)
+        {
+            previous.abort();
+        }
+    }
 }
 
 /// Connect the dedicated binary data plane and pump it until it ends (#1506).
@@ -693,9 +724,9 @@ impl TunnelManager {
 ///
 /// Every failure here is non-fatal by design: the data plane is an optimization,
 /// so a dial error, a rejected ticket, or a mid-session drop leaves the session
-/// untouched and tunneling on the control socket. Spawn it and forget it — do
-/// not gate session startup on it.
-pub async fn run_data_plane(
+/// untouched and tunneling on the control socket. Private so the only way to
+/// run it is [`TunnelManager::start_data_plane`], which owns the task.
+async fn run_data_plane(
     mgr: Arc<TunnelManager>,
     backend_url: String,
     ticket: String,
@@ -1115,5 +1146,65 @@ mod tests {
             "expected the retry to connect once the listener came up, got {stream:?}"
         );
         let _ = listener_task.await;
+    }
+
+    /// A manager over a real session socket (its peer is never read).
+    async fn manager_over_real_socket() -> (Arc<TunnelManager>, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let _socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let conn = ws_bridge::native_client::connect::<shared::SessionEndpoint>(&format!(
+            "ws://{address}"
+        ))
+        .await
+        .unwrap();
+        let (write, _read) = conn.split();
+        (TunnelManager::new(Arc::new(Mutex::new(write))), peer)
+    }
+
+    /// The data plane belongs to its manager: `shutdown` ends the task and
+    /// releases its socket. A detached task parked on an idle data socket
+    /// leaked one fd per reconnect (#1859, #2719).
+    #[tokio::test]
+    async fn shutdown_releases_the_data_plane_socket() {
+        let (mgr, peer) = manager_over_real_socket().await;
+
+        // A data-plane "backend" that accepts the dial but never answers the
+        // upgrade, so the task stays parked the way an idle plane does.
+        let data_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let data_address = data_listener.local_addr().unwrap();
+        mgr.start_data_plane(
+            format!("ws://{data_address}"),
+            "ticket".into(),
+            shared::TunnelSizing::V1,
+        );
+        let (mut data_socket, _) =
+            tokio::time::timeout(Duration::from_secs(5), data_listener.accept())
+                .await
+                .expect("data plane should dial")
+                .unwrap();
+
+        // Drain the upgrade request; the socket must then stay open.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), read_until_eof(&mut data_socket))
+                .await
+                .is_err(),
+            "data plane closed before shutdown"
+        );
+
+        mgr.shutdown().await;
+        tokio::time::timeout(Duration::from_secs(5), read_until_eof(&mut data_socket))
+            .await
+            .expect("shutdown must close the data-plane socket");
+        peer.abort();
+    }
+
+    async fn read_until_eof(socket: &mut TcpStream) {
+        let mut buf = [0u8; 4096];
+        while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
     }
 }

@@ -172,6 +172,7 @@ async fn turn_permission_delivery_and_reconnect_replay() {
     else {
         panic!("live output requires replay watermark")
     };
+    let live_id = meta.message_id.expect("persisted row id");
     let watermark = meta.created_at.expect("persisted timestamp");
     receive::<SessionEndpoint>(&mut proxy, |f| {
         matches!(f, ServerToProxy::OutputAck { ack_seq: 1, .. })
@@ -193,7 +194,7 @@ async fn turn_permission_delivery_and_reconnect_replay() {
         matches!(f, ServerToProxy::OutputAck { ack_seq: 2, .. })
     })
     .await;
-    let mut resumed = fields;
+    let mut resumed = fields.clone();
     resumed.resuming = true;
     resumed.replay_after = Some(watermark);
     let mut browser = connect::<ClientEndpoint>(&url).await.unwrap();
@@ -219,6 +220,17 @@ async fn turn_permission_delivery_and_reconnect_replay() {
         "watermark excludes already seen output"
     );
     assert!(last_created_at.is_some());
+    // A full replay of the original answer must carry the exact database
+    // identity that was published while the first browser was connected.
+    let mut fresh = connect::<ClientEndpoint>(&url).await.unwrap();
+    fresh.send(ClientToServer::Register(fields)).await.unwrap();
+    let frame = receive::<ClientEndpoint>(&mut fresh, |f| {
+        matches!(f, ServerToClient::HistoryBatch { entries, .. } if entries.iter().any(|e| e.content == answer))
+    }).await;
+    if let ServerToClient::HistoryBatch { entries, .. } = frame {
+        let row = entries.iter().find(|e| e.content == answer).unwrap();
+        assert_eq!(row.meta.as_ref().and_then(|m| m.message_id), Some(live_id));
+    }
 }
 
 struct LegacySession;
@@ -798,6 +810,395 @@ async fn browser_hello_accepts_current_and_then_registration() {
         matches!(f, ServerToClient::AgentProgress { .. })
     })
     .await;
+}
+
+/// The attention row for `session` in a pushed snapshot, if the frame is one.
+fn pushed_attention(
+    frame: &ServerToClient,
+    session: uuid::Uuid,
+) -> Option<shared::api::SessionAttention> {
+    match frame {
+        ServerToClient::SessionAttention { sessions } => sessions
+            .iter()
+            .find(|row| row.session_id == session)
+            .cloned(),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attention_is_pushed_on_hello_and_on_change_only_to_capable_browsers() {
+    if std::env::var("DATABASE_URL").is_err() {
+        return;
+    }
+    let url = format!("ws://{}", spawn_test_app_with_attention().await);
+    let fields = test_register_fields();
+    let session = fields.session_id;
+    let mut proxy = connect::<SessionEndpoint>(&url).await.unwrap();
+    proxy
+        .send(ProxyToServer::Register(fields.clone()))
+        .await
+        .unwrap();
+    receive::<SessionEndpoint>(&mut proxy, |f| {
+        matches!(f, ServerToProxy::RegisterAck { success: true, .. })
+    })
+    .await;
+
+    let hello = |capabilities: Vec<&str>| ClientToServer::Hello {
+        protocol_version: shared::protocol::PROTOCOL_VERSION,
+        capabilities: capabilities.into_iter().map(str::to_string).collect(),
+    };
+    let mut legacy = connect::<ClientEndpoint>(&url).await.unwrap();
+    legacy
+        .send(hello(vec![
+            shared::protocol::CLIENT_CAPABILITY_SESSION_LIST,
+        ]))
+        .await
+        .unwrap();
+    let mut browser = connect::<ClientEndpoint>(&url).await.unwrap();
+    browser
+        .send(hello(vec![
+            shared::protocol::CLIENT_CAPABILITY_SESSION_ATTENTION,
+        ]))
+        .await
+        .unwrap();
+
+    // Hello earns a snapshot even though nothing has changed.
+    let frame =
+        receive::<ClientEndpoint>(&mut browser, |f| pushed_attention(f, session).is_some()).await;
+    assert!(pushed_attention(&frame, session).unwrap().connected);
+
+    // A change is pushed without any request.
+    proxy.close().await.unwrap();
+    receive::<ClientEndpoint>(&mut browser, |f| {
+        pushed_attention(f, session).is_some_and(|row| !row.connected)
+    })
+    .await;
+
+    // A browser that did not advertise the capability never sees the frame.
+    let legacy_saw_attention = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(frame)) = legacy.recv().await {
+            if matches!(frame, ServerToClient::SessionAttention { .. }) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    assert!(!legacy_saw_attention);
+}
+
+#[tokio::test]
+async fn browser_subscriptions_isolate_replay_commands_revocation_and_unsubscribe() {
+    use backend::schema::{session_members, sessions};
+    use diesel::prelude::*;
+    use uuid::Uuid;
+    if std::env::var("DATABASE_URL").is_err() {
+        return;
+    }
+    let url = format!("ws://{}", spawn_test_app().await);
+    let register = |fields: RegisterFields| {
+        let url = url.clone();
+        async move {
+            let mut proxy = connect::<SessionEndpoint>(&url).await.unwrap();
+            proxy.send(ProxyToServer::Register(fields)).await.unwrap();
+            receive::<SessionEndpoint>(&mut proxy, |frame| {
+                matches!(frame, ServerToProxy::RegisterAck { success: true, .. })
+            })
+            .await;
+            proxy
+        }
+    };
+    let (a, b) = (test_register_fields(), test_register_fields());
+    let (a_id, b_id, denied_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let mut proxy_a = register(a.clone()).await;
+    let mut proxy_b = register(b.clone()).await;
+
+    // The dev browser owns A, and edits B on behalf of another owner.
+    let editor_id = {
+        let mut conn = test_pool().get().unwrap();
+        let editor = sessions::table
+            .find(b.session_id)
+            .select(sessions::user_id)
+            .first::<Uuid>(&mut conn)
+            .unwrap();
+        let owner: Uuid = diesel::insert_into(backend::schema::users::table)
+            .values(
+                backend::schema::users::email
+                    .eq(format!("mux-owner-{}@example.invalid", Uuid::new_v4())),
+            )
+            .returning(backend::schema::users::id)
+            .get_result(&mut conn)
+            .unwrap();
+        diesel::update(sessions::table.find(b.session_id))
+            .set(sessions::user_id.eq(owner))
+            .execute(&mut conn)
+            .unwrap();
+        diesel::update(
+            session_members::table
+                .filter(session_members::session_id.eq(b.session_id))
+                .filter(session_members::user_id.eq(editor)),
+        )
+        .set(session_members::role.eq("editor"))
+        .execute(&mut conn)
+        .unwrap();
+        diesel::insert_into(session_members::table)
+            .values(backend::models::NewSessionMember {
+                session_id: b.session_id,
+                user_id: owner,
+                role: "owner".into(),
+            })
+            .execute(&mut conn)
+            .unwrap();
+        editor
+    };
+
+    async fn output(
+        proxy: &mut ws_bridge::native_client::Connection<SessionEndpoint>,
+        seq: u64,
+        text: &str,
+    ) {
+        proxy.send(ProxyToServer::SequencedOutput {
+            seq,
+            content: serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":text}]}}),
+            agent_type: AgentType::Claude,
+        }).await.unwrap();
+        receive::<SessionEndpoint>(
+            proxy,
+            |frame| matches!(frame, ServerToProxy::OutputAck {ack_seq, ..} if *ack_seq == seq),
+        )
+        .await;
+    }
+    output(&mut proxy_a, 1, "history A").await;
+    output(&mut proxy_b, 1, "history B").await;
+
+    let mut browser = connect::<ClientEndpoint>(&url).await.unwrap();
+    let capability = shared::protocol::CLIENT_CAPABILITY_SESSION_SUBSCRIPTIONS;
+    browser
+        .send(ClientToServer::Hello {
+            protocol_version: shared::protocol::PROTOCOL_VERSION,
+            capabilities: vec![capability.into()],
+        })
+        .await
+        .unwrap();
+    let hello = receive::<ClientEndpoint>(&mut browser, |frame| {
+        matches!(frame, ServerToClient::HelloAck { .. })
+    })
+    .await;
+    assert!(
+        matches!(hello, ServerToClient::HelloAck { success: true, capabilities, .. } if capabilities == vec![capability])
+    );
+    for (subscription_id, session_id) in [
+        (a_id, a.session_id),
+        (b_id, b.session_id),
+        (denied_id, Uuid::new_v4()),
+    ] {
+        browser
+            .send(ClientToServer::Subscribe {
+                subscription_id,
+                session_id,
+                replay_after: None,
+                resuming: false,
+            })
+            .await
+            .unwrap();
+    }
+
+    // Keep every incoming routed frame visible to the assertion. A predicate
+    // filtering the subscription ID would conceal a cross-session leak.
+    let mut histories = std::collections::HashMap::new();
+    let mut acknowledged = std::collections::HashSet::new();
+    let mut denied = false;
+    while histories.len() < 2 || !denied {
+        match receive::<ClientEndpoint>(&mut browser, |_| true).await {
+            ServerToClient::Subscribed {
+                subscription_id,
+                error,
+            } => {
+                if subscription_id == denied_id {
+                    assert!(error.is_some());
+                    denied = true;
+                } else {
+                    assert!(error.is_none());
+                    acknowledged.insert(subscription_id);
+                }
+            }
+            ServerToClient::Session {
+                subscription_id,
+                message,
+            } => {
+                assert!(acknowledged.contains(&subscription_id));
+                if let ServerToClient::HistoryBatch {
+                    entries,
+                    last_created_at,
+                    ..
+                } = *message
+                {
+                    assert_eq!(entries.len(), 1);
+                    let expected = if subscription_id == a_id {
+                        "history A"
+                    } else {
+                        assert_eq!(subscription_id, b_id);
+                        "history B"
+                    };
+                    assert_eq!(
+                        entries[0].content["message"]["content"][0]["text"],
+                        expected
+                    );
+                    histories.insert(subscription_id, last_created_at.unwrap());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    browser
+        .send(ClientToServer::Session {
+            subscription_id: b_id,
+            message: Box::new(ClientToServer::Interrupt),
+        })
+        .await
+        .unwrap();
+    receive::<SessionEndpoint>(&mut proxy_b, |frame| {
+        matches!(frame, ServerToProxy::Interrupt)
+    })
+    .await;
+
+    // The same subscribed browser loses mutator authority, but keeps read
+    // access. The addressed input rejection must reach B's caller.
+    let member = session_members::table
+        .filter(session_members::session_id.eq(b.session_id))
+        .filter(session_members::user_id.eq(editor_id));
+    diesel::update(member)
+        .set(session_members::role.eq("viewer"))
+        .execute(&mut test_pool().get().unwrap())
+        .unwrap();
+    let denied_input = Uuid::new_v4();
+    browser
+        .send(ClientToServer::Session {
+            subscription_id: b_id,
+            message: Box::new(ClientToServer::AgentInput {
+                content: serde_json::Value::String("viewer input must stay unsent".into()),
+                send_mode: None,
+                reasoning_effort: None,
+                client_msg_id: Some(denied_input),
+            }),
+        })
+        .await
+        .unwrap();
+    let result = receive::<ClientEndpoint>(&mut browser, |frame| matches!(frame,
+        ServerToClient::Session { subscription_id, message } if *subscription_id == b_id &&
+        matches!(message.as_ref(), ServerToClient::InputProgress { client_msg_id, .. } if *client_msg_id == denied_input)
+    )).await;
+    assert!(
+        matches!(result, ServerToClient::Session { message, .. } if matches!(*message,
+        ServerToClient::InputProgress { stage: InputDeliveryStage::Failed, .. }))
+    );
+    output(&mut proxy_b, 2, "viewer B").await;
+    receive::<ClientEndpoint>(&mut browser, |frame| {
+        matches!(frame,
+            ServerToClient::Session { subscription_id, message } if *subscription_id == b_id &&
+            matches!(message.as_ref(), ServerToClient::AgentOutput { .. })
+        )
+    })
+    .await;
+
+    // Removing B's membership ends only that stream and withholds new output.
+    diesel::delete(member)
+        .execute(&mut test_pool().get().unwrap())
+        .unwrap();
+    output(&mut proxy_b, 3, "revoked B").await;
+    loop {
+        match receive::<ClientEndpoint>(&mut browser, |_| true).await {
+            ServerToClient::SubscriptionEnded {
+                subscription_id, ..
+            } => {
+                assert_eq!(subscription_id, b_id);
+                break;
+            }
+            ServerToClient::Session {
+                subscription_id,
+                message,
+            } if subscription_id == b_id => {
+                assert!(!matches!(*message, ServerToClient::AgentOutput { .. }));
+            }
+            _ => {}
+        }
+    }
+
+    output(&mut proxy_a, 2, "live A").await;
+    let live = receive::<ClientEndpoint>(&mut browser, |frame| {
+        matches!(frame,
+            ServerToClient::Session { subscription_id, message } if *subscription_id == a_id &&
+            matches!(message.as_ref(), ServerToClient::AgentOutput { .. })
+        )
+    })
+    .await;
+    let ServerToClient::Session { message, .. } = live else {
+        unreachable!()
+    };
+    let ServerToClient::AgentOutput {
+        content,
+        meta: Some(meta),
+        ..
+    } = *message
+    else {
+        unreachable!()
+    };
+    assert_eq!(content["message"]["content"][0]["text"], "live A");
+    assert_ne!(histories.remove(&a_id), meta.created_at);
+
+    // Unsubscribe A, then use a second denied registration as an ordered
+    // processing barrier before publishing. The fresh retry must only
+    // replay history after A's own reported cursor.
+    browser
+        .send(ClientToServer::Unsubscribe {
+            subscription_id: a_id,
+        })
+        .await
+        .unwrap();
+    browser
+        .send(ClientToServer::Subscribe {
+            subscription_id: denied_id,
+            session_id: Uuid::new_v4(),
+            replay_after: None,
+            resuming: false,
+        })
+        .await
+        .unwrap();
+    receive::<ClientEndpoint>(&mut browser, |frame| matches!(frame, ServerToClient::Subscribed { subscription_id, error: Some(_) } if *subscription_id == denied_id)).await;
+    output(&mut proxy_a, 3, "replay A").await;
+    let resumed = Uuid::new_v4();
+    browser
+        .send(ClientToServer::Subscribe {
+            subscription_id: resumed,
+            session_id: a.session_id,
+            replay_after: meta.created_at,
+            resuming: true,
+        })
+        .await
+        .unwrap();
+    loop {
+        if let ServerToClient::Session {
+            subscription_id,
+            message,
+        } = receive::<ClientEndpoint>(&mut browser, |_| true).await
+        {
+            assert_eq!(
+                subscription_id, resumed,
+                "closed subscription must not emit frames"
+            );
+            if let ServerToClient::HistoryBatch { entries, .. } = *message {
+                assert_eq!(entries.len(), 1);
+                assert_eq!(
+                    entries[0].content["message"]["content"][0]["text"],
+                    "replay A"
+                );
+                break;
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -1456,4 +1857,80 @@ async fn continuation_receipt_replays_after_lost_ack_without_requeueing_input() 
     diesel::delete(sessions::table.find(session_id))
         .execute(&mut test_pool().get().unwrap())
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_attachment_stream_waits_for_workspace_commit() {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    if std::env::var("DATABASE_URL").is_err() {
+        return;
+    }
+    let addr = spawn_test_app().await;
+    let fields = test_register_fields();
+    let target = fields.session_id;
+    let mut proxy = connect::<SessionEndpoint>(&format!("ws://{addr}"))
+        .await
+        .unwrap();
+    proxy.send(ProxyToServer::Register(fields)).await.unwrap();
+    receive::<SessionEndpoint>(&mut proxy, |frame| {
+        matches!(frame, ServerToProxy::RegisterAck { success: true, .. })
+    })
+    .await;
+    let payload: Vec<u8> = (0..=255)
+        .cycle()
+        .take(shared::protocol::UPLOAD_CHUNK_SIZE + 19)
+        .collect();
+    let digest = format!("{:x}", Sha256::digest(&payload));
+    let request = reqwest::Client::new()
+        .post(format!(
+            "http://{addr}/api/agent/sessions/{target}/attachments?filename=example.bin"
+        ))
+        .header("x-portal-sha256", &digest)
+        .header("content-type", "application/octet-stream")
+        .body(payload.clone());
+    let pending = tokio::spawn(request.send());
+    let ServerToProxy::FileUploadStart(start) = receive::<SessionEndpoint>(&mut proxy, |f| {
+        matches!(f, ServerToProxy::FileUploadStart(_))
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    assert_eq!(start.sha256.as_deref(), Some(digest.as_str()));
+    assert_eq!(start.total_size, payload.len() as u64);
+    assert_eq!(start.total_chunks, 2);
+    let mut received = Vec::new();
+    for index in 0..start.total_chunks {
+        let ServerToProxy::FileUploadChunk(chunk) = receive::<SessionEndpoint>(&mut proxy, |f| {
+            matches!(f, ServerToProxy::FileUploadChunk(_))
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        assert_eq!(chunk.upload_id, start.upload_id);
+        assert_eq!(chunk.chunk_index, index);
+        received.extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.data)
+                .unwrap(),
+        );
+    }
+    assert_eq!(received, payload);
+    assert!(!pending.is_finished());
+    proxy
+        .send(ProxyToServer::FileUploadResult(
+            shared::FileUploadResultFields {
+                upload_id: start.upload_id,
+                success: true,
+                error: None,
+                path: None,
+            },
+        ))
+        .await
+        .unwrap();
+    let response = pending.await.unwrap().unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.json::<String>().await.unwrap(), start.filename);
 }

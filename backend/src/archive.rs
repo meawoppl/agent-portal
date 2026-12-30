@@ -199,22 +199,38 @@ impl ArchiveRuntime {
 
     /// Rescan on the blocking pool, at most one at a time.
     fn spawn_scan_refresh(self: &std::sync::Arc<Self>) {
+        let _ = self.spawn_scan_refresh_with(Self::rescan);
+    }
+
+    fn spawn_scan_refresh_with<F>(
+        self: &std::sync::Arc<Self>,
+        work: F,
+    ) -> Option<tokio::task::JoinHandle<()>>
+    where
+        F: FnOnce(&Self) -> std::io::Result<std::sync::Arc<Vec<scan::FlatRow>>> + Send + 'static,
+    {
         use std::sync::atomic::Ordering;
         if self
             .scan_refreshing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            return; // a refresh is already running
+            return None; // a refresh is already running
         }
         let runtime = self.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Err(e) = runtime.rescan() {
+        Some(tokio::task::spawn_blocking(move || {
+            struct RefreshGuard<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for RefreshGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _guard = RefreshGuard(&runtime.scan_refreshing);
+            if let Err(e) = work(&runtime) {
                 // Keep serving the stale rows; the next request retries.
                 tracing::warn!("history archive scan refresh failed: {e}");
             }
-            runtime.scan_refreshing.store(false, Ordering::Release);
-        });
+        }))
     }
 
     /// Populate the cache off the request path at startup, so the first user to
@@ -298,6 +314,33 @@ mod tests {
             std::sync::Arc::ptr_eq(&first, &served),
             "an expired cache must serve the previous scan, not rescan inline"
         );
+    }
+
+    #[tokio::test]
+    async fn panicking_scan_refresh_releases_the_in_flight_flag() {
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = local_runtime(dir.path());
+
+        let panicked = runtime
+            .spawn_scan_refresh_with(|_| panic!("simulated archive rescan panic"))
+            .expect("first refresh should start")
+            .await;
+        assert!(panicked.expect_err("task should panic").is_panic());
+        assert!(
+            !runtime.scan_refreshing.load(Ordering::Acquire),
+            "RAII guard must clear scan_refreshing when rescan panics"
+        );
+
+        // Subsequent refreshes must still be allowed to run and populate the cache.
+        runtime
+            .spawn_scan_refresh_with(ArchiveRuntime::rescan)
+            .expect("refresh after panic must not be permanently wedged")
+            .await
+            .expect("follow-up rescan should complete");
+        assert!(!runtime.scan_refreshing.load(Ordering::Acquire));
+        assert!(runtime.scan_cache.lock().expect("lock").is_some());
     }
 
     /// Archiving is what makes history change, so it must publish the change:

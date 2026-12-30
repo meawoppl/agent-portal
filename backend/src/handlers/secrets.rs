@@ -23,6 +23,7 @@ use shared::api::*;
 use std::sync::Arc;
 use uuid::Uuid;
 mod access_requests;
+pub(crate) use access_requests::publish as publish_approval_notice;
 mod bindings;
 pub(crate) mod deposits;
 mod idempotency;
@@ -1106,13 +1107,15 @@ async fn audit_failures(
         let result = state.conn().and_then(|mut conn| {
             crate::audit::write(
                 &mut conn,
-                shared::audit::AuditCategory::Secrets,
-                event,
-                actor,
-                "request",
-                target,
-                outcome,
-                Default::default(),
+                crate::audit::AuditEntry {
+                    category: shared::audit::AuditCategory::Secrets,
+                    event_type: event,
+                    actor,
+                    target_kind: "request",
+                    target,
+                    outcome,
+                    context: Default::default(),
+                },
             )
         });
         if result.is_err() {

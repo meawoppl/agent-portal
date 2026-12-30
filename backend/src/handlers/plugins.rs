@@ -296,7 +296,7 @@ fn record_command(
         })
         .get_result(&mut state.conn()?)?;
     state.session_manager.broadcast_to_web_clients(
-        &session.session_key,
+        &session.id,
         shared::ServerToClient::AgentOutput {
             content,
             agent_type: shared::AgentType::parse_or_default(&session.agent_type),

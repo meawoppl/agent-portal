@@ -27,7 +27,7 @@ use shared::api::{pill_fraction, ProgressBar, MAX_PROGRESS_BARS};
 use shared::ServerToClient;
 use uuid::Uuid;
 
-use super::{SessionId, SessionManager, WebClientSender};
+use super::{SessionManager, WebClientSender};
 
 /// How long a bar survives without an update.
 pub const PROGRESS_BAR_TTL: Duration = Duration::from_secs(10 * 60);
@@ -67,7 +67,7 @@ impl SessionManager {
         members: Vec<Uuid>,
         bar: ProgressBar,
     ) -> Result<(), ProgressBarsFull> {
-        let mut state = self.agent_progress.entry(session_id).or_default();
+        let mut state = self.agent_progress.entry(session_id.into()).or_default();
         let now = Instant::now();
         match state
             .bars
@@ -96,7 +96,7 @@ impl SessionManager {
     /// Remove a bar and push the result, as [`Self::set_agent_progress`]. A
     /// bar that isn't there is a no-op.
     pub fn clear_agent_progress(&self, session_id: Uuid, members: Vec<Uuid>, id: &str) {
-        let Entry::Occupied(mut entry) = self.agent_progress.entry(session_id) else {
+        let Entry::Occupied(mut entry) = self.agent_progress.entry(session_id.into()) else {
             return;
         };
         let before = entry.get().bars.len();
@@ -117,8 +117,8 @@ impl SessionManager {
     /// reconnects after its bars expired (or the backend restarted) must be
     /// told to clear them.
     pub fn add_web_client_with_progress(&self, session_id: Uuid, sender: WebClientSender) {
-        let state = self.agent_progress.entry(session_id).or_default();
-        self.add_web_client(SessionId::new(session_id.to_string()), sender.clone());
+        let state = self.agent_progress.entry(session_id.into()).or_default();
+        self.add_web_client(session_id.into(), sender.clone());
         let _ = sender.send(ServerToClient::AgentProgress {
             bars: state.snapshot(),
         });
@@ -141,7 +141,7 @@ impl SessionManager {
             .agent_progress
             .iter()
             .filter(|entry| entry.value().members.contains(&user_id))
-            .map(|entry| *entry.key())
+            .map(|entry| entry.key().as_uuid())
             .collect();
         for session_id in sessions {
             let Some(state) = self.agent_progress.get(&session_id) else {
@@ -157,7 +157,7 @@ impl SessionManager {
     }
 
     pub(super) fn forget_session_progress(&self, session_id: Uuid) {
-        if let Entry::Occupied(mut entry) = self.agent_progress.entry(session_id) {
+        if let Entry::Occupied(mut entry) = self.agent_progress.entry(session_id.into()) {
             let members = entry.get().members.clone();
             entry.get_mut().bars.clear();
             self.broadcast_progress(session_id, entry.get_mut(), &members);
@@ -182,7 +182,7 @@ impl SessionManager {
                 continue;
             }
             expired += dropped;
-            let session_id = *entry.key();
+            let session_id = entry.key().as_uuid();
             let members = entry.value().members.clone();
             self.broadcast_progress(session_id, entry.value_mut(), &members);
             if entry.value().bars.is_empty() {
@@ -211,7 +211,7 @@ impl SessionManager {
         prev_members: &[Uuid],
     ) {
         self.broadcast_to_web_clients(
-            &session_id.to_string(),
+            &session_id,
             ServerToClient::AgentProgress {
                 bars: state.snapshot(),
             },
@@ -307,7 +307,7 @@ mod tests {
         let mgr = SessionManager::new();
         let sid = Uuid::new_v4();
         let (tx, mut rx) = conn_channel(64);
-        mgr.add_web_client(sid.to_string().into(), tx);
+        mgr.add_web_client(sid.into(), tx);
         mgr.set_agent_progress(sid, vec![], bar("a", None)).unwrap();
         mgr.set_agent_progress(sid, vec![], bar("b", None)).unwrap();
         drain(&mut rx);
@@ -357,7 +357,7 @@ mod tests {
         mgr.set_agent_progress(sid, vec![], bar("old", None))
             .unwrap();
         let (tx, mut rx) = conn_channel(64);
-        mgr.add_web_client(sid.to_string().into(), tx);
+        mgr.add_web_client(sid.into(), tx);
 
         assert_eq!(mgr.sweep_stale_agent_progress(Duration::from_secs(60)), 0);
         assert!(drain(&mut rx).is_empty());
@@ -375,7 +375,7 @@ mod tests {
         let mgr = SessionManager::new();
         let sid = Uuid::new_v4();
         let (tx, mut rx) = conn_channel(1 << 16);
-        mgr.add_web_client(sid.to_string().into(), tx);
+        mgr.add_web_client(sid.into(), tx);
 
         std::thread::scope(|scope| {
             for t in 0..6u32 {

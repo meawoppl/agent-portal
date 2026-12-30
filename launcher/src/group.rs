@@ -1,12 +1,24 @@
-//! `agent-portal group`: the calling session's working-group lane.
-//! A thin client over `POST /api/agent/sessions/{id}/group-status`,
-//! authenticated and attributed the same way as `agent-portal progress`.
+//! Read working-group overviews and update the calling session’s lane.
+
+mod browse;
 
 use anyhow::{Context, Result};
 use shared::api::GroupStatusRequest;
 
 #[derive(Debug, clap::Subcommand)]
 pub enum GroupCommand {
+    /// List accessible projects, their IDs, and their goals.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a project's members and timestamped activity. Defaults to your own group.
+    Show {
+        /// Exact group name or UUID.
+        group: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Set the one-line status shown at the top of this session's lane.
     ///
     /// Keep it short: only the first line is kept, cut to 80 characters.
@@ -21,7 +33,11 @@ pub enum GroupCommand {
 }
 
 pub async fn run(action: GroupCommand) -> Result<()> {
-    let GroupCommand::Status { line, clear } = action;
+    let (line, clear) = match action {
+        GroupCommand::List { json } => return browse::list(json).await,
+        GroupCommand::Show { group, json } => return browse::show(group.as_deref(), json).await,
+        GroupCommand::Status { line, clear } => (line, clear),
+    };
     let request = GroupStatusRequest {
         line: if clear { None } else { line },
     };

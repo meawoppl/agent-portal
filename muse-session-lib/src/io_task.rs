@@ -382,7 +382,7 @@ mod tests {
             "kind": "run_usage", "command_id": "cmd-1",
             "run_stream": {"kind": "run", "id": "r-1"},
             "calls": 3, "completed_calls": 2, "failed_calls": 1,
-            "cancelled_calls": 0, "children_included": true, "allowance": null,
+            "cancelled_calls": 0, "children_included": true, "children": null, "allowance": null,
             "models": [
                 {"model": "muse-spark-1.3-contributor", "calls": 2,
                  "input_tokens": 100, "cached_tokens": 40,

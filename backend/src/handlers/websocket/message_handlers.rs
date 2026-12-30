@@ -205,6 +205,7 @@ struct OutputPublication {
     sender_info: Option<(Uuid, String)>,
     subagent_tokens_delta: i64,
     notify_reply: bool,
+    work_activity: bool,
     scheduled_input: Option<i64>,
     scheduled_terminal: Option<bool>,
 }
@@ -238,6 +239,27 @@ pub fn handle_agent_output(ctx: AgentOutputContext<'_>, frame: AgentOutputFrame)
         }
     };
     if let Some(session_id) = ctx.db_session_id {
+        if let Some(id) = effect.meta.as_ref().and_then(|meta| meta.message_id) {
+            use crate::lane_summaries::{observe, request_text, Phase};
+            if request_text(
+                &effect.content,
+                matches!(
+                    effect.meta.as_ref().and_then(|m| m.source.as_ref()),
+                    Some(shared::MessageSource::Agent { .. })
+                ),
+            )
+            .is_some()
+            {
+                observe(
+                    ctx.session_manager,
+                    ctx.db_pool,
+                    session_id,
+                    Phase::Intent(id),
+                );
+            } else if effect.work_activity && !effect.releases_edit_stack {
+                observe(ctx.session_manager, ctx.db_pool, session_id, Phase::Working);
+            }
+        }
         if let Some(sender) = &effect.sender_info {
             ctx.session_manager
                 .consume_last_input_sender(session_id, sender);
@@ -292,30 +314,31 @@ pub fn handle_agent_output(ctx: AgentOutputContext<'_>, frame: AgentOutputFrame)
     if effect.releases_edit_stack {
         if let Some(session_id) = ctx.db_session_id {
             ctx.session_manager.mark_turn_finished(session_id);
-            crate::lane_summaries::turn_finished(ctx.session_manager, ctx.db_pool, session_id);
+            crate::lane_summaries::observe(
+                ctx.session_manager,
+                ctx.db_pool,
+                session_id,
+                crate::lane_summaries::Phase::Outcome,
+            );
             let phase = ctx
                 .session_manager
                 .edit_stack_compaction_turn_ended(session_id);
-            if effect.created_at.is_some() {
-                if let Some(key) = ctx.session_key {
-                    if phase == Some(CompactionPhase::AwaitingReminder) {
-                        release_edit_stack_after_reminder_timeout(
-                            ctx.db_pool.clone(),
-                            ctx.session_manager.clone(),
-                            key.clone(),
-                            session_id,
-                        );
-                    }
-                    if crate::handlers::edit_stack::try_send_next_pending_edit_stack_item(
-                        ctx.db_pool,
-                        ctx.session_manager,
-                        key.as_str(),
+            if effect.created_at.is_some() && ctx.session_key.is_some() {
+                if phase == Some(CompactionPhase::AwaitingReminder) {
+                    release_edit_stack_after_reminder_timeout(
+                        ctx.db_pool.clone(),
+                        ctx.session_manager.clone(),
                         session_id,
-                    )
-                    .is_err()
-                    {
-                        warn!("Could not promote queued work after sanitized output commit");
-                    }
+                    );
+                }
+                if crate::handlers::edit_stack::try_send_next_pending_edit_stack_item(
+                    ctx.db_pool,
+                    ctx.session_manager,
+                    session_id,
+                )
+                .is_err()
+                {
+                    warn!("Could not promote queued work after sanitized output commit");
                 }
             }
         }
@@ -416,6 +439,7 @@ fn handle_agent_output_inner(
 
     let mut subagent_tokens_delta = 0;
     let mut notify_reply = false;
+    let mut work_activity = false;
     // Claude task accounting applies only to Claude protocol events.
     match parse_claude_event(agent_type, &content) {
         Some(Ok(shared::ClaudeOutput::System(sys))) => {
@@ -539,12 +563,13 @@ fn handle_agent_output_inner(
             .values(&new_message)
             .get_result::<crate::models::Message>(conn)?;
         inserted_created_at = Some(inserted.created_at);
-        if crate::handlers::session_activity::activity_signal(
+        let activity = crate::handlers::session_activity::activity_signal(
             agent_type.as_str(),
             &inserted.role,
             &inserted.content,
-        ) == Some(shared::api::SessionActivityState::Idle)
-        {
+        );
+        work_activity = activity == Some(shared::api::SessionActivityState::Busy);
+        if activity == Some(shared::api::SessionActivityState::Idle) {
             // Attention is part of this fenced transaction: failure must
             // abort output, rather than log and continue with partial state.
             notify_reply = crate::handlers::attention::record_reply(conn, &inserted)?;
@@ -599,6 +624,7 @@ fn handle_agent_output_inner(
         sender_info,
         subagent_tokens_delta,
         notify_reply,
+        work_activity,
         scheduled_input,
         scheduled_terminal,
     }))
@@ -622,7 +648,6 @@ fn is_claude_compaction_boundary(content: &serde_json::Value) -> bool {
 fn release_edit_stack_after_reminder_timeout(
     db_pool: DbPool,
     session_manager: SessionManager,
-    session_key: SessionId,
     session_id: Uuid,
 ) {
     tokio::spawn(async move {
@@ -637,7 +662,6 @@ fn release_edit_stack_after_reminder_timeout(
         if let Err(err) = crate::handlers::edit_stack::try_send_next_pending_edit_stack_item(
             &db_pool,
             &session_manager,
-            session_key.as_str(),
             session_id,
         ) {
             warn!(
@@ -652,7 +676,7 @@ fn scheduled_terminal(agent_type: AgentType, content: &serde_json::Value) -> Opt
     let kind = content.get("type").and_then(serde_json::Value::as_str);
     match agent_type {
         AgentType::Claude if kind == Some("result") => {
-            let result = claude_codes::io::ResultMessage::deserialize(content).ok()?;
+            let result = crate::provider::claude::ResultDetails::decode(content).ok()?;
             if result.is_error {
                 let text = format!(
                     "{}\n{}",
@@ -729,7 +753,7 @@ fn maybe_schedule_overloaded_retry(
     let Some(result_created_at) = result_created_at else {
         return;
     };
-    let Ok(result) = claude_codes::io::ResultMessage::deserialize(content) else {
+    let Ok(result) = crate::provider::claude::ResultDetails::decode(content) else {
         return;
     };
     if !result.is_error {
@@ -1075,7 +1099,7 @@ mod attention_delivery_tests {
                 handle_agent_output(
                     AgentOutputContext {
                         session_manager: &state.session_manager,
-                        session_key: &Some(session.id.to_string().into()),
+                        session_key: &Some(session.id.into()),
                         db_session_id: Some(session.id),
                         owner_id: Some(session.user_id),
                         db_pool: &pool,

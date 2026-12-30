@@ -179,6 +179,9 @@ pub struct UpcomingScheduledTasksResponse {
     pub starts_at: String,
     pub ends_at: String,
     pub occurrences: Vec<ScheduledTaskOccurrence>,
+    /// Cron expression and timezone, keyed by task to avoid repeating them on every firing.
+    #[serde(default)]
+    pub schedules: std::collections::BTreeMap<uuid::Uuid, (String, String)>,
     /// True when the safety ceiling was reached. The UI must disclose this.
     pub truncated: bool,
 }
@@ -204,4 +207,44 @@ pub fn scheduled_report_instructions(run: uuid::Uuid) -> String {
     format!(
         "Report the outcome as your final action. Run `agent-portal schedule report --run {run} --status success` if the task succeeded, or use `--status failure` if it failed or was blocked. For a durable summary, pipe a short plain-text result or error, plus any branch and PR URLs created, into that command with `--summary-stdin`. If you cannot use the shell or the command fails, write the summary in your visible reply and end it with exactly one of these lines (choose the correct outcome):\nPORTAL_SCHEDULE_REPORT {run} success\nPORTAL_SCHEDULE_REPORT {run} failure"
     )
+}
+
+/// User-selected access for one Portal session to one existing recurring task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleAccess {
+    None,
+    View,
+    Edit,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScheduleSessionGrant {
+    pub session_id: uuid::Uuid,
+    pub access: ScheduleAccess,
+}
+
+/// Agent edits are operational fields of the granted task. Its launch host,
+/// agent permissions and execution environment stay under owner control.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentScheduleEdit {
+    pub name: Option<String>,
+    pub cron_expression: Option<String>,
+    pub timezone: Option<String>,
+    pub prompt: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GrantedScheduledTask {
+    pub access: ScheduleAccess,
+    #[serde(flatten)]
+    pub task: ScheduledTaskInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SchedulePermissionCard {
+    pub access: ScheduleAccess,
+    pub status: String,
 }

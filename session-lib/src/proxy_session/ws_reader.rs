@@ -11,6 +11,7 @@ use shared::fmt::truncate_str as truncate;
 pub enum FileUploadEvent {
     /// A new file upload is starting
     Start {
+        sha256: Option<String>,
         upload_id: String,
         filename: String,
         total_chunks: u32,
@@ -133,19 +134,8 @@ pub fn spawn_ws_reader(
     heartbeat: crate::heartbeat::HeartbeatTracker,
     tunnel: std::sync::Arc<crate::tunnel::TunnelManager>,
 ) -> tokio::task::JoinHandle<()> {
-    let WsReaderChannels {
-        input_tx,
-        perm_tx,
-        ack_tx,
-        disconnect_tx,
-        wiggum_tx,
-        graceful_shutdown_tx,
-        session_terminated_tx,
-        file_upload_tx,
-        file_download_tx,
-        interrupt_tx,
-    } = channels;
     tokio::spawn(async move {
+        let mut session_terminated = false;
         while let Some(result) = ws_read.recv().await {
             match result {
                 Ok(msg) => {
@@ -155,29 +145,17 @@ pub fn spawn_ws_reader(
                     if tunnel.handle(&msg).await {
                         continue;
                     }
-                    match handle_ws_message(
-                        msg,
-                        &input_tx,
-                        &perm_tx,
-                        &ack_tx,
-                        &wiggum_tx,
-                        &heartbeat,
-                        &file_upload_tx,
-                        &file_download_tx,
-                        &interrupt_tx,
-                    )
-                    .await
-                    {
+                    match handle_ws_message(msg, &channels, &heartbeat).await {
                         WsMessageResult::Continue => {}
                         WsMessageResult::Disconnect => break,
                         WsMessageResult::GracefulShutdown(delay_ms) => {
-                            let _ = graceful_shutdown_tx.send(GracefulShutdown {
+                            let _ = channels.graceful_shutdown_tx.send(GracefulShutdown {
                                 reconnect_delay_ms: delay_ms,
                             });
                             break;
                         }
                         WsMessageResult::SessionTerminated => {
-                            let _ = session_terminated_tx.send(());
+                            session_terminated = true;
                             break;
                         }
                     }
@@ -188,23 +166,19 @@ pub fn spawn_ws_reader(
                 }
             }
         }
+        if session_terminated {
+            let _ = channels.session_terminated_tx.send(());
+        }
         debug!("WebSocket reader ended");
-        let _ = disconnect_tx.send(());
+        let _ = channels.disconnect_tx.send(());
     })
 }
 
 /// Handle a typed message from the WebSocket
-#[allow(clippy::too_many_arguments)]
 async fn handle_ws_message(
     proxy_msg: ServerToProxy,
-    input_tx: &mpsc::UnboundedSender<PortalInput>,
-    perm_tx: &mpsc::UnboundedSender<PermissionResponseData>,
-    ack_tx: &mpsc::UnboundedSender<u64>,
-    wiggum_tx: &mpsc::UnboundedSender<PortalInput>,
+    channels: &WsReaderChannels,
     heartbeat: &crate::heartbeat::HeartbeatTracker,
-    file_upload_tx: &mpsc::UnboundedSender<FileUploadEvent>,
-    file_download_tx: &mpsc::UnboundedSender<FileDownloadEvent>,
-    interrupt_tx: &mpsc::UnboundedSender<()>,
 ) -> WsMessageResult {
     if !matches!(
         proxy_msg,
@@ -226,8 +200,8 @@ async fn handle_ws_message(
                 reasoning_effort,
                 None,
                 None,
-                input_tx,
-                wiggum_tx,
+                &channels.input_tx,
+                &channels.wiggum_tx,
             );
         }
         ServerToProxy::SequencedInput {
@@ -245,15 +219,16 @@ async fn handle_ws_message(
                 reasoning_effort,
                 Some(PortalInputAck { session_id, seq }),
                 client_msg_id,
-                input_tx,
-                wiggum_tx,
+                &channels.input_tx,
+                &channels.wiggum_tx,
             );
         }
         ServerToProxy::ManagedPermissionResponse {
             request_id,
             decision,
         } => {
-            if perm_tx
+            if channels
+                .perm_tx
                 .send(PermissionResponseData {
                     request_id,
                     human_decision: Some(decision),
@@ -281,7 +256,8 @@ async fn handle_ws_message(
                 permissions.len(),
                 reason
             );
-            if perm_tx
+            if channels
+                .perm_tx
                 .send(PermissionResponseData {
                     human_decision: None,
                     request_id,
@@ -301,7 +277,7 @@ async fn handle_ws_message(
             ack_seq,
         } => {
             debug!("→ [output_ack] seq={}", ack_seq);
-            if ack_tx.send(ack_seq).is_err() {
+            if channels.ack_tx.send(ack_seq).is_err() {
                 error!("Failed to send output ack to channel");
                 return WsMessageResult::Disconnect;
             }
@@ -325,6 +301,7 @@ async fn handle_ws_message(
             return WsMessageResult::SessionTerminated;
         }
         ServerToProxy::FileUploadStart(shared::FileUploadStartFields {
+            sha256,
             upload_id,
             filename,
             content_type: _,
@@ -339,8 +316,10 @@ async fn handle_ws_message(
                 total_size,
                 total_chunks
             );
-            if file_upload_tx
+            if channels
+                .file_upload_tx
                 .send(FileUploadEvent::Start {
+                    sha256,
                     upload_id,
                     filename,
                     total_chunks,
@@ -354,6 +333,7 @@ async fn handle_ws_message(
             }
         }
         ServerToProxy::SecretDropStart(shared::FileUploadStartFields {
+            sha256,
             upload_id,
             filename,
             content_type: _,
@@ -367,8 +347,10 @@ async fn handle_ws_message(
                 total_size,
                 total_chunks
             );
-            if file_upload_tx
+            if channels
+                .file_upload_tx
                 .send(FileUploadEvent::Start {
+                    sha256,
                     upload_id,
                     filename,
                     total_chunks,
@@ -386,7 +368,8 @@ async fn handle_ws_message(
             chunk_index: _,
             data,
         }) => {
-            if file_upload_tx
+            if channels
+                .file_upload_tx
                 .send(FileUploadEvent::Chunk { upload_id, data })
                 .is_err()
             {
@@ -395,7 +378,8 @@ async fn handle_ws_message(
             }
         }
         ServerToProxy::FileDownloadRequest(fields) => {
-            if file_download_tx
+            if channels
+                .file_download_tx
                 .send(FileDownloadEvent::Request(fields))
                 .is_err()
             {
@@ -411,7 +395,7 @@ async fn handle_ws_message(
             // reached the agent on the launcher path (only the VS Code shim
             // handled them). A closed channel means the loop is gone anyway.
             debug!("→ [interrupt]");
-            let _ = interrupt_tx.send(());
+            let _ = channels.interrupt_tx.send(());
         }
         _ => {
             debug!("ws msg: {:?}", proxy_msg);

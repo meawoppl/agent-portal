@@ -8,10 +8,6 @@ license = "MIT"
 [dependencies]
 session-lib = { path = "../session-lib" }
 shared = { path = "../shared" }
-# The cross-agent `IoCommand` enum (defined in session-lib) carries
-# claude-codes types for the Input variant — even Muse sessions read user
-# input through that channel.
-claude-codes = { workspace = true, features = ["async-client"] }
 muse-codes = { workspace = true, features = ["async-client"] }
 tokio = { workspace = true }
 serde = { workspace = true }

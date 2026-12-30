@@ -117,14 +117,27 @@ impl CatalogAndOwners {
 }
 
 async fn read_rules(pool: DbPool, session_ids: Vec<Uuid>) -> Result<CatalogAndOwners, CheckFailed> {
-    tokio::task::spawn_blocking(move || query_rules(&pool, session_ids))
-        .await
-        .unwrap_or(Err(CheckFailed::RulesUnavailable))
+    let checkout = pool.clone();
+    let started = std::time::Instant::now();
+    tokio::time::timeout(
+        CHECKOUT_TIMEOUT,
+        pool.run_db_work(move || {
+            let remaining = CHECKOUT_TIMEOUT.saturating_sub(started.elapsed());
+            query_rules(&checkout, session_ids, remaining)
+        }),
+    )
+    .await
+    .map_err(|_| CheckFailed::PoolBusy)?
+    .unwrap_or(Err(CheckFailed::RulesUnavailable))
 }
 
-fn query_rules(pool: &DbPool, session_ids: Vec<Uuid>) -> Result<CatalogAndOwners, CheckFailed> {
+fn query_rules(
+    pool: &DbPool,
+    session_ids: Vec<Uuid>,
+    checkout_timeout: Duration,
+) -> Result<CatalogAndOwners, CheckFailed> {
     let mut conn = pool
-        .get_timeout(CHECKOUT_TIMEOUT)
+        .get_timeout(checkout_timeout)
         .map_err(|_| CheckFailed::PoolBusy)?;
     let owners = if session_ids.is_empty() {
         HashMap::new()
@@ -146,7 +159,7 @@ pub(super) fn check_single_for_tests(
     pool: &DbPool,
     session_id: Option<Uuid>,
 ) -> Result<CheckedRules, CheckFailed> {
-    query_rules(pool, session_id.into_iter().collect())?.for_session(session_id)
+    query_rules(pool, session_id.into_iter().collect(), CHECKOUT_TIMEOUT)?.for_session(session_id)
 }
 
 #[cfg(test)]

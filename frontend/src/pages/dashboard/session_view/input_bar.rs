@@ -13,16 +13,16 @@
 //! the chunking and combined-message synthesis stay adjacent to the upload
 //! UI while the actual WS send still goes through the parent.
 
+mod controls;
+mod upload;
+
 use super::history::CommandHistory;
 use super::vim::{self, VimState};
-use crate::components::VoiceInput;
 use crate::components::{build_upload_message, queued_upload_name, UploadedFile};
 use crate::pages::dashboard::load_vim_mode;
 use crate::portal_client::{portal_from_context, PortalClient, SessionKey};
-use crate::utils::format_file_size;
 use gloo::timers::callback::Timeout;
 use shared::api::{CreateEditStackRequest, EditStackItem, EditStackItemInput, EditStackResponse};
-use shared::protocol::UPLOAD_CHUNK_SIZE;
 use shared::{ClientToServer, ReasoningEffort, SendMode};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -268,6 +268,7 @@ pub enum InputBarMsg {
     DragEnter,
     DragLeave,
     UploadDismiss,
+    UploadDismissed,
     VoiceRecordingChanged(bool),
     VoiceTranscription(String),
     VoiceInterimTranscription(String),
@@ -726,18 +727,28 @@ impl Component for InputBar {
                 self.awaiting_confirm = true;
                 true
             }
+            InputBarMsg::UploadDismiss | InputBarMsg::UploadDismissed
+                if self.in_flight.is_some() =>
+            {
+                false
+            }
             InputBarMsg::UploadDismiss => {
                 self.upload_departing = true;
                 self.upload_dismiss_timer = None;
                 let link = ctx.link().clone();
                 // After the CSS collapse animation finishes, clear the bar
-                // by reusing the error path (which also wipes the state).
+                // without affecting another upload.
                 self.upload_dismiss_timer = Some(Timeout::new(400, move || {
-                    link.send_message(InputBarMsg::FileUploadError("dismiss".into()));
+                    link.send_message(InputBarMsg::UploadDismissed);
                 }));
                 true
             }
-            InputBarMsg::FileUploadError(_err) => {
+            InputBarMsg::FileUploadError(err) => {
+                self.fail_upload();
+                self.queue_notice = Some((true, err));
+                true
+            }
+            InputBarMsg::UploadDismissed => {
                 self.upload_progress = None;
                 self.upload_files.clear();
                 self.upload_departing = false;
@@ -768,7 +779,8 @@ impl Component for InputBar {
                     } else {
                         format!("{} {}", current, text)
                     };
-                    let agent_input = voice_transcription_prompt(&visible_input);
+                    let agent_input =
+                        shared::system_reminder::VoiceSource::Browser.prompt(&visible_input);
                     self.complete_text_send(ctx, visible_input, agent_input, SendMode::Normal);
                 }
                 true
@@ -901,9 +913,8 @@ impl Component for InputBar {
                     // line. Otherwise let the arrow key move the cursor.
                     let target: HtmlTextAreaElement = e.target_unchecked_into();
                     let value = target.value();
-                    let cursor = target.selection_start().ok().flatten().unwrap_or(0) as usize;
-                    let on_first_line = !value[..cursor.min(value.len())].contains('\n');
-                    if on_first_line {
+                    let cursor_utf16 = target.selection_start().ok().flatten().unwrap_or(0);
+                    if is_cursor_on_first_line(&value, cursor_utf16) {
                         e.prevent_default();
                         InputBarMsg::HistoryUp
                     } else {
@@ -913,9 +924,8 @@ impl Component for InputBar {
                 "ArrowDown" => {
                     let target: HtmlTextAreaElement = e.target_unchecked_into();
                     let value = target.value();
-                    let cursor = target.selection_start().ok().flatten().unwrap_or(0) as usize;
-                    let on_last_line = !value[cursor.min(value.len())..].contains('\n');
-                    if on_last_line {
+                    let cursor_utf16 = target.selection_start().ok().flatten().unwrap_or(0);
+                    if is_cursor_on_last_line(&value, cursor_utf16) {
                         e.prevent_default();
                         InputBarMsg::HistoryDown
                     } else {
@@ -1246,532 +1256,6 @@ impl InputBar {
             .on_send_text
             .emit((agent_input, mode, self.effective_reasoning_effort(ctx)));
     }
-
-    /// Drive the chunk-upload pipeline. Reads the current textarea as
-    /// optional accompanying text, clears it, then spawns an async task
-    /// that emits `FileUploadStart` / `FileUploadChunk` frames per file
-    /// via `on_send_frame` and a final `ClaudeInput` carrying the combined
-    /// message text.
-    fn start_secret_drop(&mut self, ctx: &Context<Self>) {
-        self.send_mode_dropdown_open = false;
-        let content = self.get_input_text();
-        if content.is_empty() {
-            return;
-        }
-        self.in_flight = Some((content.clone(), Vec::new()));
-        let bytes = content.into_bytes();
-        if bytes.len() as u64 > shared::protocol::MAX_SECRET_DROP_BYTES {
-            ctx.link()
-                .send_message(InputBarMsg::FileUploadError(format!(
-                    "Secret file is too large (limit {} KiB)",
-                    shared::protocol::MAX_SECRET_DROP_BYTES / 1024
-                )));
-            return;
-        }
-
-        self.set_input_text("");
-        self.input_text.clear();
-        self.pending_suggestion = None;
-        self.upload_progress = Some(0.0);
-        self.upload_files = vec![("secret file".to_string(), bytes.len() as u64)];
-
-        let upload_id = Uuid::new_v4().to_string();
-        let total_size = bytes.len() as u64;
-        let total_chunks = bytes.len().div_ceil(UPLOAD_CHUNK_SIZE).max(1) as u32;
-        ctx.props()
-            .on_send_frame
-            .emit(ClientToServer::FileUploadStart(
-                shared::FileUploadStartFields {
-                    upload_id: upload_id.clone(),
-                    filename: "portal-secret".to_string(),
-                    content_type: "application/octet-stream".to_string(),
-                    total_chunks,
-                    total_size,
-                    disposition: shared::FileUploadDisposition::SecretDrop,
-                },
-            ));
-        for i in 0..total_chunks {
-            let start = i as usize * UPLOAD_CHUNK_SIZE;
-            let end = ((i as usize + 1) * UPLOAD_CHUNK_SIZE).min(bytes.len());
-            let encoded = base64::Engine::encode(
-                &base64::engine::general_purpose::STANDARD,
-                &bytes[start..end],
-            );
-            ctx.props()
-                .on_send_frame
-                .emit(ClientToServer::FileUploadChunk(
-                    shared::FileUploadChunkFields {
-                        upload_id: upload_id.clone(),
-                        chunk_index: i,
-                        data: encoded,
-                    },
-                ));
-        }
-        // Queue the waiting state before handing off, so a confirmation
-        // that arrives straight away is not overwritten by it.
-        ctx.link()
-            .send_message(InputBarMsg::FileUploaded("secret file".to_string()));
-        ctx.props().on_secret_drop.emit((
-            upload_id,
-            total_size,
-            self.effective_reasoning_effort(ctx),
-        ));
-    }
-
-    fn start_upload(
-        &mut self,
-        ctx: &Context<Self>,
-        files: Vec<web_sys::File>,
-        destination: UploadDestination,
-    ) {
-        self.send_mode_dropdown_open = false;
-        self.drag_hover = false;
-        self.in_flight = Some((self.get_input_text().trim().to_string(), files.clone()));
-        // A pasted image can arrive as an empty `File` (the clipboard had not
-        // finished populating it). Refuse before clearing the composer, so the
-        // user keeps their text and the agent is never told about a 0-byte
-        // file.
-        if let Some(empty) = files.iter().find(|f| f.size() == 0.0) {
-            ctx.props().on_upload_error.emit(format!(
-                "{} is empty. Try pasting or attaching it again",
-                empty.name()
-            ));
-            return;
-        }
-        self.upload_progress = Some(0.0);
-        self.upload_files = files.iter().map(|f| (f.name(), f.size() as u64)).collect();
-
-        let user_input = self.get_input_text().trim().to_string();
-        self.set_input_text("");
-        self.input_text.clear();
-        self.pending_suggestion = None;
-        if !user_input.is_empty() {
-            self.command_history.push(user_input.clone());
-        }
-
-        let link = ctx.link().clone();
-        let on_send_frame = ctx.props().on_send_frame.clone();
-        let on_upload_prompt = ctx.props().on_upload_prompt.clone();
-        let on_upload_error = ctx.props().on_upload_error.clone();
-        let reasoning_effort = self.effective_reasoning_effort(ctx);
-
-        spawn_local(async move {
-            let mut uploaded_files: Vec<UploadedFile> = Vec::new();
-            let mut upload_ids: Vec<String> = Vec::new();
-            let total_files = files.len();
-
-            for (file_idx, file) in files.iter().enumerate() {
-                let file_name = file.name();
-                let content_type = file.type_();
-
-                let array_buffer =
-                    match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
-                        Ok(buf) => buf,
-                        Err(_) => {
-                            link.send_message(InputBarMsg::FileUploadError(format!(
-                                "Failed to read file: {}",
-                                file_name
-                            )));
-                            return;
-                        }
-                    };
-                let uint8_array = js_sys::Uint8Array::new(&array_buffer);
-                let bytes = uint8_array.to_vec();
-                // `File::size()` was non-zero above, but the read can still
-                // come back empty if the browser revoked the file meanwhile.
-                if bytes.is_empty() {
-                    on_upload_error.emit(format!(
-                        "{file_name} could not be read. Try pasting or attaching it again"
-                    ));
-                    link.send_message(InputBarMsg::FileUploadError(file_name));
-                    return;
-                }
-                // Declare what was actually read, not `File::size()`, so the
-                // receiver's completeness check compares like with like.
-                let file_size = bytes.len() as u64;
-
-                let total_chunks = bytes.len().div_ceil(UPLOAD_CHUNK_SIZE).max(1) as u32;
-                let upload_id = Uuid::new_v4().to_string();
-
-                let stored_as = match destination {
-                    UploadDestination::Send => None,
-                    UploadDestination::WorkQueue { item_id } => {
-                        Some(queued_upload_name(&file_name, item_id, file_idx))
-                    }
-                };
-
-                let ct = if content_type.is_empty() {
-                    "application/octet-stream".to_string()
-                } else {
-                    content_type
-                };
-
-                on_send_frame.emit(ClientToServer::FileUploadStart(
-                    shared::FileUploadStartFields {
-                        upload_id: upload_id.clone(),
-                        filename: stored_as.clone().unwrap_or_else(|| file_name.clone()),
-                        content_type: ct,
-                        total_chunks,
-                        total_size: file_size,
-                        disposition: shared::FileUploadDisposition::Workspace,
-                    },
-                ));
-
-                for i in 0..total_chunks {
-                    let start = i as usize * UPLOAD_CHUNK_SIZE;
-                    let end = ((i as usize + 1) * UPLOAD_CHUNK_SIZE).min(bytes.len());
-                    let chunk = &bytes[start..end];
-                    let encoded =
-                        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, chunk);
-
-                    on_send_frame.emit(ClientToServer::FileUploadChunk(
-                        shared::FileUploadChunkFields {
-                            upload_id: upload_id.clone(),
-                            chunk_index: i,
-                            data: encoded,
-                        },
-                    ));
-                }
-
-                uploaded_files.push(UploadedFile {
-                    name: file_name,
-                    size: file_size,
-                    stored_as,
-                });
-                upload_ids.push(upload_id);
-
-                let overall_progress = (file_idx + 1) as f32 / total_files as f32;
-                link.send_message(InputBarMsg::FileUploadProgress(overall_progress));
-            }
-
-            // Hand the composed prompt to the parent instead of sending it:
-            // the parent dispatches it only once every upload above has
-            // committed on the proxy host (#939 phase 4).
-            let combined = build_upload_message(&user_input, &uploaded_files);
-            let total_bytes = uploaded_files.iter().map(|file| file.size).sum();
-            // Queue the waiting state before handing off, so a confirmation
-            // that arrives straight away is not overwritten by it.
-            link.send_message(InputBarMsg::FileUploaded(
-                uploaded_files
-                    .iter()
-                    .map(|file| file.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ));
-            on_upload_prompt.emit(UploadPrompt {
-                content: combined,
-                upload_ids,
-                reasoning_effort,
-                total_bytes,
-                destination,
-            });
-        });
-    }
-
-    /// Small NORMAL/INSERT badge shown beside the prompt when vim mode is on.
-    fn render_vim_indicator(&self) -> Html {
-        if !self.vim_enabled {
-            return html! {};
-        }
-        let mode = self.vim.borrow().mode;
-        html! {
-            <span
-                class={mode.css_class()}
-                title="Vim mode (toggle in Settings → Appearance)"
-            >
-                { mode.label() }
-            </span>
-        }
-    }
-
-    fn render_interim_transcription(&self) -> Html {
-        let Some(ref interim) = self.interim_transcription else {
-            return html! {};
-        };
-        let current = self.get_input_text();
-        let preview = if current.is_empty() {
-            interim.clone()
-        } else {
-            format!("{} {}", current, interim)
-        };
-        html! { <div class="interim-transcription">{ preview }</div> }
-    }
-
-    fn effective_reasoning_effort(&self, ctx: &Context<Self>) -> Option<ReasoningEffort> {
-        supported_reasoning_effort(
-            ctx.props().agent_type,
-            &ctx.props().claude_effort,
-            self.reasoning_effort,
-        )
-    }
-
-    fn render_reasoning_effort_select(
-        &self,
-        ctx: &Context<Self>,
-        onchange: Callback<Event>,
-    ) -> Html {
-        let agent = ctx.props().agent_type;
-        let claude = &ctx.props().claude_effort;
-        if agent != shared::AgentType::Codex && agent != shared::AgentType::Claude {
-            return Html::default();
-        }
-        let selected = self
-            .effective_reasoning_effort(ctx)
-            .map(|effort| effort.as_str())
-            .unwrap_or("auto");
-        // A select has no HTML value attribute. Yew inserts options in reverse
-        // order, so leaving selection implicit can display XHigh even on Auto.
-        // Set selected on each option, as in the model picker.
-        let actual_effort = if agent == shared::AgentType::Claude {
-            claude.reported_effort.as_ref().map(|effort| html! {
-                <span class="reasoning-effort-reported" title="Last effort reported by Claude after model and organization limits">
-                    {format!("Effort: {effort}")}
-                </span>
-            }).unwrap_or_default()
-        } else {
-            Html::default()
-        };
-        html! {
-            <span class="reasoning-effort-control">
-            { actual_effort }
-            if agent == shared::AgentType::Codex || claude.control_supported {
-            <select
-                class="reasoning-effort-select"
-                title="Reasoning effort for the next turn"
-                aria-label="Reasoning effort"
-                {onchange}
-            >
-                <option value="auto" selected={selected == "auto"}>{ "Auto" }</option>
-                if agent == shared::AgentType::Codex {
-                    <option value="minimal" selected={selected == "minimal"}>{ "Minimal" }</option>
-                }
-                <option value="low" selected={selected == "low"}>{ "Low" }</option>
-                <option value="medium" selected={selected == "medium"}>{ "Medium" }</option>
-                <option value="high" selected={selected == "high"}>{ "High" }</option>
-                <option value="xhigh" selected={selected == "xhigh"} disabled={agent == shared::AgentType::Claude && !claude.ultrathink_available}>{ "XHigh" }</option>
-            </select>
-            }
-            </span>
-        }
-    }
-
-    /// Chips for files waiting to go out with the next Send.
-    fn render_staged_attachments(&self, ctx: &Context<Self>) -> Html {
-        if self.staged_files.is_empty() {
-            return html! {};
-        }
-        let link = ctx.link();
-        html! {
-            <ul class="staged-attachments" aria-label="Attachments">
-                { for self.staged_files.iter().enumerate().map(|(index, file)| {
-                    let name = file.name();
-                    let label = format!("{} ({})", name, format_file_size(file.size() as u64));
-                    html! {
-                        <li class="staged-attachment" key={format!("{index}-{name}")}>
-                            <span class="staged-attachment-name" title={name.clone()}>{ label }</span>
-                            <button
-                                type="button"
-                                class="staged-attachment-remove"
-                                aria-label={format!("Remove {name}")}
-                                onclick={link.callback(move |_| InputBarMsg::RemoveAttachment(index))}
-                            >
-                                { "\u{2715}" }
-                            </button>
-                        </li>
-                    }
-                }) }
-            </ul>
-        }
-    }
-
-    fn render_upload_bar(&self) -> Html {
-        let Some(progress) = self.upload_progress else {
-            return html! {};
-        };
-
-        let complete = progress >= 1.0;
-        let file_count = self.upload_files.len();
-        let header = if self.awaiting_confirm {
-            "Sent. Waiting for the agent's computer to save it...".to_string()
-        } else if complete {
-            "Upload complete".to_string()
-        } else if file_count == 1 {
-            "Uploading 1 file...".to_string()
-        } else {
-            format!("Uploading {} files...", file_count)
-        };
-
-        let files_html = self
-            .upload_files
-            .iter()
-            .map(|(name, size)| {
-                let label = format!("{} ({})", name, format_file_size(*size));
-                html! { <div class="upload-bar-file">{ label }</div> }
-            })
-            .collect::<Html>();
-
-        let pct = (progress * 100.0) as u32;
-        let fill_style = format!("width: {}%", pct);
-
-        let bar_class = if self.upload_departing {
-            "upload-bar departing"
-        } else {
-            "upload-bar"
-        };
-
-        html! {
-            <div class={bar_class}>
-                <div class="upload-bar-header">{ header }</div>
-                { files_html }
-                <div class="upload-bar-track">
-                    <div class="upload-bar-fill" style={fill_style} />
-                </div>
-            </div>
-        }
-    }
-
-    fn render_voice_input(&self, ctx: &Context<Self>) -> Html {
-        let link = ctx.link();
-        let on_recording_change = link.callback(InputBarMsg::VoiceRecordingChanged);
-        let on_transcription = link.callback(InputBarMsg::VoiceTranscription);
-        let on_interim_transcription = link.callback(InputBarMsg::VoiceInterimTranscription);
-        let on_error = link.callback(InputBarMsg::VoiceError);
-        let button_ref = self.voice_button_ref.clone();
-        html! {
-            <VoiceInput
-                {on_recording_change}
-                {on_transcription}
-                on_interim_transcription={Some(on_interim_transcription)}
-                {on_error}
-                disabled={!ctx.props().ws_connected}
-                button_ref={Some(button_ref)}
-                server_stt={ctx.props().stt_enabled}
-                session_id={Some(ctx.props().session_id)}
-            />
-        }
-    }
-
-    fn render_send_button(&self, ctx: &Context<Self>) -> Html {
-        let link = ctx.link();
-        let on_send = link.callback(|_| InputBarMsg::SendInput);
-        let on_toggle_dropdown = link.callback(|e: MouseEvent| {
-            e.stop_propagation();
-            InputBarMsg::ToggleSendModeDropdown
-        });
-        let on_wiggum = link.callback(|_| InputBarMsg::SendWiggum);
-        let on_secret_drop = link.callback(|_| InputBarMsg::SendSecretDrop);
-
-        let file_input_ref = self.file_input_ref.clone();
-        let on_attach_dropdown = Callback::from(move |_: MouseEvent| {
-            if let Some(input) = file_input_ref.cast::<web_sys::HtmlInputElement>() {
-                input.click();
-            }
-        });
-        let on_file_change = link.callback(|e: Event| {
-            let input: web_sys::HtmlInputElement = e.target_unchecked_into();
-            if let Some(files) = input.files() {
-                if files.length() > 0 {
-                    let mut file_list = Vec::new();
-                    for i in 0..files.length() {
-                        if let Some(file) = files.get(i) {
-                            file_list.push(file);
-                        }
-                    }
-                    input.set_value("");
-                    if !file_list.is_empty() {
-                        return InputBarMsg::FilesSelected(file_list);
-                    }
-                }
-            }
-            InputBarMsg::FileUploadError("No files selected".into())
-        });
-
-        let dropdown_class = if self.send_mode_dropdown_open {
-            "send-mode-dropdown open"
-        } else {
-            "send-mode-dropdown"
-        };
-
-        let is_uploading = self.upload_progress.is_some_and(|p| p < 1.0) || self.awaiting_confirm;
-        let ws_connected = ctx.props().ws_connected;
-
-        html! {
-            <div class="send-button-container">
-                <input
-                    ref={self.file_input_ref.clone()}
-                    type="file"
-                    multiple=true
-                    class="hidden-file-input"
-                    onchange={on_file_change}
-                />
-                <button
-                    type="submit"
-                    class="send-button"
-                    disabled={is_uploading || !ws_connected}
-                    title={if ws_connected { "" } else { "Waiting for the server connection" }}
-                    onclick={on_send}
-                >
-                    { "Send" }
-                </button>
-                <button
-                    type="button"
-                    class="send-mode-toggle"
-                    disabled={is_uploading || !ws_connected}
-                    onclick={on_toggle_dropdown}
-                >
-                    { "\u{25bc}" }
-                </button>
-                <div class={dropdown_class}>
-                    <button
-                        type="button"
-                        class="dropdown-option selected"
-                        onclick={link.callback(|_| InputBarMsg::CloseSendModeDropdown)}
-                    >
-                        { "Send" }
-                        <span class="option-hint">{ "Normal message" }</span>
-                    </button>
-                    <button
-                        type="button"
-                        class="dropdown-option wiggum"
-                        onclick={on_wiggum}
-                    >
-                        <span class="wiggum-label">
-                            <img src="wiggum.png" alt="" class="wiggum-icon" />
-                            { "Wiggum" }
-                        </span>
-                        <span class="option-hint">{ "Loop until DONE" }</span>
-                    </button>
-                    <button
-                        type="button"
-                        class="dropdown-option"
-                        disabled={self.queue_pending.is_some() || is_uploading}
-                        onclick={link.callback(|_| InputBarMsg::QueueInput)}
-                    >
-                        { "Send to queue" }
-                        <span class="option-hint">{ "Save for later in the work queue" }</span>
-                    </button>
-                    <button
-                        type="button"
-                        class="dropdown-option attachment"
-                        disabled={!ws_connected}
-                        title={if ws_connected { "" } else { "File uploads need the live connection" }}
-                        onclick={on_attach_dropdown}
-                    >
-                        { "Attach files" }
-                        <span class="option-hint">{ "Add files to this message" }</span>
-                    </button>
-                    <button
-                        type="button"
-                        class="dropdown-option secret-drop"
-                        onclick={on_secret_drop}
-                    >
-                        { "Send as secret file" }
-                        <span class="option-hint">{ "Ctrl+Shift+Enter · not stored in chat" }</span>
-                    </button>
-                </div>
-            </div>
-        }
-    }
 }
 
 /// A work-queue post whose outcome is unknown: its body, the attachments it
@@ -1865,14 +1349,29 @@ fn queued_text_request(input: &str) -> Option<CreateEditStackRequest> {
     })
 }
 
-/// Add agent-facing context to text produced by speech recognition. The
-/// reminder stays out of the textarea and command history, while the shared
-/// markdown path renders it as the established compact reminder bumper in the
-/// optimistic and durable transcript.
-fn voice_transcription_prompt(visible_input: &str) -> String {
-    format!(
-        "{visible_input}\n\n<system-reminder>Voice input was transcribed automatically. If a word or name seems wrong in context, consider phonetic interpretations of the transcript.</system-reminder>"
-    )
+/// Convert a DOM UTF-16 code-unit offset (from `HTMLTextAreaElement::selection_start`)
+/// into a valid UTF-8 byte index in `text`, clamping to `text.len()`. If
+/// `utf16_offset` lands inside a surrogate pair, snaps forward to the end of
+/// that character (always a valid UTF-8 char boundary).
+fn utf16_offset_to_byte_index(text: &str, utf16_offset: u32) -> usize {
+    let mut utf16_acc = 0u32;
+    for (byte_idx, ch) in text.char_indices() {
+        if utf16_acc >= utf16_offset {
+            return byte_idx;
+        }
+        utf16_acc = utf16_acc.saturating_add(ch.len_utf16() as u32);
+    }
+    text.len()
+}
+
+fn is_cursor_on_first_line(value: &str, cursor_utf16: u32) -> bool {
+    let byte_idx = utf16_offset_to_byte_index(value, cursor_utf16);
+    !value[..byte_idx].contains('\n')
+}
+
+fn is_cursor_on_last_line(value: &str, cursor_utf16: u32) -> bool {
+    let byte_idx = utf16_offset_to_byte_index(value, cursor_utf16);
+    !value[byte_idx..].contains('\n')
 }
 
 #[cfg(test)]
@@ -1992,7 +1491,7 @@ mod tests {
 
     #[test]
     fn voice_transcription_adds_a_small_agent_reminder() {
-        let prompt = voice_transcription_prompt("Check the cash layer");
+        let prompt = shared::system_reminder::VoiceSource::Browser.prompt("Check the cash layer");
         assert_eq!(
             shared::system_reminder::strip_system_reminders(&prompt),
             "Check the cash layer\n\n"
@@ -2042,5 +1541,58 @@ mod tests {
         assert!(!is_passthrough_text(""));
         assert!(!is_passthrough_text("   "));
         assert!(!is_passthrough_text("\n\t"));
+    }
+
+    #[test]
+    fn cursor_line_detection_handles_multibyte_and_emoji_without_panicking() {
+        // 4-byte UTF-8 emoji = 2 UTF-16 code units. Previously slicing with the
+        // raw UTF-16 offset panicked on byte indices 2 and 3.
+        let emoji_multiline = "🚀\nhello";
+        assert_eq!(utf16_offset_to_byte_index(emoji_multiline, 0), 0);
+        assert_eq!(utf16_offset_to_byte_index(emoji_multiline, 1), 4); // mid-surrogate snaps to char boundary
+        assert_eq!(utf16_offset_to_byte_index(emoji_multiline, 2), 4);
+        assert_eq!(utf16_offset_to_byte_index(emoji_multiline, 3), 5);
+        assert_eq!(
+            utf16_offset_to_byte_index(emoji_multiline, 99),
+            emoji_multiline.len()
+        );
+
+        // Before the newline (UTF-16 offsets 0, 1, 2): on first line, not last.
+        for off in 0..=2 {
+            assert!(is_cursor_on_first_line(emoji_multiline, off));
+            assert!(!is_cursor_on_last_line(emoji_multiline, off));
+        }
+        // After the newline (UTF-16 offsets 3..=8): on last line, not first.
+        for off in 3..=8 {
+            assert!(!is_cursor_on_first_line(emoji_multiline, off));
+            assert!(is_cursor_on_last_line(emoji_multiline, off));
+        }
+
+        // 2-byte UTF-8 accented chars (1 UTF-16 code unit each). Previously
+        // offset 4 landed at byte 4 ("éé") instead of byte 7 ("ééé\n"),
+        // misclassifying line 2 as line 1.
+        let accented = "ééé\nabc";
+        assert!(is_cursor_on_first_line(accented, 3));
+        assert!(!is_cursor_on_last_line(accented, 3));
+        assert!(!is_cursor_on_first_line(accented, 4));
+        assert!(is_cursor_on_last_line(accented, 4));
+
+        // 3-byte UTF-8 CJK + 3-line prompt: middle line is neither first nor last.
+        let cjk = "日本語\n中—行\n末";
+        // Line 1: UTF-16 0..=3, '\n' at 3 -> Line 2 starts at 4, ends at 7, '\n' at 7 -> Line 3 starts at 8.
+        assert!(is_cursor_on_first_line(cjk, 3));
+        assert!(!is_cursor_on_last_line(cjk, 3));
+        assert!(!is_cursor_on_first_line(cjk, 4));
+        assert!(!is_cursor_on_last_line(cjk, 4));
+        assert!(!is_cursor_on_first_line(cjk, 7));
+        assert!(!is_cursor_on_last_line(cjk, 7));
+        assert!(!is_cursor_on_first_line(cjk, 8));
+        assert!(is_cursor_on_last_line(cjk, 8));
+
+        // Empty and single-line non-ASCII inputs.
+        assert!(is_cursor_on_first_line("", 0));
+        assert!(is_cursor_on_last_line("", 0));
+        assert!(is_cursor_on_first_line("café 🚀", 3));
+        assert!(is_cursor_on_last_line("café 🚀", 3));
     }
 }

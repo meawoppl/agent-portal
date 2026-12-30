@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Real-WASM batch proposal review; synthetic local API fixtures only."""
-import argparse, asyncio, copy, functools, http.server, json, threading, runpy
+import argparse, asyncio, copy, json, runpy
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright, expect
-ROOT=Path(__file__).resolve().parents[1]
+
+from ui_harness import REPO_ROOT as ROOT, serve_dist
+
 f=runpy.run_path(str(ROOT/'scripts/test-secret-controls.py'))
 USER,SESSION,REQUEST,SECRET,NOW=[f[k] for k in ['USER','SESSION','REQUEST','SECRET','NOW']]
 async def exercise(browser,base,output,width,expire=False,fail=False,update=False,rename=False):
@@ -108,11 +110,9 @@ async def exercise(browser,base,output,width,expire=False,fail=False,update=Fals
     await context.close()
 async def main(args):
     args.output.mkdir(parents=True,exist_ok=True)
-    server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(f['Handler'],directory=str(args.dist)))
-    threading.Thread(target=server.serve_forever,daemon=True).start()
-    try:
+    with serve_dist(args.dist, spa_paths=f['SPA_PATHS']) as base:
         async with async_playwright() as p:
-            browser=await p.chromium.launch();base=f'http://127.0.0.1:{server.server_port}'
+            browser=await p.chromium.launch()
             for width in [1200,390]:
                 await exercise(browser,base,args.output,width)
                 await exercise(browser,base,args.output,width,update=True)
@@ -120,7 +120,6 @@ async def main(args):
             await exercise(browser,base,args.output,390,expire=True)
             await exercise(browser,base,args.output,390,fail=True)
             await browser.close()
-    finally:server.shutdown()
     print('Secret proposal browser assertions passed')
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--dist',type=Path,default=ROOT/'frontend/dist');parser.add_argument('--output',type=Path,default=ROOT/'reports/secret-proposals')

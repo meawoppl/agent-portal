@@ -272,10 +272,46 @@ async fn router_applies_scope_before_handlers_and_live_revocation() {
             .status(),
         StatusCode::FORBIDDEN
     );
+    let one_worker: crate::db::DbPool = diesel::r2d2::Pool::builder()
+        .max_size(1)
+        .build(
+            diesel::r2d2::ConnectionManager::<diesel::PgConnection>::new(
+                std::env::var("DATABASE_URL").unwrap(),
+            ),
+        )
+        .unwrap()
+        .into();
+    let socket_state = Arc::new(crate::test_support::test_app_state(one_worker.clone()));
+    let token = proxy_auth_tokens::table
+        .find(token.id)
+        .first(&mut conn)
+        .unwrap();
+    let auth = validate_row(&mut conn, &token).unwrap();
+    auth.authorize(&socket_state, TokenScope::Write).unwrap();
+    let (entered, first_entered) = tokio::sync::oneshot::channel();
+    let (release, release_worker) = std::sync::mpsc::channel();
+    let blocker = tokio::spawn(async move {
+        one_worker
+            .run_db_work(move || {
+                entered.send(()).unwrap();
+                release_worker
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+            })
+            .await
+    });
+    first_entered.await.unwrap();
+    let mut queued =
+        std::pin::pin!(auth
+            .run_authorized_command(&socket_state, TokenScope::Write, || "command was executed",));
+    assert!(futures_util::poll!(&mut queued).is_pending());
     diesel::update(linked_client_grants::table.find(grant.id))
         .set(linked_client_grants::revoked_at.eq(chrono::Utc::now().naive_utc()))
         .execute(&mut conn)
         .unwrap();
+    release.send(()).unwrap();
+    blocker.await.unwrap().unwrap();
+    assert!(matches!(queued.await, Err(AppError::Unauthorized)));
     assert_eq!(
         app.oneshot(request("GET", "/api/sessions", "portal.example"))
             .await

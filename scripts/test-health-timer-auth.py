@@ -1,27 +1,19 @@
 #!/usr/bin/env python3
 """Real WASM regression: logged-out time must not produce health reminders."""
 import asyncio
-import functools
-import http.server
 import json
-import threading
 from datetime import datetime, timezone
-from pathlib import Path
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import serve_dist
+
 USER = '11111111-1111-4111-8111-111111111111'
 KEY = 'agent_portal.health_timer.v1'
 RESET = 'agent_portal.health_timer.reset_after_login'
 
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, *_): pass
-
 async def main():
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Handler, directory=str(ROOT/'frontend/dist')))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
+    with serve_dist() as base:
         async with async_playwright() as p:
             browser = await p.chromium.launch()
             context = await browser.new_context(service_workers='block')
@@ -56,7 +48,7 @@ async def main():
             dialog = page.get_by_role('dialog', name='Health timer', exact=True)
             async def timestamp():
                 return await page.evaluate('(key) => JSON.parse(localStorage.getItem(key)).last_confirmed_at', KEY)
-            await page.goto(f'http://127.0.0.1:{server.server_port}/')
+            await page.goto(f'{base}/')
             await expect(page.get_by_role('button', name='Sign in with Google')).to_be_visible()
             await page.wait_for_function('(key) => localStorage.getItem(key) === "1"', arg=RESET)
             await page.clock.fast_forward(600_000)
@@ -130,8 +122,6 @@ async def main():
             await expect(dialog).to_have_count(0)
             assert not errors, errors
             await browser.close()
-    finally:
-        server.shutdown()
     print('PASS: anonymous suppression, login reset, signed-in refresh, confirmation, cookie expiry, network retry, cross-tab logout')
 
 if __name__ == '__main__': asyncio.run(main())

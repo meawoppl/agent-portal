@@ -9,7 +9,21 @@ use crate::AgentType;
 
 /// Per-model usage / cost breakdown carried by Claude's
 /// `ResultMessage.modelUsage` field.
-pub use claude_codes::io::ModelUsageEntry;
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ModelUsageEntry {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_input_tokens: u64,
+    pub cache_creation_input_tokens: u64,
+    #[serde(rename = "costUSD")]
+    pub cost_usd: f64,
+    pub web_search_requests: u32,
+    pub context_window: u64,
+    pub max_output_tokens: u64,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
 
 /// Convenience alias for the full `modelUsage` map. The map key is the model
 /// name string as emitted by claude (e.g. `"claude-opus-4-7[1m]"`).

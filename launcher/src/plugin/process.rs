@@ -235,7 +235,7 @@ pub(super) fn plugin_command_env(runtime: &PluginRuntime) -> Vec<(&'static str, 
     // HOME is redirected to the plugin's private home, which would hide the
     // user's rustup/cargo installs from the `cargo` proxy. Point it back at
     // them explicitly so source-built plugins can set up.
-    if let Some(home) = dirs::home_dir() {
+    if let Ok(home) = crate::path_policy::home_dir() {
         for (key, default) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
             let dir = std::env::var_os(key)
                 .map(PathBuf::from)
@@ -254,7 +254,7 @@ pub(super) fn plugin_command_env(runtime: &PluginRuntime) -> Vec<(&'static str, 
 fn plugin_path_env() -> String {
     let current = std::env::var_os("PATH").unwrap_or_default();
     let mut paths: Vec<PathBuf> = std::env::split_paths(&current).collect();
-    if let Some(home) = dirs::home_dir() {
+    if let Ok(home) = crate::path_policy::home_dir() {
         let cargo_bin = std::env::var_os("CARGO_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".cargo"))

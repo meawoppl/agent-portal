@@ -3,37 +3,18 @@
 Run after trunk build: uv run --with playwright python scripts/test-dashboard-rpc.py
 """
 import asyncio
-import functools
-import http.server
 import json
-from pathlib import Path
-import threading
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import REPO_ROOT as ROOT, serve_dist
+
 USER = "00000000-0000-4000-8000-000000000001"
 HOST = "00000000-0000-4000-8000-000000000002"
 LEGACY = "00000000-0000-4000-8000-000000000003"
 
 
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path in ("/settings", "/dashboard"):
-            self.path = "/index.html"
-        super().do_GET()
-
-    def log_message(self, *_):
-        pass
-
-
 async def main():
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0),
-        functools.partial(Handler, directory=str(ROOT / "frontend/dist")),
-    )
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{server.server_port}"
     operations, forbidden, sockets, errors = [], [], [], []
     host = dict(
         launcher_id=HOST,
@@ -45,6 +26,8 @@ async def main():
         version="99.0.0",
         capabilities=["launcher.restart"],
     )
+
+    hosts = [host, dict(host, launcher_id=LEGACY, hostname="zzz-legacy-host")]
 
     async def api(route):
         path = urlparse(route.request.url).path
@@ -92,7 +75,7 @@ async def main():
             if op == "list_launchers":
                 data = dict(
                     operation="launchers",
-                    data=[host, dict(host, launcher_id=LEGACY, hostname="legacy-host")],
+                    data=list(reversed(hosts)),
                 )
             elif op == "probe_agents":
                 if msg["request"]["args"]["launcher_id"] == LEGACY:
@@ -116,6 +99,8 @@ async def main():
                         for a, v in zip(agents, versions)
                     ]
                 data = dict(operation="agents", data=dict(agents=installs))
+            elif op == "restart_launcher" and operations.count(op) > 1:
+                data = dict(operation="complete")
             elif op == "restart_launcher":
                 route.send(
                     json.dumps(
@@ -144,15 +129,15 @@ async def main():
         route.on_message(message)
         route.send(json.dumps(dict(type="LaunchersChanged")))
 
-    try:
+    with serve_dist(spa_paths=("/settings", "/dashboard")) as base:
         async with async_playwright() as p:
             browser = await p.chromium.launch()
-            page = await browser.new_page(viewport=dict(width=1440, height=1000))
+            page = await browser.new_page(service_workers="block", viewport=dict(width=1440, height=1000))
             page.on("pageerror", lambda e: errors.append(str(e)))
             await page.route("**/api/**", api)
             await page.route_web_socket("**/ws/client**", ws)
             await page.goto(base + "/settings")
-            await page.get_by_role("button", name="Computers", exact=True).click()
+            await page.get_by_role("link", name="Computers", exact=True).click()
             await expect(page.get_by_text("rpc-host", exact=True)).to_be_visible()
             assert (
                 "list_launchers" in operations and "probe_agents" in operations
@@ -162,7 +147,7 @@ async def main():
                 has=page.get_by_text("rpc-host", exact=True)
             )
             legacy = page.locator("tr").filter(
-                has=page.get_by_text("legacy-host", exact=True)
+                has=page.get_by_text("zzz-legacy-host", exact=True)
             )
             await expect(current.locator(".agents-version")).to_have_text(versions)
             await expect(legacy.locator(".agents-version")).to_have_text(
@@ -178,6 +163,31 @@ async def main():
                 page.get_by_text("Fixture denied restart", exact=False)
             ).to_be_visible()
             assert operations.count("restart_launcher") == 1
+            async def geometry():
+                return await page.locator(".computers-table").evaluate("""table => {
+                    const top = table.getBoundingClientRect().top;
+                    return [...table.querySelectorAll("tr.token-row")].map(row => [
+                        row.querySelector(".agents-host-name").textContent,
+                        row.getBoundingClientRect().top - top,
+                        row.getBoundingClientRect().height,
+                        row.querySelector(".launcher-restart-button").getBoundingClientRect().width
+                    ]);
+                }""")
+
+            before = await geometry()
+            await current.get_by_role("button", name="Restart", exact=True).click()
+            assert (actual := await geometry()) == before, (before, actual)
+            await current.get_by_role("button", name="Confirm Restart").click()
+            await expect(current.get_by_text("Working...", exact=True)).to_be_visible()
+            hosts.remove(host)
+            sockets[0].send(json.dumps(dict(type="LaunchersChanged")))
+            await expect(page.get_by_text("Restarting — waiting", exact=False)).to_be_visible()
+            await expect(current.locator(".agents-version")).to_have_text(versions)
+            assert (actual := await geometry()) == before, (before, actual)
+            hosts.append(host)
+            sockets[0].send(json.dumps(dict(type="LaunchersChanged")))
+            await expect(page.get_by_text("Back online", exact=False)).to_be_visible()
+            assert (actual := await geometry()) == before, (before, actual)
             versions[1] = "codex-cli 0.170.0"
             host["version"] = "99.0.1"
             await sockets[0].close(code=1001, reason="fixture disconnect")
@@ -185,7 +195,7 @@ async def main():
             await expect(page.get_by_text("rpc-host", exact=True)).to_be_visible()
             await expect(current.locator(".agents-version")).to_have_text(versions)
             assert (
-                operations.count("restart_launcher") == 1
+                operations.count("restart_launcher") == 2
             ), "reconnect must not replay restart"
             assert not forbidden, forbidden
             assert not errors, errors
@@ -198,8 +208,6 @@ async def main():
             print(
                 "PASS: one socket, launcher list/probe/restart, error detail, no launcher REST"
             )
-    finally:
-        server.shutdown()
 
 
 if __name__ == "__main__":

@@ -196,8 +196,8 @@ pub fn plugin_root() -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
+            crate::path_policy::home_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
                 .join("agent-portal-plugins")
         })
 }

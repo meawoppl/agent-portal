@@ -7,17 +7,22 @@
 //! - `PermissionDialog`: Permission prompt and AskUserQuestion dialogs
 
 mod attention;
+mod chrome;
 mod mobile_ready;
 mod page;
 mod page_bootstrap;
 mod page_focus;
 mod page_state;
 mod permission_dialog;
+mod prefs;
+mod session_actions;
+mod session_close;
 mod session_order;
 pub(crate) mod session_rail;
 mod session_view;
 mod types;
 mod working_groups;
+mod working_groups_controller;
 
 pub use page::DashboardPage;
 pub use types::{

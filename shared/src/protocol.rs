@@ -3,11 +3,18 @@
 /// peer cannot safely use the base contract. Missing metadata is legacy v1.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// One browser socket can carry independently authorized session streams.
+pub const CLIENT_CAPABILITY_SESSION_SUBSCRIPTIONS: &str = "session-subscriptions.v1";
+
 /// Browser understands user-channel session list invalidations.
 pub const CLIENT_CAPABILITY_SESSION_LIST: &str = "session-list.invalidate.v1";
 
 /// Browser understands user-channel working-group invalidations.
 pub const CLIENT_CAPABILITY_WORKING_GROUPS: &str = "working-groups.invalidate.v1";
+
+/// Browser applies pushed `ServerToClient::SessionAttention` snapshots, so it
+/// does not need to poll `GET /api/session-attention`.
+pub const CLIENT_CAPABILITY_SESSION_ATTENTION: &str = "session-attention.push.v1";
 
 /// Reject incompatible peers before registering them or accepting mutations.
 /// Old clients deliberately remain supported: absence means the original v1

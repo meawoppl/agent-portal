@@ -43,7 +43,7 @@ pub async fn pull_session_file(
     let rx = app_state.session_manager.register_file_download(request_id);
 
     let sent = app_state.session_manager.send_to_connected_session(
-        &session_id.to_string(),
+        &session_id,
         ServerToProxy::FileDownloadRequest(FileDownloadRequestFields {
             request_id,
             path: query.path,

@@ -64,6 +64,9 @@ pub enum MessageSource {
 /// every field is optional + `serde(default)` for wire-compat across versions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortalMeta {
+    /// Durable database row identity. Absent on optimistic or live-only frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<Uuid>,
     /// Server-assigned persisted-row timestamp (ISO-8601 µs); the frontend's
     /// reconnect-replay watermark. `Option` because optimistic (pre-persist)
     /// rows and non-DB broadcast paths have no server timestamp yet — a
@@ -157,6 +160,24 @@ pub enum ClientToServer {
         capabilities: Vec<String>,
     },
 
+    /// Open a session stream on a socket that negotiated session subscriptions.
+    Subscribe {
+        subscription_id: Uuid,
+        session_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replay_after: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resuming: bool,
+    },
+    Unsubscribe {
+        subscription_id: Uuid,
+    },
+    /// Only session-scoped commands can be sent inside this envelope.
+    Session {
+        subscription_id: Uuid,
+        message: Box<ClientToServer>,
+    },
+
     /// Register to receive updates for a session
     Register(RegisterFields),
 
@@ -200,7 +221,9 @@ pub enum ClientToServer {
 
     /// Schedule a one-shot continuation that was detected by the proxy after
     /// Claude reported a hard session limit.
-    ScheduleLimitContinuation { continuation_id: Uuid },
+    ScheduleLimitContinuation {
+        continuation_id: Uuid,
+    },
 }
 
 /// Messages the backend sends to the frontend.
@@ -214,9 +237,26 @@ pub enum ServerToClient {
     /// Explicit result of browser protocol negotiation. Failure closes the socket.
     HelloAck {
         protocol_version: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<String>,
         success: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+    },
+
+    /// Registration result. An error affects only the requested subscription.
+    Subscribed {
+        subscription_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    Session {
+        subscription_id: Uuid,
+        message: Box<ServerToClient>,
+    },
+    SubscriptionEnded {
+        subscription_id: Uuid,
+        reason: String,
     },
 
     /// Output from Claude Code.
@@ -227,13 +267,9 @@ pub enum ServerToClient {
         /// Which agent's wire format the `content` JSON came from.
         ///
         /// Mirrors the per-message `agent_type` tag on the proxy → backend
-        /// `ProxyToServer::ClaudeOutput` / `SequencedOutput` so the live
-        /// broadcast can be tagged the same way as the historical-read path
-        /// (`MessageWithSender` → `Message.agent_type`). Without it the
-        /// frontend can only learn an in-flight message's agent_type by
-        /// reloading history. `#[serde(default)]` keeps older clients
-        /// (and any hand-rolled JSON) parseable; new code MUST set it.
-        #[serde(default)]
+        /// `ProxyToServer::AgentOutput` / `SequencedOutput` so the live
+        /// broadcast is tagged the same way as the historical-read path
+        /// (`MessageWithSender` → `Message.agent_type`).
         agent_type: AgentType,
         /// Typed portal sidecar: attribution (`source`), server `created_at`
         /// (the reconnect-replay watermark, closes #784), and frontend-owned
@@ -267,6 +303,9 @@ pub enum ServerToClient {
         /// This is the first batch of a replacement window after a large gap.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+        /// Last batch in this subscription's replay (including an empty replay).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replay_complete: bool,
     },
 
     /// Delivery-progress update for a previously-sent `AgentInput`, keyed by
@@ -335,6 +374,15 @@ pub enum ServerToClient {
 
     /// The authorized session list for this user should be fetched again.
     SessionListChanged,
+
+    /// This user's complete attention snapshot, the same rows as
+    /// `GET /api/session-attention`. Sent when it changes and after every
+    /// `Hello`, only to sockets that advertised
+    /// `CLIENT_CAPABILITY_SESSION_ATTENTION`. One backend task sends every
+    /// snapshot, so a socket receives them in the order they were taken.
+    SessionAttention {
+        sessions: Vec<crate::api::SessionAttention>,
+    },
 
     /// This user's working groups (membership or a lane status line) changed;
     /// fetch `GET /api/groups` again. Sent only to sockets that advertised

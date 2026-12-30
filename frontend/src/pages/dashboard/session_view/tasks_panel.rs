@@ -4,7 +4,7 @@
 //! `active_tasks` map, the `tool_use_id → task_id` reverse index, the
 //! per-second tick interval for elapsed-time updates, or the entering /
 //! progress / departing animation state for the tasks-drawer tab. The
-//! parent keeps the WebSocket plumbing: when a `shared::ClaudeOutput` lands
+//! parent keeps the WebSocket plumbing: when a `crate::claude_adapter::ClaudeOutput` lands
 //! that carries a task lifecycle signal (task started / task progress /
 //! task notification / a tool_result for a tracked tool_use) the parent
 //! derives the typed [`TaskEvent`] and forwards it into this handler via
@@ -107,7 +107,7 @@ impl TaskEntry {
     }
 }
 
-/// Per-task lifecycle event derived from a `shared::ClaudeOutput` by the
+/// Per-task lifecycle event derived from a `crate::claude_adapter::ClaudeOutput` by the
 /// parent. The panel reacts to each variant by mutating its internal map;
 /// the parent stays out of the task-state model.
 #[derive(Debug, Clone)]
@@ -701,7 +701,7 @@ fn format_secs(secs: u64) -> String {
 /// `created_at`, elapsed-time labels reflect when the event actually happened
 /// rather than when the browser received or hydrated it.
 pub(super) fn derive_task_events(
-    claude_msg: &shared::ClaudeOutput,
+    claude_msg: &crate::claude_adapter::ClaudeOutput,
     created_at_iso: &str,
     live: bool,
 ) -> Vec<TaskEvent> {
@@ -719,7 +719,7 @@ pub(super) fn derive_task_events(
 
     let mut events = Vec::new();
     match claude_msg {
-        shared::ClaudeOutput::System(sys) => {
+        crate::claude_adapter::ClaudeOutput::System(sys) => {
             if let Some(task) = sys.as_task_started() {
                 // 2.1.160: `task_type`/`tool_use_id` became Option and
                 // TaskType is an open enum; `as_str` yields the wire tag
@@ -756,10 +756,10 @@ pub(super) fn derive_task_events(
                 // killed/stopped read as failure, non-terminal and unknown
                 // statuses leave the task running.
                 let status = match &notif.status {
-                    shared::TaskStatus::Completed => Some(TaskStatus::Completed),
-                    shared::TaskStatus::Failed
-                    | shared::TaskStatus::Killed
-                    | shared::TaskStatus::Stopped => Some(TaskStatus::Failed),
+                    crate::claude_adapter::TaskStatus::Completed => Some(TaskStatus::Completed),
+                    crate::claude_adapter::TaskStatus::Failed
+                    | crate::claude_adapter::TaskStatus::Killed
+                    | crate::claude_adapter::TaskStatus::Stopped => Some(TaskStatus::Failed),
                     _ => None,
                 };
                 if let Some(status) = status {
@@ -786,13 +786,13 @@ pub(super) fn derive_task_events(
                 }
             }
         }
-        shared::ClaudeOutput::User(user_msg) => {
+        crate::claude_adapter::ClaudeOutput::User(user_msg) => {
             // Fallback: --print mode doesn't emit `task_notification`, so
             // any `tool_result` whose `tool_use_id` matches a tracked task
             // implicitly closes it. The panel owns the reverse index and
             // no-ops the event when there's no match.
             for block in &user_msg.message.content {
-                if let shared::ContentBlock::ToolResult(tr) = block {
+                if let crate::claude_adapter::ContentBlock::ToolResult(tr) = block {
                     events.push(TaskEvent::ToolResult {
                         tool_use_id: ToolUseId(tr.tool_use_id.clone()),
                         completed_at: resolve_ts(),

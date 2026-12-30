@@ -44,20 +44,23 @@ pub(super) fn send_upload_failure(tx: &super::WebClientSender, upload_id: String
     ));
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_file_upload_start(
     session_manager: &SessionManager,
     session_key: &Option<SessionId>,
     tx: &super::WebClientSender,
     pending_uploads: &mut HashMap<String, PendingUpload>,
-    upload_id: String,
-    filename: String,
-    content_type: String,
-    total_chunks: u32,
-    total_size: u64,
+    fields: shared::FileUploadStartFields,
     max_image_mb: u32,
-    disposition: shared::FileUploadDisposition,
 ) {
+    let shared::FileUploadStartFields {
+        sha256: _,
+        upload_id,
+        filename,
+        content_type,
+        total_chunks,
+        total_size,
+        disposition,
+    } = fields;
     // Server-side hard cap on total decoded bytes, derived from
     // `PORTAL_MAX_IMAGE_MB`. Saturating to avoid overflow on absurd configs.
     let effective_max_total_bytes = match disposition {
@@ -111,6 +114,7 @@ pub(super) fn handle_file_upload_start(
         return;
     };
     let fields = shared::FileUploadStartFields {
+        sha256: None,
         upload_id: upload_id.clone(),
         filename: safe_filename,
         content_type,
@@ -426,11 +430,11 @@ mod tests {
         // forwarded, and (c) `pending_uploads` is cleared once the unique
         // chunk count hits `total_chunks`.
         let session_manager = SessionManager::new();
-        let session_key = SessionId::new("test-session");
+        let session_key = SessionId::from(uuid::Uuid::new_v4());
         let (proxy_tx, mut proxy_rx) = crate::handlers::websocket::conn_channel(64);
         let (client_tx, _client_rx) = crate::handlers::websocket::conn_channel(64);
         session_manager.register_session(
-            session_key.clone(),
+            session_key,
             proxy_tx,
             tokio_util::sync::CancellationToken::new(),
         );
@@ -444,7 +448,7 @@ mod tests {
         // Three distinct chunks, with one duplicate sandwiched in.
         handle_file_upload_chunk(
             &session_manager,
-            &Some(session_key.clone()),
+            &Some(session_key),
             &client_tx,
             &mut pending_uploads,
             upload_id.clone(),
@@ -454,7 +458,7 @@ mod tests {
         // Duplicate — must be ignored, must NOT complete the upload.
         handle_file_upload_chunk(
             &session_manager,
-            &Some(session_key.clone()),
+            &Some(session_key),
             &client_tx,
             &mut pending_uploads,
             upload_id.clone(),
@@ -468,7 +472,7 @@ mod tests {
 
         handle_file_upload_chunk(
             &session_manager,
-            &Some(session_key.clone()),
+            &Some(session_key),
             &client_tx,
             &mut pending_uploads,
             upload_id.clone(),
@@ -477,7 +481,7 @@ mod tests {
         );
         handle_file_upload_chunk(
             &session_manager,
-            &Some(session_key.clone()),
+            &Some(session_key),
             &client_tx,
             &mut pending_uploads,
             upload_id.clone(),
@@ -508,11 +512,11 @@ mod tests {
         // remove the pending entry, so subsequent chunks for the same
         // upload_id are silently dropped (the unknown-upload_id path).
         let session_manager = SessionManager::new();
-        let session_key = SessionId::new("test-session-2");
+        let session_key = SessionId::from(uuid::Uuid::new_v4());
         let (proxy_tx, mut proxy_rx) = crate::handlers::websocket::conn_channel(64);
         let (client_tx, _client_rx) = crate::handlers::websocket::conn_channel(64);
         session_manager.register_session(
-            session_key.clone(),
+            session_key,
             proxy_tx,
             tokio_util::sync::CancellationToken::new(),
         );
@@ -526,7 +530,7 @@ mod tests {
 
         handle_file_upload_chunk(
             &session_manager,
-            &Some(session_key.clone()),
+            &Some(session_key),
             &client_tx,
             &mut pending_uploads,
             upload_id.clone(),

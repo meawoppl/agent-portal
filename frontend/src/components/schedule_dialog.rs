@@ -1,20 +1,19 @@
-use crate::components::model_select::{extract_model_arg, model_cli_args};
+mod agent_access;
+use crate::components::model_select::extract_model_arg;
 use crate::components::skip_permissions::{
     auto_mode_args, skip_permissions_args, skip_permissions_label, strip_auto_mode_args,
     strip_skip_permissions_args, AUTO_MODE_LABEL,
 };
 use crate::components::{FloatingPane, ModelSelect};
 use crate::utils::{self, On401};
-use gloo::timers::callback::Timeout;
 use gloo_net::http::Request;
 use shared::api::{
     CreateScheduledTaskRequest, ScheduledTaskInfo, ScheduledTaskListResponse,
     UpdateScheduledTaskRequest,
 };
-use shared::{AgentInstall, DirectoryEntry, LauncherInfo, SessionInfo};
+use shared::{AgentInstall, LauncherInfo, SessionInfo};
 use uuid::Uuid;
 use wasm_bindgen_futures::spawn_local;
-use web_sys::HtmlInputElement;
 use yew::prelude::*;
 
 /// Minimum launcher version that supports scheduled tasks.
@@ -81,6 +80,9 @@ struct TaskForm {
     auto_mode: bool,
     /// Fresh session each run vs. continue the prior conversation.
     session_mode: shared::SessionMode,
+    /// The agent when the target is a shared computer, kept apart from
+    /// `agent_type` so switching targets restores each one's choice.
+    shared_agent: shared::AgentType,
 }
 
 #[derive(Clone, PartialEq)]
@@ -90,11 +92,14 @@ enum FormMode {
 }
 
 use super::cron_describe;
-use super::launch_dialog::{
-    clamp_to_home, dir_entry, ensure_trailing_slash, is_path_home_scoped, load_last_launch_dir_for,
-    load_last_launcher, parent_path, probe_agents_for, DirBrowser,
+use super::launch_target_picker::{
+    build_breadcrumbs, build_launch_cli_args, first_launchable, is_path_home_scoped,
+    load_last_launch_dir_for, load_last_launcher, probe_agents_for, render_dir_listing,
+    shared_host_id, shared_hostname, use_dir_browser, use_dir_browser_controls, AgentTargetSelect,
+    DirBrowserCallbacks, DirectoryTargetSelect, LauncherTargetSelect, SHARED_AGENTS,
+    SHARED_WORKSPACE,
 };
-use super::launch_target_picker::{AgentTargetSelect, DirectoryTargetSelect, LauncherTargetSelect};
+use shared::api::shared_hosts::SharedHostInfo;
 
 #[function_component(ScheduleDialog)]
 pub fn schedule_dialog(props: &ScheduleDialogProps) -> Html {
@@ -128,17 +133,16 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
     let error_msg = use_state(|| None::<String>);
     let confirm_delete = use_state(|| None::<Uuid>);
     let launchers = use_state(Vec::<LauncherInfo>::new);
+    // Shared computers the caller can launch on; schedule them by
+    // `shared/<id>` hostname. They have no directory browser or agent probe.
+    let shared_hosts = use_state(Vec::<SharedHostInfo>::new);
     let selected_launcher = use_state(|| None::<Uuid>);
+    // The personal machine the directory browser's state belongs to, so
+    // returning to it from a shared computer keeps the path in progress.
+    let dir_owner = use_state(|| None::<Uuid>);
     let agent_installs = use_state(Vec::<AgentInstall>::new);
     let probing_agents = use_state(|| false);
-    let dir = DirBrowser {
-        path: use_state(|| "~".to_string()),
-        home_root: use_state(|| None::<String>),
-        entries: use_state(Vec::<DirectoryEntry>::new),
-        loading: use_state(|| false),
-        error: use_state(|| None::<String>),
-    };
-    let debounce_handle = use_mut_ref(|| None::<Timeout>);
+    let dir = use_dir_browser();
 
     let working_directory = props
         .session
@@ -155,6 +159,8 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         .as_ref()
         .map(|s| s.agent_type)
         .unwrap_or_default();
+    // A session on a shared computer names that computer by launcher id.
+    let session_launcher = props.session.as_ref().and_then(|s| s.launcher_id);
 
     let folder = utils::extract_folder(&working_directory).to_string();
 
@@ -163,6 +169,8 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
     // launcher's UUID, so the form keeps both in sync.
     {
         let launchers = launchers.clone();
+        let shared_hosts = shared_hosts.clone();
+        let dir_owner = dir_owner.clone();
         let selected_launcher = selected_launcher.clone();
         let dir = dir.clone();
         let agent_installs = agent_installs.clone();
@@ -172,18 +180,34 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         use_effect_with((), move |_| {
             spawn_local(async move {
                 if let Ok(data) = utils::fetch_launchers().await {
+                    // Every accessible shared computer, available now or not:
+                    // a schedule targets future runs, and each run is admitted
+                    // when it fires.
+                    let shared = crate::shared_hosts_api::list().await.unwrap_or_default();
                     let chosen = data
                         .iter()
                         .find(|launcher| !hostname.is_empty() && launcher.hostname == hostname)
                         .map(|launcher| launcher.launcher_id)
                         .or_else(|| {
+                            session_launcher.filter(|id| shared.iter().any(|host| host.id == *id))
+                        })
+                        .or_else(|| {
                             load_last_launcher().filter(|id| {
                                 data.iter().any(|launcher| launcher.launcher_id == *id)
+                                    || shared.iter().any(|host| host.id == *id)
                             })
                         })
-                        .or_else(|| data.first().map(|launcher| launcher.launcher_id));
-                    if let Some(launcher_id) = chosen {
+                        .or_else(|| data.first().map(|launcher| launcher.launcher_id))
+                        .or_else(|| first_launchable(&shared))
+                        .or_else(|| shared.first().map(|host| host.id));
+                    let chosen_shared =
+                        chosen.is_some_and(|id| shared.iter().any(|host| host.id == id));
+                    shared_hosts.set(shared);
+                    if chosen_shared {
+                        selected_launcher.set(chosen);
+                    } else if let Some(launcher_id) = chosen {
                         selected_launcher.set(Some(launcher_id));
+                        dir_owner.set(Some(launcher_id));
                         let initial_dir = utils::owned_non_blank(&working_directory)
                             .or_else(|| load_last_launch_dir_for(launcher_id));
                         dir.fetch_initial(launcher_id, initial_dir);
@@ -202,8 +226,14 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
 
     let selected_launcher_info = (*selected_launcher)
         .and_then(|id| launchers.iter().find(|launcher| launcher.launcher_id == id));
-    let can_schedule =
-        selected_launcher_info.is_some_and(|launcher| version_sufficient(&launcher.version));
+    // A shared computer runs its managed defaults: the fixed workspace, no
+    // CLI arguments and a fresh session each run. The server dispatches it.
+    // An open form naming `shared/<id>` stays managed even if that computer is
+    // missing from the list; the server decides whether it may be saved.
+    let on_shared = shared_host_id(&form.hostname).is_some()
+        || selected_launcher.is_some_and(|id| shared_hosts.iter().any(|h| h.id == id));
+    let can_schedule = on_shared
+        || selected_launcher_info.is_some_and(|launcher| version_sufficient(&launcher.version));
 
     // The browser owns path resolution/listing state; mirror only its current
     // resolved path into the task draft. This is the same split used by the
@@ -268,11 +298,14 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         let dir = dir.clone();
         let agent_installs = agent_installs.clone();
         let probing_agents = probing_agents.clone();
+        let shared_hosts = shared_hosts.clone();
         Callback::from(move |_| {
             let launcher = (*selected_launcher)
                 .and_then(|id| launchers.iter().find(|item| item.launcher_id == id));
+            let shared = (*selected_launcher).filter(|id| shared_hosts.iter().any(|h| h.id == *id));
             let selected_hostname = launcher
                 .map(|item| item.hostname.clone())
+                .or_else(|| shared.map(shared_hostname))
                 .unwrap_or_else(|| hostname.clone());
             let selected_directory = if working_directory.is_empty() {
                 (*dir.path).clone()
@@ -321,6 +354,7 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         let dir = dir.clone();
         let agent_installs = agent_installs.clone();
         let probing_agents = probing_agents.clone();
+        let dir_owner = dir_owner.clone();
         Callback::from(move |task_id: Uuid| {
             if let Some(task) = tasks.iter().find(|t| t.id == task_id) {
                 let (has_skip, other_args) = strip_skip_permissions_args(
@@ -338,11 +372,19 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                 let live_launcher = launchers
                     .iter()
                     .find(|launcher| launcher.hostname == task.hostname);
-                selected_launcher.set(live_launcher.map(|launcher| launcher.launcher_id));
+                // A shared computer stays selected while it is busy or
+                // offline; editing must not fall back to personal controls.
+                let shared = shared_host_id(&task.hostname);
+                selected_launcher.set(
+                    live_launcher
+                        .map(|launcher| launcher.launcher_id)
+                        .or(shared),
+                );
                 dir.path.set(task.fields.launch.working_directory.clone());
                 dir.entries.set(Vec::new());
                 dir.error.set(None);
                 if let Some(launcher) = live_launcher {
+                    dir_owner.set(Some(launcher.launcher_id));
                     dir.fetch_initial(
                         launcher.launcher_id,
                         Some(task.fields.launch.working_directory.clone()),
@@ -368,6 +410,11 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                     session_name: task.fields.launch.session_name.clone().unwrap_or_default(),
                     hostname: task.hostname.clone(),
                     agent_type: task.fields.launch.agent_type,
+                    shared_agent: if SHARED_AGENTS.contains(&task.fields.launch.agent_type) {
+                        task.fields.launch.agent_type
+                    } else {
+                        shared::AgentType::Claude
+                    },
                     worktree_branch: task
                         .fields
                         .launch
@@ -397,7 +444,21 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         let home_root = dir.home_root.clone();
         Callback::from(move |e: SubmitEvent| {
             e.prevent_default();
-            let data = (*form).clone();
+            let mut data = (*form).clone();
+            // A shared computer takes its managed defaults. Only this copy
+            // changes, so the personal draft survives a rejected save.
+            let shared = shared_host_id(&data.hostname).is_some();
+            if shared {
+                data.working_directory = SHARED_WORKSPACE.to_owned();
+                data.agent_type = data.shared_agent;
+                data.model_arg.clear();
+                data.extra_args.clear();
+                data.skip_permissions = false;
+                data.auto_mode = false;
+                data.worktree = shared::WorktreeMode::None;
+                data.worktree_branch.clear();
+                data.session_mode = shared::SessionMode::Fresh;
+            }
             let mode = (*form_mode).clone();
             let reload_tasks = reload_tasks.clone();
             let form_mode = form_mode.clone();
@@ -414,7 +475,10 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
             {
                 return;
             }
-            if selected_launcher.is_some() && !is_path_home_scoped(&wd, (*home_root).as_deref()) {
+            if !shared
+                && selected_launcher.is_some()
+                && !is_path_home_scoped(&wd, (*home_root).as_deref())
+            {
                 error_msg.set(Some(
                     "Choose a directory under the selected host's home folder".to_string(),
                 ));
@@ -422,23 +486,13 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
             }
 
             spawn_local(async move {
-                // Picker args go first so an explicit --model / -c model=… typed
-                // into the extra-args field still wins (both CLIs take the last
-                // occurrence).
-                let mut claude_args: Vec<String> = model_cli_args(agent_type, &data.model_arg);
-                let extra = data.extra_args.trim();
-                if !extra.is_empty() {
-                    claude_args.extend(extra.split_whitespace().map(String::from));
-                }
-                if data.skip_permissions {
-                    claude_args.extend(
-                        skip_permissions_args(agent_type)
-                            .iter()
-                            .map(|arg| arg.to_string()),
-                    );
-                } else if let Some(args) = auto_mode_args(agent_type).filter(|_| data.auto_mode) {
-                    claude_args.extend(args.iter().map(|arg| arg.to_string()));
-                }
+                let claude_args = build_launch_cli_args(
+                    agent_type,
+                    &data.model_arg,
+                    &data.extra_args,
+                    data.skip_permissions,
+                    data.auto_mode,
+                );
 
                 let result = match mode {
                     Some(FormMode::Create) => {
@@ -669,6 +723,16 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         })
     };
 
+    let on_shared_agent = {
+        let form = form.clone();
+        Callback::from(move |e: Event| {
+            let input: web_sys::HtmlSelectElement = e.target_unchecked_into();
+            let mut f = (*form).clone();
+            f.shared_agent = shared::AgentType::parse_or_default(&input.value());
+            form.set(f);
+        })
+    };
+
     let on_launcher_change = {
         let launchers = launchers.clone();
         let selected_launcher = selected_launcher.clone();
@@ -676,11 +740,20 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         let dir = dir.clone();
         let agent_installs = agent_installs.clone();
         let probing_agents = probing_agents.clone();
+        let shared_hosts = shared_hosts.clone();
+        let dir_owner = dir_owner.clone();
         Callback::from(move |e: Event| {
             let select: web_sys::HtmlSelectElement = e.target_unchecked_into();
             let Ok(launcher_id) = select.value().parse::<Uuid>() else {
                 return;
             };
+            if shared_hosts.iter().any(|host| host.id == launcher_id) {
+                selected_launcher.set(Some(launcher_id));
+                let mut next = (*form).clone();
+                next.hostname = shared_hostname(launcher_id);
+                form.set(next);
+                return;
+            }
             let Some(launcher) = launchers
                 .iter()
                 .find(|item| item.launcher_id == launcher_id)
@@ -691,56 +764,21 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
             let mut next = (*form).clone();
             next.hostname = launcher.hostname.clone();
             form.set(next);
-            dir.fetch_initial(launcher_id, load_last_launch_dir_for(launcher_id));
+            // Returning from a shared computer to the machine already
+            // browsed keeps the path in progress.
+            if *dir_owner != Some(launcher_id) {
+                dir_owner.set(Some(launcher_id));
+                dir.fetch_initial(launcher_id, load_last_launch_dir_for(launcher_id));
+            }
             probe_agents_for(launcher_id, agent_installs.clone(), probing_agents.clone());
         })
     };
 
-    let on_path_input = {
-        let selected_launcher = selected_launcher.clone();
-        let dir = dir.clone();
-        let debounce_handle = debounce_handle.clone();
-        Callback::from(move |e: InputEvent| {
-            let input: HtmlInputElement = e.target_unchecked_into();
-            let path = input.value();
-            dir.path.set(path.clone());
-            if let Some(launcher_id) = *selected_launcher {
-                let dir = dir.clone();
-                *debounce_handle.borrow_mut() = Some(Timeout::new(300, move || {
-                    dir.fetch(launcher_id, path, false);
-                }));
-            }
-        })
-    };
-
-    let navigate_to: Callback<String> = {
-        let selected_launcher = selected_launcher.clone();
-        let dir = dir.clone();
-        Callback::from(move |path: String| {
-            let path = clamp_to_home(path, (*dir.home_root).as_deref());
-            dir.navigate(*selected_launcher, path);
-        })
-    };
-
-    let on_path_keydown = {
-        let dir = dir.clone();
-        let navigate_to = navigate_to.clone();
-        Callback::from(move |e: KeyboardEvent| {
-            if e.key() == "Tab" {
-                let directories: Vec<&DirectoryEntry> =
-                    dir.entries.iter().filter(|entry| entry.is_dir).collect();
-                if directories.len() == 1 {
-                    e.prevent_default();
-                    let base = if dir.path.ends_with('/') {
-                        (*dir.path).clone()
-                    } else {
-                        parent_path(&dir.path)
-                    };
-                    navigate_to.emit(format!("{}{}/", base, directories[0].name));
-                }
-            }
-        })
-    };
+    let DirBrowserCallbacks {
+        on_path_input,
+        on_path_keydown,
+        on_navigate: navigate_to,
+    } = use_dir_browser_controls(&dir, selected_launcher.clone());
     let on_worktree_mode = {
         let form = form.clone();
         Callback::from(move |e: Event| {
@@ -755,61 +793,13 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         })
     };
 
-    let path = (*dir.path).clone();
-    let breadcrumbs: Vec<(String, String)> = if let Some(home_root) = (*dir.home_root).as_deref() {
-        let root = ensure_trailing_slash(home_root);
-        let mut segments = vec![(root.clone(), "~".to_string())];
-        let relative = path
-            .strip_prefix(&root)
-            .unwrap_or("")
-            .trim_start_matches('/');
-        if !relative.is_empty() {
-            let mut built = root;
-            for part in relative
-                .split('/')
-                .filter(|part| shared::strings::is_non_empty(part))
-            {
-                built.push_str(part);
-                built.push('/');
-                segments.push((built.clone(), part.to_string()));
-            }
-        }
-        segments
-    } else {
-        vec![("~".to_string(), "~".to_string())]
-    };
-
-    let directory_listing = if *dir.loading {
-        html! { <div class="dir-loading">{ "Loading..." }</div> }
-    } else if let Some(error) = &*dir.error {
-        html! { <div class="dir-error-msg">{ error }</div> }
-    } else if dir.entries.is_empty() {
-        html! { <div class="dir-empty">{ "Choose a connected host to browse directories" }</div> }
-    } else {
-        let parent = clamp_to_home(parent_path(&dir.path), (*dir.home_root).as_deref());
-        let on_up = {
-            let navigate_to = navigate_to.clone();
-            Callback::from(move |_: MouseEvent| navigate_to.emit(parent.clone()))
-        };
-        html! {
-            <>
-                { dir_entry(true, "..", Some(on_up)) }
-                { for dir.entries.iter().map(|entry| {
-                    let onclick = entry.is_dir.then(|| {
-                        let base = if dir.path.ends_with('/') {
-                            (*dir.path).clone()
-                        } else {
-                            parent_path(&dir.path)
-                        };
-                        let child = format!("{}{}/", base, entry.name);
-                        let navigate_to = navigate_to.clone();
-                        Callback::from(move |_: MouseEvent| navigate_to.emit(child.clone()))
-                    });
-                    dir_entry(entry.is_dir, &entry.name, onclick)
-                }) }
-            </>
-        }
-    };
+    let breadcrumbs = build_breadcrumbs(&dir.path, (*dir.home_root).as_deref());
+    let directory_listing = render_dir_listing(
+        &dir,
+        &navigate_to,
+        "Choose a connected host to browse directories",
+        true,
+    );
 
     let can_save = !matches!(*form_mode, Some(FormMode::Create)) || can_schedule;
     let modal_close = if form_mode.is_some() {
@@ -851,24 +841,44 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                             <div class="sched-field-row">
                                 <LauncherTargetSelect
                                     launchers={(*launchers).clone()}
+                                    shared_hosts={(*shared_hosts).clone()}
                                     selected={*selected_launcher}
                                     on_change={on_launcher_change}
                                     show_hostname={true}
                                     show_version={true}
+                                    schedule={true}
                                     offline_hostname={utils::owned_non_blank(&form.hostname)}
                                 />
-                                <AgentTargetSelect
-                                    selected={form.agent_type}
-                                    installs={(*agent_installs).clone()}
-                                    probing={*probing_agents}
-                                    on_change={on_agent_type}
-                                />
+                                if on_shared {
+                                    <AgentTargetSelect
+                                        selected={form.shared_agent}
+                                        installs={Vec::new()}
+                                        probing={false}
+                                        agents={&SHARED_AGENTS[..]}
+                                        on_change={on_shared_agent}
+                                    />
+                                } else {
+                                    <AgentTargetSelect
+                                        selected={form.agent_type}
+                                        installs={(*agent_installs).clone()}
+                                        probing={*probing_agents}
+                                        on_change={on_agent_type}
+                                    />
+                                }
                             </div>
                             if !can_schedule && matches!(mode, FormMode::Create) {
                                 <div class="sched-version-warning sched-version-warning-inline">
                                     { format!("Choose a connected host running launcher v{} or newer.", MIN_LAUNCHER_VERSION) }
                                 </div>
                             }
+                            if on_shared {
+                                <div class="sched-hint shared-launch-note">
+                                    { format!(
+                                        "Each run starts a fresh session in {SHARED_WORKSPACE} with this computer's \
+                                         managed defaults: the agent's default model and permissions, no extra CLI arguments."
+                                    ) }
+                                </div>
+                            } else {
                             <DirectoryTargetSelect
                                 path={(*dir.path).clone()}
                                 {breadcrumbs}
@@ -878,6 +888,7 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                                 on_navigate={navigate_to.clone()}
                                 browser_class={classes!("sched-dir-browser")}
                             />
+                            }
                         </section>
 
                         <section class="sched-form-section">
@@ -919,6 +930,7 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                             </div>
                         </section>
 
+                        if !on_shared {
                         <section class="sched-form-section sched-form-section-compact">
                             <h3>{ "Session options" }</h3>
                             <div class="sched-field-row">
@@ -970,6 +982,7 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                                 </div>
                             }
                         </section>
+                        }
 
                         <div class="sched-form-actions sched-editor-actions">
                             <button type="button" class="sched-btn" onclick={close_form.reform(|_: MouseEvent| ())}>{ "Back" }</button>
@@ -1023,13 +1036,15 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
                                             { if is_confirming { "Confirm?" } else { "Delete" } }
                                         </button>
                                     </div>
+                                    <agent_access::AgentAccess key={task_id.to_string()} task={task_id}/>
                                 </div>
                             }
                         }) }
-                        <button class="sched-btn sched-btn-primary sched-new-btn" onclick={open_create} disabled={launchers.is_empty()}>
+                        <button class="sched-btn sched-btn-primary sched-new-btn" onclick={open_create}
+                            disabled={launchers.is_empty() && shared_hosts.is_empty()}>
                             { "+ New scheduled task" }
                         </button>
-                        if launchers.is_empty() {
+                        if launchers.is_empty() && shared_hosts.is_empty() {
                             <p class="sched-hint">{ "Connect a launcher before creating a scheduled task." }</p>
                         }
                     </div>

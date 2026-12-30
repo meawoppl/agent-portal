@@ -215,7 +215,7 @@ pub fn schedule_limit_continuation(
                 continuation_id, session_id, e
             );
             session_manager.broadcast_to_web_clients(
-                &session_id.to_string(),
+                &session_id,
                 ServerToClient::ContinuationStatus {
                     continuation_id,
                     status: "failed".to_string(),
@@ -227,7 +227,7 @@ pub fn schedule_limit_continuation(
     };
 
     session_manager.broadcast_to_web_clients(
-        &session_id.to_string(),
+        &session_id,
         ServerToClient::ContinuationStatus {
             continuation_id,
             status: ContinuationStatus::Scheduled.as_str().to_string(),
@@ -301,7 +301,7 @@ pub(super) fn commit_input(
 
 pub(super) fn broadcast_applied(manager: &SessionManager, session_id: Uuid, continuation_id: Uuid) {
     manager.broadcast_to_web_clients(
-        &session_id.to_string(),
+        &session_id,
         ServerToClient::ContinuationStatus {
             continuation_id,
             status: ContinuationStatus::Fired.as_str().into(),
@@ -389,7 +389,7 @@ fn update_terminal_status(
     match updated {
         Ok(row) => {
             app_state.session_manager.broadcast_to_web_clients(
-                &session_id.to_string(),
+                &session_id,
                 ServerToClient::ContinuationStatus {
                     continuation_id,
                     status: status.as_str().to_string(),
@@ -406,7 +406,7 @@ fn update_terminal_status(
                     let meta = insert_portal_message(&mut conn, &session, &portal)
                         .map(|m| m.portal_meta(None));
                     app_state.session_manager.broadcast_to_web_clients(
-                        &session_id.to_string(),
+                        &session_id,
                         ServerToClient::AgentOutput {
                             content: portal.to_json(),
                             agent_type: parse_agent_type(&session.agent_type),
@@ -549,7 +549,7 @@ pub fn schedule_overloaded_retry(
     // Safety rail: a disconnected proxy can't receive the injected nudge, so a
     // retry would just sit scheduled. Only retry live sessions.
     if session_manager
-        .current_connection_gen(&session_id.to_string())
+        .current_connection_gen(&session_id)
         .is_none()
     {
         info!("Skipping overload auto-retry for {session_id}: no connected proxy");

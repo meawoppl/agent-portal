@@ -9,7 +9,7 @@ use shared::ServerToProxy;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-use super::{ProxySender, SessionId, SessionManager};
+use super::{ProxySender, SessionManager};
 
 /// Maximum age of pending messages before they're dropped
 const MAX_PENDING_MESSAGE_AGE: Duration = Duration::from_secs(MAX_PENDING_MESSAGE_AGE_SECS);
@@ -31,12 +31,12 @@ pub(crate) enum Sent {
 }
 
 impl SessionManager {
-    pub fn send_to_session(&self, session_key: &str, msg: ServerToProxy) -> bool {
+    pub fn send_to_session(&self, session_key: &uuid::Uuid, msg: ServerToProxy) -> bool {
         self.send_or_queue(session_key, msg);
         true
     }
 
-    pub(crate) fn send_or_queue(&self, session_key: &str, msg: ServerToProxy) -> Sent {
+    pub(crate) fn send_or_queue(&self, session_key: &uuid::Uuid, msg: ServerToProxy) -> Sent {
         let msg = match self.sessions.get(session_key) {
             Some(conn) => match conn.sender.send(msg) {
                 Ok(()) => return Sent::Live,
@@ -58,7 +58,7 @@ impl SessionManager {
         Sent::Queued
     }
 
-    pub fn send_to_connected_session(&self, session_key: &str, msg: ServerToProxy) -> bool {
+    pub fn send_to_connected_session(&self, session_key: &uuid::Uuid, msg: ServerToProxy) -> bool {
         match self.sessions.get(session_key) {
             Some(conn) => match conn.sender.send(msg) {
                 Ok(()) => true,
@@ -76,7 +76,11 @@ impl SessionManager {
 
     /// Drain this session's pending queue into `sender`, dropping entries
     /// older than [`MAX_PENDING_MESSAGE_AGE`]. Called on proxy registration.
-    pub(super) fn replay_pending_messages(&self, session_key: &str, sender: &ProxySender) -> usize {
+    pub(super) fn replay_pending_messages(
+        &self,
+        session_key: &uuid::Uuid,
+        sender: &ProxySender,
+    ) -> usize {
         let mut replayed = 0;
         let now = Instant::now();
 
@@ -117,10 +121,10 @@ impl SessionManager {
         expired
     }
 
-    fn queue_pending_message(&self, session_key: &str, msg: ServerToProxy) {
+    fn queue_pending_message(&self, session_key: &uuid::Uuid, msg: ServerToProxy) {
         let mut queue = self
             .pending_messages
-            .entry(SessionId::from(session_key))
+            .entry((*session_key).into())
             .or_default();
 
         let now = Instant::now();
@@ -152,29 +156,34 @@ impl SessionManager {
 
 #[cfg(test)]
 mod tests {
+
+    const SESSION: uuid::Uuid = uuid::Uuid::from_u128(1);
+
     use super::super::test_support::make_output;
     use super::*;
     use tokio_util::sync::CancellationToken;
     use uuid::Uuid;
 
-    fn register(mgr: &SessionManager, key: &str, sender: super::super::ProxySender) -> u64 {
-        mgr.register_session(key.into(), sender, CancellationToken::new())
+    fn register(mgr: &SessionManager, key: &uuid::Uuid, sender: super::super::ProxySender) -> u64 {
+        mgr.register_session((*key).into(), sender, CancellationToken::new())
     }
 
     #[test]
     fn expired_offline_queues_are_reclaimed_without_reconnecting() {
+        let mixed = uuid::Uuid::new_v4();
+        let gone = uuid::Uuid::new_v4();
         let mgr = SessionManager::new();
-        mgr.send_to_session("gone", make_output(1));
-        mgr.send_to_session("mixed", make_output(2));
-        mgr.send_to_session("mixed", make_output(3));
+        mgr.send_to_session(&gone, make_output(1));
+        mgr.send_to_session(&mixed, make_output(2));
+        mgr.send_to_session(&mixed, make_output(3));
         let expired_at = Instant::now() - MAX_PENDING_MESSAGE_AGE - Duration::from_secs(1);
-        mgr.pending_messages.get_mut("gone").unwrap()[0].queued_at = expired_at;
-        mgr.pending_messages.get_mut("mixed").unwrap()[0].queued_at = expired_at;
+        mgr.pending_messages.get_mut(&gone).unwrap()[0].queued_at = expired_at;
+        mgr.pending_messages.get_mut(&mixed).unwrap()[0].queued_at = expired_at;
         assert_eq!(mgr.sweep_expired_pending_messages(), 2);
-        assert!(!mgr.pending_messages.contains_key("gone"));
-        assert_eq!(mgr.pending_messages.get("mixed").unwrap().len(), 1);
+        assert!(!mgr.pending_messages.contains_key(&gone));
+        assert_eq!(mgr.pending_messages.get(&mixed).unwrap().len(), 1);
         let (tx, mut rx) = crate::handlers::websocket::conn_channel(4);
-        register(&mgr, "mixed", tx);
+        register(&mgr, &mixed, tx);
         assert!(rx.try_recv().is_ok());
         assert!(rx.try_recv().is_err());
         assert_eq!(mgr.sweep_expired_pending_messages(), 0);
@@ -184,11 +193,11 @@ mod tests {
     fn send_to_unregistered_queues_pending() {
         let mgr = SessionManager::new();
 
-        assert!(mgr.send_to_session("s1", make_output(1)));
-        assert!(mgr.send_to_session("s1", make_output(2)));
+        assert!(mgr.send_to_session(&SESSION, make_output(1)));
+        assert!(mgr.send_to_session(&SESSION, make_output(2)));
 
         let (tx, mut rx) = crate::handlers::websocket::conn_channel(64);
-        register(&mgr, "s1", tx);
+        register(&mgr, &SESSION, tx);
 
         let msg1 = rx.try_recv().unwrap();
         let msg2 = rx.try_recv().unwrap();
@@ -203,14 +212,14 @@ mod tests {
         let mgr = SessionManager::new();
 
         for i in 0..(MAX_PENDING_MESSAGES_PER_SESSION + 10) as u32 {
-            mgr.send_to_session("s1", make_output(i));
+            mgr.send_to_session(&SESSION, make_output(i));
         }
 
         // Must exceed MAX_PENDING_MESSAGES_PER_SESSION: registration replays
         // the whole pending queue into this channel in one burst.
         let (tx, mut rx) =
             crate::handlers::websocket::conn_channel(MAX_PENDING_MESSAGES_PER_SESSION * 2);
-        register(&mgr, "s1", tx);
+        register(&mgr, &SESSION, tx);
 
         let mut received = vec![];
         while let Ok(msg) = rx.try_recv() {
@@ -231,11 +240,11 @@ mod tests {
         let mgr = SessionManager::new();
         let (tx, rx) = crate::handlers::websocket::conn_channel(64);
         let cancel = CancellationToken::new();
-        mgr.register_session("s1".into(), tx, cancel.clone());
+        mgr.register_session(SESSION.into(), tx, cancel.clone());
         drop(rx);
 
         let queued = mgr.send_to_session(
-            "s1",
+            &SESSION,
             ServerToProxy::OutputAck {
                 session_id: Uuid::nil(),
                 ack_seq: 7,
@@ -243,14 +252,14 @@ mod tests {
         );
 
         assert!(queued);
-        let pending = mgr.pending_messages.get("s1").unwrap();
+        let pending = mgr.pending_messages.get(&SESSION).unwrap();
         assert_eq!(pending.len(), 1);
         assert!(matches!(
             pending.front().unwrap().msg,
             ServerToProxy::OutputAck { ack_seq: 7, .. }
         ));
         // #1256: the dead entry must also be evicted and its socket closed.
-        assert!(!mgr.sessions.contains_key("s1"));
+        assert!(!mgr.sessions.contains_key(&SESSION));
         assert!(cancel.is_cancelled());
     }
 
@@ -259,14 +268,14 @@ mod tests {
         let mgr = SessionManager::new();
         let (tx, _rx) = crate::handlers::websocket::conn_channel(64);
 
-        let gen = register(&mgr, "s1", tx);
-        mgr.unregister_session("s1", Some(gen));
+        let gen = register(&mgr, &SESSION, tx);
+        mgr.unregister_session(&SESSION, Some(gen));
 
-        mgr.send_to_session("s1", make_output(1));
-        mgr.send_to_session("s1", make_output(2));
+        mgr.send_to_session(&SESSION, make_output(1));
+        mgr.send_to_session(&SESSION, make_output(2));
 
         let (tx2, mut rx2) = crate::handlers::websocket::conn_channel(64);
-        register(&mgr, "s1", tx2);
+        register(&mgr, &SESSION, tx2);
 
         let msg1 = rx2.try_recv().unwrap();
         let msg2 = rx2.try_recv().unwrap();

@@ -4,6 +4,9 @@
 //! manages multi-turn conversations via thread/turn lifecycle. Converts
 //! JSON-RPC notifications into exec-format JSONL events for the frontend.
 
+mod turn_input;
+use turn_input::*;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::time::Instant;
@@ -325,16 +328,7 @@ fn with_portal_config_defaults(mut overrides: Vec<(String, String)>) -> Vec<(Str
     }
     overrides
 }
-/// Background task for Codex sessions.
-pub(crate) async fn codex_io_task(
-    config: SessionConfig,
-    mut command_rx: mpsc::UnboundedReceiver<IoCommand>,
-    event_tx: mpsc::UnboundedSender<IoEvent>,
-) {
-    let session_id = config.session_id;
-    let mut generated_media = crate::generated_media::GeneratedMediaNormalizer::new(&config);
-    let codex_path = config.claude_path.as_deref().unwrap_or(Path::new("codex"));
-
+fn parse_codex_extra_args(extra_args: &[String]) -> (Vec<(String, String)>, Vec<String>) {
     // Parse the user-supplied extra_args into (a) global `-c key=value`
     // codex config overrides and (b) plain trailing args, because the two
     // need to land in different positions on the spawned command line:
@@ -347,7 +341,7 @@ pub(crate) async fn codex_io_task(
     // AppServerBuilder; see SDK #135.)
     let mut overrides: Vec<(String, String)> = Vec::new();
     let mut trailing: Vec<String> = Vec::new();
-    let mut iter = config.extra_args.iter();
+    let mut iter = extra_args.iter();
     while let Some(tok) = iter.next() {
         if tok == "-c" || tok == "--config" {
             if let Some(pair) = iter.next() {
@@ -365,8 +359,14 @@ pub(crate) async fn codex_io_task(
         }
         trailing.push(tok.clone());
     }
+    (with_portal_config_defaults(overrides), trailing)
+}
 
-    let overrides = with_portal_config_defaults(overrides);
+async fn connect_codex_client(
+    config: &SessionConfig,
+) -> Result<(CodexAsyncClient, Option<String>), SessionError> {
+    let codex_path = config.claude_path.as_deref().unwrap_or(Path::new("codex"));
+    let (overrides, trailing) = parse_codex_extra_args(&config.extra_args);
 
     let mut builder = AppServerBuilder::new()
         .command(config.runtime_command.as_deref().unwrap_or(codex_path))
@@ -400,11 +400,12 @@ pub(crate) async fn codex_io_task(
         trailing.len(),
     );
 
-    let connect = async {
-        if !config.managed_human_checkpoints {
-            return CodexAsyncClient::start_with(builder).await;
-        }
-        let mut client = CodexAsyncClient::spawn(builder).await?;
+    let client = if !config.managed_human_checkpoints {
+        CodexAsyncClient::start_with(builder).await
+    } else {
+        let mut client = CodexAsyncClient::spawn(builder).await.map_err(|e| {
+            SessionError::CommunicationError(format!("Failed to start Codex app-server: {}", e))
+        })?;
         client
             .initialize(&codex_codes::InitializeParams {
                 client_info: codex_codes::ClientInfo {
@@ -418,20 +419,25 @@ pub(crate) async fn codex_io_task(
                     ..Default::default()
                 }),
             })
-            .await?;
+            .await
+            .map_err(|e| {
+                SessionError::CommunicationError(format!("Failed to start Codex app-server: {}", e))
+            })?;
         Ok(client)
-    };
-    let mut client = match connect.await {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = event_tx.send(IoEvent::Error(SessionError::CommunicationError(format!(
-                "Failed to start Codex app-server: {}",
-                e
-            ))));
-            return;
-        }
-    };
+    }
+    .map_err(|e| {
+        SessionError::CommunicationError(format!("Failed to start Codex app-server: {}", e))
+    })?;
 
+    Ok((client, configured_model_fallback))
+}
+
+async fn resolve_codex_thread(
+    client: &mut CodexAsyncClient,
+    config: &SessionConfig,
+    configured_model_fallback: &Option<String>,
+    event_tx: &mpsc::UnboundedSender<IoEvent>,
+) -> Option<(String, Option<String>, bool)> {
     // Re-attach to a prior codex thread when this is a resume launch
     // (`config.resume == true`) and the proxy persisted a thread id from
     // the previous incarnation.
@@ -444,14 +450,14 @@ pub(crate) async fn codex_io_task(
             "Codex fork requested but the launcher could not resolve the source thread id"
                 .to_string(),
         )));
-        return;
+        return None;
     }
 
-    if let Some(fork_params) = codex_fork_params(&config) {
+    if let Some(fork_params) = codex_fork_params(config) {
         let source = fork_params.thread_id.clone();
         match client.thread_fork(&fork_params).await {
             Ok(resp) => {
-                let model = started_thread_model(resp.model, &configured_model_fallback);
+                let model = started_thread_model(resp.model, configured_model_fallback);
                 tracing::info!("Codex thread {} forked as {}", source, resp.thread.id);
                 resumed_thread = Some((resp.thread.id, model));
             }
@@ -459,7 +465,7 @@ pub(crate) async fn codex_io_task(
                 let _ = event_tx.send(IoEvent::Error(SessionError::CommunicationError(format!(
                     "Failed to fork Codex thread {source}: {e}"
                 ))));
-                return;
+                return None;
             }
         }
     } else if config.resume {
@@ -483,7 +489,7 @@ pub(crate) async fn codex_io_task(
             match client.thread_resume(&resume_params).await {
                 Ok(resp) => {
                     tracing::info!("Codex thread resumed: {}", prior);
-                    let model = started_thread_model(resp.model, &configured_model_fallback);
+                    let model = started_thread_model(resp.model, configured_model_fallback);
                     resumed_thread = Some((prior.clone(), model));
                 }
                 Err(e) => {
@@ -491,22 +497,25 @@ pub(crate) async fn codex_io_task(
                     let _ = event_tx.send(IoEvent::Error(SessionError::CommunicationError(format!(
                         "Could not resume Codex conversation {prior}: {reason}. No new conversation was created."
                     ))));
-                    return;
+                    return None;
                 }
             }
         } else if config.codex_require_resume {
             let _ = event_tx.send(IoEvent::Error(SessionError::CommunicationError(
-                "Cannot resume: the saved Codex thread mapping is missing. Restore the mapping or fork a new session to start fresh. No new conversation was created.".into()
+                "Cannot resume: the saved Codex thread mapping is missing. Restore the mapping or fork a new session to start fresh. No new conversation was created.".into(),
             )));
-            return;
+            return None;
         } else {
             // Backend reconciliation can mark a never-launched desired session
             // as resumed. With no native mapping there may be no old thread;
             // retain that first-launch path, but never imply context survived.
-            let _ = event_tx.send(IoEvent::RawOutput(shared::PortalMessage::reminder(
-                "New Codex conversation".into(),
-                "No native Codex conversation mapping was found. Starting a fresh conversation; an existing portal transcript remains visible but is not restored native Codex context.".into(),
-            ).to_json()));
+            let _ = event_tx.send(IoEvent::RawOutput(
+                shared::PortalMessage::reminder(
+                    "New Codex conversation".into(),
+                    "No native Codex conversation mapping was found. Starting a fresh conversation; an existing portal transcript remains visible but is not restored native Codex context.".into(),
+                )
+                .to_json(),
+            ));
         }
     }
 
@@ -517,7 +526,7 @@ pub(crate) async fn codex_io_task(
             let thread_params = ThreadStartParams::default();
             match client.thread_start(&thread_params).await {
                 Ok(resp) => {
-                    let model = started_thread_model(resp.model, &configured_model_fallback);
+                    let model = started_thread_model(resp.model, configured_model_fallback);
                     if model.is_none() {
                         tracing::warn!(
                             "Codex thread {} started without a detectable model; turn metrics will warn until model metadata is available",
@@ -530,851 +539,742 @@ pub(crate) async fn codex_io_task(
                     let _ = event_tx.send(IoEvent::Error(SessionError::CommunicationError(
                         format!("Failed to start Codex thread: {}", e),
                     )));
-                    return;
+                    return None;
                 }
             }
         }
     };
 
+    Some((thread_id, thread_model, fresh_thread))
+}
+
+struct CodexIoRuntime {
+    session_id: uuid::Uuid,
+    thread_id: String,
+    thread_model: Option<String>,
+    configured_model_fallback: Option<String>,
+    managed_human_checkpoints: bool,
+    client: CodexAsyncClient,
+    event_tx: mpsc::UnboundedSender<IoEvent>,
+    generated_media: crate::generated_media::GeneratedMediaNormalizer,
+    native_cost: crate::cost::ThreadCostTracker,
+    /// Turn/queue/approval bookkeeping, gathered into a state struct with pure
+    /// transition methods (issue #917).
+    state: CodexIoState,
+    classifier: crate::classifier::CodexClassifier,
+    latest_token_usage: Option<(String, CodexUsageEvent)>,
+    /// Per-turn metrics tracker.
+    turn_tracker: TurnTracker,
+    /// Latest `ThreadTokenUsageUpdated` capture for the current turn.
+    current_turn_usage: Option<codex_codes::TokenUsageBreakdown>,
+    /// Latched alongside `current_turn_usage` for the context-usage gauge.
+    current_turn_context_window: Option<i64>,
+    current_turn_model: Option<String>,
+    subagent_token_tracker: CodexSubagentTokenTracker,
+    /// Wait for the first portal input on a freshly forked thread before
+    /// draining unsolicited app-server messages.
+    awaiting_initial_fork_input: bool,
+}
+
+impl CodexIoRuntime {
+    async fn run(&mut self, command_rx: &mut mpsc::UnboundedReceiver<IoCommand>) {
+        loop {
+            if self.state.turn_active() {
+                // Turn is active: drain server messages AND accept approval responses.
+                tokio::select! {
+                    result = self.client.next_message() => {
+                        if !self.handle_active_message(result).await {
+                            break;
+                        }
+                    }
+                    Some(cmd) = command_rx.recv() => {
+                        if !self.handle_active_command(cmd).await {
+                            break;
+                        }
+                    }
+                }
+            } else if self.awaiting_initial_fork_input {
+                let cmd = command_rx.recv().await;
+                if !self.handle_idle_command(cmd, true).await {
+                    break;
+                }
+            } else {
+                // Keep draining app-server messages while idle. `turn/completed`
+                // ends the active state, but Codex may have already queued a final
+                // item/notice behind it. Waiting only on `command_rx` here strands
+                // that output until the next user prompt wakes the active loop.
+                tokio::select! {
+                    result = self.client.next_message() => {
+                        if !self.handle_idle_message(result).await {
+                            break;
+                        }
+                    }
+                    cmd = command_rx.recv() => {
+                        if !self.handle_idle_command(cmd, false).await {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn start_turn(
+        &mut self,
+        prompt: String,
+        display_event: Option<Box<serde_json::Value>>,
+        reasoning_effort: Option<shared::ReasoningEffort>,
+        delivered: Option<DeliveryAck>,
+    ) {
+        self.turn_tracker.start(Instant::now(), chrono::Utc::now());
+        let started = start_codex_turn(
+            &mut self.client,
+            &self.thread_id,
+            prompt,
+            display_event,
+            reasoning_effort,
+            delivered,
+            &self.event_tx,
+        )
+        .await;
+        self.state.set_turn_active(started);
+    }
+
+    async fn respond_approval(
+        &mut self,
+        request_id: &str,
+        decision: &PermissionDecision,
+        context: &str,
+    ) {
+        let Some((rid, result)) = self.state.take_approval(request_id, decision) else {
+            return;
+        };
+        if let Err(e) = self.client.respond(rid, &result).await {
+            tracing::error!("Failed to send {} Codex approval: {}", context, e);
+        }
+    }
+
+    fn observe_active_notification(&mut self, notif: &codex_codes::Notification) {
+        // Peek for turn lifecycle so we can name the turn on later
+        // `turn/interrupt` requests, and feed the per-turn metrics tracker. We
+        // can't observe these via the typed handler below because it consumes
+        // the message.
+        if let codex_codes::Notification::TurnStarted(p) = notif {
+            self.state.set_turn_id(&p.turn.id);
+            self.current_turn_model = self.thread_model.clone();
+            self.subagent_token_tracker.start_parent_turn();
+        }
+        if let codex_codes::Notification::ThreadStarted(p) = notif {
+            self.subagent_token_tracker
+                .observe_thread_started(&p.thread.id, p.thread.parent_thread_id.as_deref());
+        }
+        if let codex_codes::Notification::ModelRerouted(p) = notif {
+            let matches_current_turn = self
+                .state
+                .current_turn_id()
+                .is_some_and(|turn_id| turn_id == p.turn_id);
+            if p.thread_id == self.thread_id && matches_current_turn {
+                self.current_turn_model = non_empty_string(p.to_model.clone()).or_else(|| {
+                    self.current_turn_model
+                        .clone()
+                        .or_else(|| self.thread_model.clone())
+                });
+            }
+        }
+        if let codex_codes::Notification::ThreadTokenUsageUpdated(p) = notif {
+            let is_current_main_turn = p.thread_id == self.thread_id
+                && self
+                    .state
+                    .current_turn_id()
+                    .is_some_and(|turn_id| turn_id == p.turn_id);
+            if is_current_main_turn {
+                self.latest_token_usage = Some((
+                    p.turn_id.clone(),
+                    CodexUsageEvent {
+                        last: p.token_usage.last.clone(),
+                        total: p.token_usage.total.clone(),
+                        model_context_window: p.token_usage.model_context_window,
+                    },
+                ));
+                // Latch the per-turn breakdown so the finalized `TurnMetrics`
+                // can carry the main-thread token counts.
+                self.current_turn_usage = Some(p.token_usage.last.clone());
+                self.current_turn_context_window = p.token_usage.model_context_window;
+            } else {
+                self.subagent_token_tracker.observe_token_usage(
+                    &p.thread_id,
+                    &p.turn_id,
+                    &p.token_usage.last,
+                );
+            }
+        }
+        // Content / tool frames for the metrics tracker. Pragmatic "first
+        // content frame" definition for codex: the first `ItemStarted` of an
+        // `agentMessage` item. Tool-style items bump the tool count instead.
+        if let codex_codes::Notification::ItemStarted(p) = notif {
+            use codex_codes::ThreadItemPayload;
+            match &p.item.payload {
+                ThreadItemPayload::AgentMessage { .. }
+                | ThreadItemPayload::Reasoning { .. }
+                | ThreadItemPayload::Plan { .. } => {
+                    if self.turn_tracker.is_running() {
+                        self.turn_tracker.record_content_frame(Instant::now());
+                    }
+                }
+                item if crate::helpers::item_counts_as_tool(item) => {
+                    self.turn_tracker.record_tool_call();
+                }
+                _ => {}
+            }
+        }
+        if let Some(turn_id) = notif.turn_id() {
+            self.state.set_turn_id(turn_id);
+        }
+        if matches!(notif, codex_codes::Notification::TurnCompleted(_)) {
+            self.state.clear_turn_id();
+        }
+    }
+
+    async fn finalize_turn_metrics(&mut self, p: &codex_codes::TurnCompletedNotification) {
+        let completed_instant = Instant::now();
+        let completed_utc = chrono::Utc::now();
+        let total_cost_usd = if p.thread_id == self.thread_id {
+            self.native_cost
+                .observe(crate::cost::read_thread_cost(&mut self.client, &self.thread_id).await)
+        } else {
+            None
+        };
+        let status = match p.turn.status {
+            codex_codes::TurnStatus::Completed => "completed",
+            codex_codes::TurnStatus::Interrupted => "interrupted",
+            codex_codes::TurnStatus::Failed => "failed",
+            codex_codes::TurnStatus::InProgress => "in_progress",
+        };
+        let is_error = !matches!(p.turn.status, codex_codes::TurnStatus::Completed);
+        let usage = self.current_turn_usage.take();
+        let model_context_window = self.current_turn_context_window.take();
+        let model = self
+            .current_turn_model
+            .clone()
+            .or_else(|| self.thread_model.clone())
+            .or_else(|| self.configured_model_fallback.clone());
+        let outcome = TurnOutcome {
+            agent_type: shared::AgentType::Codex,
+            model,
+            service_tier: None,
+            input_tokens: usage.as_ref().map(|u| u.input_tokens).unwrap_or(0),
+            output_tokens: usage.as_ref().map(|u| u.output_tokens).unwrap_or(0),
+            cache_creation_tokens: usage
+                .as_ref()
+                .and_then(|u| u.cache_write_input_tokens)
+                .unwrap_or(0),
+            cache_read_tokens: usage.as_ref().map(|u| u.cached_input_tokens).unwrap_or(0),
+            thinking_tokens: usage
+                .as_ref()
+                .map(|u| u.reasoning_output_tokens)
+                .unwrap_or(0),
+            subagent_tokens: self.subagent_token_tracker.take_current_turn_tokens(),
+            // Codex's `token_usage.last` is already the per-turn value, so
+            // there is no separate per-call snapshot to carry (#1517);
+            // `context_tokens()` falls back to `input_tokens`, which is that
+            // value.
+            context_snapshot_tokens: None,
+            stop_reason: Some(status.to_string()),
+            is_error,
+            total_cost_usd,
+            model_context_window,
+        };
+        if let Some(mut metrics) =
+            self.turn_tracker
+                .finalize(completed_instant, completed_utc, outcome)
+        {
+            metrics.id = Some(uuid::Uuid::new_v4());
+            if metrics.has_known_model() {
+                let _ = self
+                    .event_tx
+                    .send(IoEvent::TurnMetricsReady(Box::new(metrics)));
+            } else {
+                tracing::warn!(
+                    "Codex turn {} completed without model metadata for session {}; dropping turn metrics",
+                    p.turn.id,
+                    self.session_id
+                );
+            }
+        }
+        self.current_turn_model = None;
+        self.subagent_token_tracker.end_parent_turn();
+    }
+
+    async fn handle_active_decode_error(&mut self, parse_err: &codex_codes::ParseError) {
+        // Newer codex CLI versions emit frames whose typed param struct fails
+        // our bundled codex-codes schema (e.g. #703 — missing `callId` in 0.130
+        // approval requests). If the lost frame was an approval request, codex
+        // is blocked on a reply we cannot send. Interrupt the turn so codex
+        // unblocks and emits `turn/completed` (Interrupted), surfacing a
+        // `turn.failed` event + a portal message carrying the raw frame for
+        // upstream bug reports.
+        let codex_codes::ParseError {
+            raw_line,
+            raw_json,
+            error_message,
+            method,
+        } = parse_err;
+        tracing::warn!(
+            "Codex frame failed typed decode: {} (method={:?})",
+            error_message,
+            method
+        );
+        let event = TurnFailedEvent::new(format!(
+            "Codex emitted a frame this client could not parse ({}). \
+             Interrupting the turn to recover \u{2014} please retry.",
+            error_message
+        ));
+        let _ = self
+            .event_tx
+            .send(IoEvent::RawOutput(to_raw_output(&event)));
+
+        let rendered = raw_json
+            .as_ref()
+            .and_then(|v| serde_json::to_string_pretty(v).ok())
+            .unwrap_or_else(|| raw_line.clone());
+        let portal_text = format!(
+            "**Codex frame failed to decode** \u{2014} `{}`{}\n\n\
+             Paste the block below if reporting upstream \
+             ([`meawoppl/rust-code-agent-sdks`](https://github.com/meawoppl/rust-code-agent-sdks/issues)):\n\n\
+             ```json\n{}\n```",
+            error_message,
+            method
+                .as_deref()
+                .map(|m| format!(" (`{}`)", m))
+                .unwrap_or_default(),
+            rendered
+        );
+        let _ = self.event_tx.send(IoEvent::RawOutput(
+            shared::PortalMessage::text(portal_text).to_json(),
+        ));
+
+        let interrupt_params = TurnInterruptParams {
+            thread_id: self.thread_id.clone(),
+            turn_id: self.state.current_turn_id().unwrap_or_default().to_string(),
+        };
+        if let Err(e) = self.client.turn_interrupt(&interrupt_params).await {
+            tracing::error!(
+                "turn_interrupt after decode failure failed: {} \
+                 \u{2014} forcing turn_active=false to unwedge",
+                e
+            );
+            self.state.set_turn_active(false);
+        }
+    }
+
+    async fn handle_active_message(
+        &mut self,
+        result: codex_codes::Result<Option<ServerMessage>>,
+    ) -> bool {
+        match result {
+            Ok(Some(mut msg)) => {
+                if !crate::cost::is_parent_lifecycle(&msg, &self.thread_id) {
+                    return true;
+                }
+                if let Err(e) = settle_unsupported_request(&mut self.client, &msg).await {
+                    let _ = self
+                        .event_tx
+                        .send(IoEvent::Error(SessionError::CommunicationError(
+                            e.to_string(),
+                        )));
+                    return false;
+                }
+                match self
+                    .state
+                    .observe_approval(
+                        &mut self.client,
+                        &mut msg,
+                        self.managed_human_checkpoints,
+                        &self.event_tx,
+                    )
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => return true,
+                    Err(e) => {
+                        let _ =
+                            self.event_tx
+                                .send(IoEvent::Error(SessionError::CommunicationError(
+                                    e.to_string(),
+                                )));
+                        return false;
+                    }
+                }
+
+                if let codex_codes::ServerMessage::Notification(notif) = &msg {
+                    self.observe_active_notification(notif);
+                }
+
+                // Finalize the per-turn metrics before handing `msg` off to
+                // `handle_codex_server_message` (which consumes it).
+                if let codex_codes::ServerMessage::Notification(
+                    codex_codes::Notification::TurnCompleted(p),
+                ) = &msg
+                {
+                    self.finalize_turn_metrics(p).await;
+                }
+
+                let latest_usage_for_msg = if let codex_codes::ServerMessage::Notification(
+                    codex_codes::Notification::TurnCompleted(p),
+                ) = &msg
+                {
+                    self.latest_token_usage
+                        .as_ref()
+                        .filter(|(turn_id, _)| turn_id == &p.turn.id)
+                        .map(|(_, usage)| usage)
+                } else {
+                    None
+                };
+                let generated = self.generated_media.normalize(&mut msg).await;
+                let (ok, turn_ended) = if let Some(output) = generated {
+                    (
+                        self.event_tx
+                            .send(IoEvent::Classified(session_lib::AgentOutput::Visible(
+                                output,
+                            )))
+                            .is_ok(),
+                        false,
+                    )
+                } else {
+                    handle_codex_server_message(
+                        msg,
+                        &self.event_tx,
+                        latest_usage_for_msg,
+                        &mut self.classifier,
+                    )
+                };
+                if turn_ended {
+                    // Turn ended: `on_turn_ended` marks the state idle and
+                    // drains at most one queued prompt.
+                    if let Some((prompt, delivered, display_event, reasoning_effort)) =
+                        self.state.on_turn_ended()
+                    {
+                        self.start_turn(prompt, display_event, reasoning_effort, delivered)
+                            .await;
+                    }
+                }
+                ok
+            }
+            Ok(None) => {
+                let _ = self.event_tx.send(IoEvent::Exited { code: 0 });
+                false
+            }
+            Err(codex_codes::Error::Deserialization(parse_err)) => {
+                self.handle_active_decode_error(&parse_err).await;
+                true
+            }
+            Err(e) => {
+                let _ = self
+                    .event_tx
+                    .send(IoEvent::Error(SessionError::CommunicationError(
+                        e.to_string(),
+                    )));
+                false
+            }
+        }
+    }
+
+    async fn handle_active_command(&mut self, cmd: IoCommand) -> bool {
+        match cmd {
+            IoCommand::Permission {
+                request_id,
+                decision,
+            } => {
+                self.respond_approval(&request_id, &decision, "active")
+                    .await;
+                true
+            }
+            IoCommand::UserInput {
+                text,
+                reasoning_effort,
+                delivered,
+                display_event,
+            } => {
+                if text.is_empty() {
+                    if let Some(delivered) = delivered {
+                        let _ = delivered.send(Ok(()));
+                    }
+                    return true;
+                }
+                match self.state.route_input() {
+                    // Deliver mid-turn via `turn/steer` so the input joins the
+                    // ACTIVE turn's pending-input queue (parity with claude,
+                    // which steers natively through stdin, #1283).
+                    InputRouting::Steer(turn_id) => {
+                        match steer_codex_turn(
+                            &mut self.client,
+                            &self.thread_id,
+                            &turn_id,
+                            text.clone(),
+                        )
+                        .await
+                        {
+                            Ok(resp) => {
+                                tracing::debug!(
+                                    "Steered Codex input into active turn {} (steer reported turn {})",
+                                    turn_id,
+                                    resp.turn_id
+                                );
+                                emit_user_input_display(&text, display_event, &self.event_tx);
+                                if let Some(delivered) = delivered {
+                                    let _ = delivered.send(Ok(()));
+                                }
+                            }
+                            Err(e) => {
+                                tracing::debug!(
+                                    "turn/steer into turn {} failed ({}); queueing for turn end ({} pending)",
+                                    turn_id,
+                                    e,
+                                    self.state.queued_len() + 1
+                                );
+                                self.state.queue_prompt((
+                                    text,
+                                    delivered,
+                                    display_event,
+                                    reasoning_effort,
+                                ));
+                            }
+                        }
+                    }
+                    InputRouting::Queue | InputRouting::StartTurn => {
+                        tracing::debug!(
+                            "Codex input during active turn without a known turn id; queueing ({} pending)",
+                            self.state.queued_len() + 1
+                        );
+                        self.state
+                            .queue_prompt((text, delivered, display_event, reasoning_effort));
+                    }
+                }
+                true
+            }
+            IoCommand::Interrupt => {
+                // Cancel the in-flight turn. `turn/interrupt` needs both
+                // thread_id and turn_id; skip if we haven't seen `turn/started`.
+                if let Some(turn_id) = self.state.current_turn_id() {
+                    let params = TurnInterruptParams {
+                        thread_id: self.thread_id.clone(),
+                        turn_id: turn_id.to_string(),
+                    };
+                    if let Err(e) = self.client.turn_interrupt(&params).await {
+                        tracing::error!("Failed to interrupt Codex turn: {}", e);
+                    }
+                }
+                true
+            }
+            IoCommand::Shutdown { completed } => {
+                let _ = completed.send(());
+                false
+            }
+        }
+    }
+
+    async fn handle_idle_message(
+        &mut self,
+        result: codex_codes::Result<Option<ServerMessage>>,
+    ) -> bool {
+        match result {
+            Ok(Some(mut msg)) => {
+                if !crate::cost::is_parent_lifecycle(&msg, &self.thread_id) {
+                    return true;
+                }
+                if let Err(e) = settle_unsupported_request(&mut self.client, &msg).await {
+                    let _ = self
+                        .event_tx
+                        .send(IoEvent::Error(SessionError::CommunicationError(
+                            e.to_string(),
+                        )));
+                    return false;
+                }
+                match self
+                    .state
+                    .observe_approval(
+                        &mut self.client,
+                        &mut msg,
+                        self.managed_human_checkpoints,
+                        &self.event_tx,
+                    )
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => return true,
+                    Err(e) => {
+                        let _ =
+                            self.event_tx
+                                .send(IoEvent::Error(SessionError::CommunicationError(
+                                    e.to_string(),
+                                )));
+                        return false;
+                    }
+                }
+
+                // An unsolicited turn start is not part of the normal
+                // request/response flow, but accepting it keeps the state
+                // machine honest if Codex emits one.
+                if let ServerMessage::Notification(codex_codes::Notification::TurnStarted(p)) = &msg
+                {
+                    self.state.set_turn_active(true);
+                    self.state.set_turn_id(&p.turn.id);
+                }
+
+                let generated = self.generated_media.normalize(&mut msg).await;
+                let (ok, turn_ended) = if let Some(output) = generated {
+                    (
+                        self.event_tx
+                            .send(IoEvent::Classified(session_lib::AgentOutput::Visible(
+                                output,
+                            )))
+                            .is_ok(),
+                        false,
+                    )
+                } else {
+                    handle_codex_server_message(msg, &self.event_tx, None, &mut self.classifier)
+                };
+                if turn_ended {
+                    self.state.set_turn_active(false);
+                    self.state.clear_turn_id();
+                }
+                ok
+            }
+            Ok(None) => {
+                let _ = self.event_tx.send(IoEvent::Exited { code: 0 });
+                false
+            }
+            Err(codex_codes::Error::Deserialization(parse_err)) => {
+                // There is no active turn to interrupt, but the malformed late
+                // frame must still be visible and must not stop us draining
+                // later valid frames.
+                tracing::warn!(
+                    "Idle Codex frame failed typed decode: {} (method={:?})",
+                    parse_err.error_message,
+                    parse_err.method
+                );
+                let event = TurnFailedEvent::new(format!(
+                    "Codex emitted a late frame this client could not parse ({}).",
+                    parse_err.error_message
+                ));
+                let _ = self
+                    .event_tx
+                    .send(IoEvent::RawOutput(to_raw_output(&event)));
+                true
+            }
+            Err(e) => {
+                let _ = self
+                    .event_tx
+                    .send(IoEvent::Error(SessionError::CommunicationError(
+                        e.to_string(),
+                    )));
+                false
+            }
+        }
+    }
+
+    async fn handle_idle_command(&mut self, cmd: Option<IoCommand>, clear_fork_wait: bool) -> bool {
+        match cmd {
+            Some(IoCommand::UserInput {
+                text,
+                reasoning_effort,
+                delivered,
+                display_event,
+            }) => {
+                if text.is_empty() {
+                    if let Some(delivered) = delivered {
+                        let _ = delivered.send(Ok(()));
+                    }
+                    return true;
+                }
+                if clear_fork_wait {
+                    self.awaiting_initial_fork_input = false;
+                }
+                self.start_turn(text, display_event, reasoning_effort, delivered)
+                    .await;
+                true
+            }
+            Some(IoCommand::Permission {
+                request_id,
+                decision,
+            }) => {
+                let ctx = if clear_fork_wait {
+                    "pre-fork-input"
+                } else {
+                    "idle"
+                };
+                self.respond_approval(&request_id, &decision, ctx).await;
+                true
+            }
+            Some(IoCommand::Interrupt) => true,
+            Some(IoCommand::Shutdown { completed }) => {
+                let _ = completed.send(());
+                false
+            }
+            None => {
+                let _ = self.event_tx.send(IoEvent::Exited { code: 0 });
+                false
+            }
+        }
+    }
+}
+
+/// Background task for Codex sessions.
+pub(crate) async fn codex_io_task(
+    config: SessionConfig,
+    mut command_rx: mpsc::UnboundedReceiver<IoCommand>,
+    event_tx: mpsc::UnboundedSender<IoEvent>,
+) {
+    let mut generated_media = crate::generated_media::GeneratedMediaNormalizer::new(&config);
+    let (mut client, configured_model_fallback) = match connect_codex_client(&config).await {
+        Ok(connected) => connected,
+        Err(error) => {
+            let _ = event_tx.send(IoEvent::Error(error));
+            return;
+        }
+    };
+
+    let Some((thread_id, thread_model, fresh_thread)) =
+        resolve_codex_thread(&mut client, &config, &configured_model_fallback, &event_tx).await
+    else {
+        return;
+    };
+
     tracing::info!("Codex thread ready: {}", thread_id);
 
-    // Surface the thread id to the proxy so it can persist it for the
-    // next resume of this session. Emitted once per spawn after either
-    // thread_start or thread/resume returns.
+    // Surface the thread id to the proxy so it can persist it for the next
+    // resume of this session.
     generated_media.set_main_thread(&thread_id);
     let _ = event_tx.send(IoEvent::CodexThreadId(thread_id.clone()));
-
     let _ = event_tx.send(IoEvent::RawOutput(to_raw_output(&ThreadStartedEvent::new(
         &thread_id,
     ))));
 
     let native_cost_baseline = crate::cost::read_thread_cost(&mut client, &thread_id).await;
-    let mut native_cost = crate::cost::ThreadCostTracker::new(fresh_thread, native_cost_baseline);
+    let native_cost = crate::cost::ThreadCostTracker::new(fresh_thread, native_cost_baseline);
+    let subagent_token_tracker = CodexSubagentTokenTracker::new(thread_id.clone());
 
-    // Turn/queue/approval bookkeeping, gathered into a state struct with pure
-    // transition methods (issue #917). `current_turn_id` tracks the turn being
-    // driven so we can name it on `turn/interrupt` requests (codex-codes
-    // 0.129.3 made both `thread_id` and `turn_id` required on
-    // `TurnInterruptParams`): set when a `turn/started` notification arrives,
-    // cleared when `turn/completed` arrives.
-    let mut state = CodexIoState::default();
-    let mut classifier = crate::classifier::CodexClassifier::default();
-    let mut latest_token_usage: Option<(String, CodexUsageEvent)> = None;
-    // Per-turn metrics tracker. `start`ed inside `start_codex_turn`,
-    // updated as `ItemStarted` / `ItemCompleted` notifications come in,
-    // finalized on `TurnCompleted`.
-    let mut turn_tracker = TurnTracker::new(session_id);
-    // Latest `ThreadTokenUsageUpdated` capture for the current turn so we
-    // can plug it into the finalized `TurnMetrics`.
-    let mut current_turn_usage: Option<codex_codes::TokenUsageBreakdown> = None;
-    // Latched alongside `current_turn_usage` so the finalized `TurnMetrics`
-    // carries the window for the context-usage gauge.
-    let mut current_turn_context_window: Option<i64> = None;
-    let mut current_turn_model: Option<String> = None;
-    let mut subagent_token_tracker = CodexSubagentTokenTracker::new(thread_id.clone());
-    // A native Codex `thread/fork` can have late or active-turn frames ready
-    // before the portal websocket has replayed the durable fork notice. For a
-    // forked session, the first portal input is the semantic branch point, so
-    // wait for it before draining unsolicited app-server messages.
-    let mut awaiting_initial_fork_input = !config.resume && config.fork_from_session_id.is_some();
-
-    loop {
-        if state.turn_active() {
-            // Turn is active: drain server messages AND accept approval responses.
-            tokio::select! {
-                result = client.next_message() => {
-                    match result {
-                        Ok(Some(mut msg)) => {
-                            if !crate::cost::is_parent_lifecycle(&msg, &thread_id) { continue; }
-                            if let Err(e) = settle_unsupported_request(&mut client, &msg).await {
-                                let _ = event_tx.send(IoEvent::Error(
-                                    SessionError::CommunicationError(e.to_string()),
-                                ));
-                                break;
-                            }
-                            match state.observe_approval(&mut client, &mut msg, config.managed_human_checkpoints, &event_tx).await {
-                                Ok(true) => {},
-                                Ok(false) => continue,
-                                Err(e) => { let _ = event_tx.send(IoEvent::Error(SessionError::CommunicationError(e.to_string()))); break; }
-                            }
-
-                            // Peek for turn lifecycle so we can name the
-                            // turn on later `turn/interrupt` requests, and
-                            // feed the per-turn metrics tracker. We can't
-                            // observe these via the typed handler below
-                            // because it consumes the message.
-                            if let codex_codes::ServerMessage::Notification(notif) = &msg {
-                                if let codex_codes::Notification::TurnStarted(p) = notif {
-                                    state.set_turn_id(&p.turn.id);
-                                    current_turn_model = thread_model.clone();
-                                    subagent_token_tracker.start_parent_turn();
-                                }
-                                if let codex_codes::Notification::ThreadStarted(p) = notif {
-                                    subagent_token_tracker.observe_thread_started(
-                                        &p.thread.id,
-                                        p.thread.parent_thread_id.as_deref(),
-                                    );
-                                }
-                                if let codex_codes::Notification::ModelRerouted(p) = notif {
-                                    let matches_current_turn = state
-                                        .current_turn_id()
-                                        .is_some_and(|turn_id| turn_id == p.turn_id);
-                                    if p.thread_id == thread_id && matches_current_turn {
-                                        current_turn_model =
-                                            non_empty_string(p.to_model.clone()).or_else(|| {
-                                                current_turn_model.clone().or_else(|| {
-                                                    thread_model.clone()
-                                                })
-                                            });
-                                    }
-                                }
-                                if let codex_codes::Notification::ThreadTokenUsageUpdated(p) =
-                                    notif
-                                {
-                                    let is_current_main_turn = p.thread_id == thread_id
-                                        && state
-                                            .current_turn_id()
-                                            .is_some_and(|turn_id| turn_id == p.turn_id);
-                                    if is_current_main_turn {
-                                        latest_token_usage = Some((
-                                            p.turn_id.clone(),
-                                            CodexUsageEvent {
-                                                last: p.token_usage.last.clone(),
-                                                total: p.token_usage.total.clone(),
-                                                model_context_window: p
-                                                    .token_usage
-                                                    .model_context_window,
-                                            },
-                                        ));
-                                        // Latch the per-turn breakdown so the
-                                        // finalized `TurnMetrics` can carry
-                                        // the main-thread token counts.
-                                        current_turn_usage = Some(p.token_usage.last.clone());
-                                        current_turn_context_window =
-                                            p.token_usage.model_context_window;
-                                    } else {
-                                        subagent_token_tracker
-                                            .observe_token_usage(
-                                                &p.thread_id,
-                                                &p.turn_id,
-                                                &p.token_usage.last,
-                                            );
-                                    }
-                                }
-                                // Content / tool frames for the metrics tracker.
-                                // Pragmatic "first content frame" definition for
-                                // codex: the first `ItemStarted` of an
-                                // `agentMessage` item. Tool-style items
-                                // (CommandExecution / FileChange / McpToolCall /
-                                // DynamicToolCall / WebSearch / ImageGeneration /
-                                // sub-agent starts) bump the tool
-                                // count instead.
-                                if let codex_codes::Notification::ItemStarted(p) = notif {
-                                    use codex_codes::ThreadItemPayload;
-                                    match &p.item.payload {
-                                        ThreadItemPayload::AgentMessage { .. }
-                                        | ThreadItemPayload::Reasoning { .. }
-                                        | ThreadItemPayload::Plan { .. } => {
-                                            if turn_tracker.is_running() {
-                                                turn_tracker
-                                                    .record_content_frame(Instant::now());
-                                            }
-                                        }
-                                        item if crate::helpers::item_counts_as_tool(item) => {
-                                            turn_tracker.record_tool_call();
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                                if let Some(turn_id) = notif.turn_id() {
-                                    state.set_turn_id(turn_id);
-                                }
-                                if matches!(notif, codex_codes::Notification::TurnCompleted(_)) {
-                                    state.clear_turn_id();
-                                }
-                            }
-
-                            // Finalize the per-turn metrics before handing
-                            // `msg` off to `handle_codex_server_message`
-                            // (which consumes it). `TurnCompleted` carries
-                            // `turn.status` (Completed / Interrupted /
-                            // Failed) which becomes our `stop_reason`.
-                            if let codex_codes::ServerMessage::Notification(
-                                codex_codes::Notification::TurnCompleted(p),
-                            ) = &msg
-                            {
-                                let completed_instant = Instant::now();
-                                let completed_utc = chrono::Utc::now();
-                                let total_cost_usd = if p.thread_id == thread_id {
-                                    native_cost.observe(crate::cost::read_thread_cost(&mut client, &thread_id).await)
-                                } else { None };
-                                let status = match p.turn.status {
-                                    codex_codes::TurnStatus::Completed => "completed",
-                                    codex_codes::TurnStatus::Interrupted => "interrupted",
-                                    codex_codes::TurnStatus::Failed => "failed",
-                                    codex_codes::TurnStatus::InProgress => "in_progress",
-                                };
-                                let is_error = !matches!(
-                                    p.turn.status,
-                                    codex_codes::TurnStatus::Completed
-                                );
-                                let usage = current_turn_usage.take();
-                                let model_context_window = current_turn_context_window.take();
-                                let model = current_turn_model
-                                    .clone()
-                                    .or_else(|| thread_model.clone())
-                                    .or_else(|| configured_model_fallback.clone());
-                                let outcome = TurnOutcome {
-                                    agent_type: shared::AgentType::Codex,
-                                    model,
-                                    service_tier: None,
-                                    input_tokens: usage
-                                        .as_ref()
-                                        .map(|u| u.input_tokens)
-                                        .unwrap_or(0),
-                                    output_tokens: usage
-                                        .as_ref()
-                                        .map(|u| u.output_tokens)
-                                        .unwrap_or(0),
-                                    cache_creation_tokens: usage
-                                        .as_ref()
-                                        .and_then(|u| u.cache_write_input_tokens)
-                                        .unwrap_or(0),
-                                    cache_read_tokens: usage
-                                        .as_ref()
-                                        .map(|u| u.cached_input_tokens)
-                                        .unwrap_or(0),
-                                    thinking_tokens: usage
-                                        .as_ref()
-                                        .map(|u| u.reasoning_output_tokens)
-                                        .unwrap_or(0),
-                                    subagent_tokens: subagent_token_tracker
-                                        .take_current_turn_tokens(),
-                                    // Codex's `token_usage.last` is already the
-                                    // per-turn value, so there is no separate
-                                    // per-call snapshot to carry (#1517);
-                                    // `context_tokens()` falls back to
-                                    // `input_tokens`, which is that value.
-                                    context_snapshot_tokens: None,
-                                    stop_reason: Some(status.to_string()),
-                                    is_error,
-                                    total_cost_usd,
-                                    model_context_window,
-                                };
-                                if let Some(mut metrics) = turn_tracker.finalize(
-                                    completed_instant,
-                                    completed_utc,
-                                    outcome,
-                                ) {
-                                    metrics.id = Some(uuid::Uuid::new_v4());
-                                    if metrics.has_known_model() {
-                                        let _ = event_tx
-                                            .send(IoEvent::TurnMetricsReady(Box::new(metrics)));
-                                    } else {
-                                        tracing::warn!(
-                                            "Codex turn {} completed without model metadata for session {}; dropping turn metrics",
-                                            p.turn.id,
-                                            session_id
-                                        );
-                                    }
-                                }
-                                current_turn_model = None;
-                                subagent_token_tracker.end_parent_turn();
-                            }
-                            let latest_usage_for_msg =
-                                if let codex_codes::ServerMessage::Notification(
-                                    codex_codes::Notification::TurnCompleted(p),
-                                ) = &msg
-                                {
-                                    latest_token_usage
-                                        .as_ref()
-                                        .filter(|(turn_id, _)| turn_id == &p.turn.id)
-                                        .map(|(_, usage)| usage)
-                                } else {
-                                    None
-                                };
-                            let generated = generated_media.normalize(&mut msg).await;
-                            let (ok, turn_ended) = if let Some(output) = generated {
-                                (event_tx.send(IoEvent::Classified(session_lib::AgentOutput::Visible(output))).is_ok(), false)
-                            } else {
-                                handle_codex_server_message(
-                                    msg,
-                                    &event_tx,
-                                    latest_usage_for_msg,
-                                    &mut classifier,
-                                )
-                            };
-                            if turn_ended {
-                                // Turn ended: `on_turn_ended` marks the state
-                                // idle and drains at most one queued prompt.
-                                if let Some((prompt, delivered, display_event, reasoning_effort)) =
-                                    state.on_turn_ended()
-                                {
-                                    turn_tracker
-                                        .start(Instant::now(), chrono::Utc::now());
-                                    let started = start_codex_turn(
-                                        &mut client,
-                                        &thread_id,
-                                        prompt,
-                                        display_event,
-                                        reasoning_effort,
-                                        delivered,
-                                        &event_tx,
-                                    )
-                                    .await;
-                                    state.set_turn_active(started);
-                                }
-                            }
-                            if !ok {
-                                break;
-                            }
-                        }
-                        Ok(None) => {
-                            let _ = event_tx.send(IoEvent::Exited { code: 0 });
-                            break;
-                        }
-                        Err(codex_codes::Error::Deserialization(parse_err)) => {
-                            // Newer codex CLI versions emit frames whose
-                            // typed param struct fails our bundled
-                            // codex-codes schema (e.g. #703 — missing
-                            // `callId` in 0.130 approval requests). The
-                            // frame is lost.
-                            //
-                            // If the lost frame was a server→client
-                            // request (`item/{commandExecution,fileChange}/requestApproval`),
-                            // codex is now blocked on a reply we cannot
-                            // send, because we never saw the request id.
-                            // Result: the turn never completes,
-                            // `turn_active` stays true, and subsequent user
-                            // prompts wait behind the blocked turn.
-                            //
-                            // We can't recover the lost reply. Interrupt
-                            // the turn so codex unblocks and emits
-                            // `turn/completed` (Interrupted), which flips
-                            // `turn_active` back to false through the
-                            // normal path. Surface a `turn.failed` event
-                            // + a portal message carrying the raw frame
-                            // for upstream bug reports.
-                            //
-                            // codex-codes 0.129.3 (SDK #134) replaced the
-                            // bare `Error::Json(serde_json::Error)` path
-                            // with a structured `Error::Deserialization(ParseError)`
-                            // that carries `raw_line`, `raw_json`, and
-                            // `method` — so we can render the offending
-                            // frame directly, no tracing-layer snooping.
-                            let codex_codes::ParseError {
-                                raw_line,
-                                raw_json,
-                                error_message,
-                                method,
-                            } = &parse_err;
-                            tracing::warn!(
-                                "Codex frame failed typed decode: {} (method={:?})",
-                                error_message,
-                                method
-                            );
-                            let event = TurnFailedEvent::new(format!(
-                                "Codex emitted a frame this client could not parse ({}). \
-                                 Interrupting the turn to recover \u{2014} please retry.",
-                                error_message
-                            ));
-                            let _ = event_tx.send(IoEvent::RawOutput(to_raw_output(&event)));
-
-                            let rendered = raw_json
-                                .as_ref()
-                                .and_then(|v| serde_json::to_string_pretty(v).ok())
-                                .unwrap_or_else(|| raw_line.clone());
-                            let portal_text = format!(
-                                "**Codex frame failed to decode** \u{2014} `{}`{}\n\n\
-                                 Paste the block below if reporting upstream \
-                                 ([`meawoppl/rust-code-agent-sdks`](https://github.com/meawoppl/rust-code-agent-sdks/issues)):\n\n\
-                                 ```json\n{}\n```",
-                                error_message,
-                                method.as_deref().map(|m| format!(" (`{}`)", m)).unwrap_or_default(),
-                                rendered
-                            );
-                            let _ = event_tx.send(IoEvent::RawOutput(
-                                shared::PortalMessage::text(portal_text).to_json(),
-                            ));
-
-                            let interrupt_params = TurnInterruptParams {
-                                thread_id: thread_id.clone(),
-                                turn_id: state
-                                    .current_turn_id()
-                                    .unwrap_or_default()
-                                    .to_string(),
-                            };
-                            if let Err(e) = client.turn_interrupt(&interrupt_params).await {
-                                tracing::error!(
-                                    "turn_interrupt after decode failure failed: {} \
-                                     \u{2014} forcing turn_active=false to unwedge",
-                                    e
-                                );
-                                state.set_turn_active(false);
-                            }
-                            continue;
-                        }
-                        Err(e) => {
-                            let _ = event_tx.send(IoEvent::Error(
-                                SessionError::CommunicationError(e.to_string()),
-                            ));
-                            break;
-                        }
-                    }
-                }
-                Some(cmd) = command_rx.recv() => {
-                    match cmd {
-                        IoCommand::Permission {
-                            request_id,
-                            decision,
-                        } => {
-                            let Some((rid, result)) = state.take_approval(&request_id, &decision) else { continue };
-                            if let Err(e) = client.respond(rid, &result).await {
-                                tracing::error!("Failed to send Codex approval: {}", e);
-                            }
-                        }
-                        IoCommand::UserInput {
-                            text,
-                            reasoning_effort,
-                            delivered,
-                            display_event,
-                        } => {
-                            if text.is_empty() {
-                                if let Some(delivered) = delivered {
-                                    let _ = delivered.send(Ok(()));
-                                }
-                            } else {
-                                match state.route_input() {
-                                    // Deliver mid-turn via `turn/steer` so the
-                                    // input joins the ACTIVE turn's pending-input
-                                    // queue (parity with claude, which steers
-                                    // natively through stdin, #1283). This does
-                                    // NOT start a new turn, so `turn_tracker` /
-                                    // `subagent_token_tracker` are untouched — the
-                                    // steered input belongs to the current turn's
-                                    // metrics.
-                                    InputRouting::Steer(turn_id) => {
-                                        match steer_codex_turn(
-                                            &mut client,
-                                            &thread_id,
-                                            &turn_id,
-                                            text.clone(),
-                                        )
-                                        .await
-                                        {
-                                            Ok(resp) => {
-                                                tracing::debug!(
-                                                    "Steered Codex input into active turn {} (steer reported turn {})",
-                                                    turn_id,
-                                                    resp.turn_id
-                                                );
-                                                // Mirror the fresh-input echo so
-                                                // the steered text still renders
-                                                // in the transcript, then resolve
-                                                // the delivery ack.
-                                                emit_user_input_display(
-                                                    &text,
-                                                    display_event,
-                                                    &event_tx,
-                                                );
-                                                if let Some(delivered) = delivered {
-                                                    let _ = delivered.send(Ok(()));
-                                                }
-                                            }
-                                            Err(e) => {
-                                                // Typed steer failure (NoActiveTurn
-                                                // / ExpectedTurnMismatch /
-                                                // ActiveTurnNotSteerable /
-                                                // EmptyInput) or transport error:
-                                                // fall back to the pre-steer queue
-                                                // behavior — byte-identical worst
-                                                // case. The queued input emits its
-                                                // display when it starts a turn at
-                                                // turn end.
-                                                tracing::debug!(
-                                                    "turn/steer into turn {} failed ({}); queueing for turn end ({} pending)",
-                                                    turn_id,
-                                                    e,
-                                                    state.queued_len() + 1
-                                                );
-                                                state.queue_prompt((
-                                                    text,
-                                                    delivered,
-                                                    display_event,
-                                                    reasoning_effort,
-                                                ));
-                                            }
-                                        }
-                                    }
-                                    // Turn active but no turn id observed yet
-                                    // (`StartTurn` can't occur here — turn_active
-                                    // is true): queue for the turn-end drain.
-                                    InputRouting::Queue | InputRouting::StartTurn => {
-                                        tracing::debug!(
-                                            "Codex input during active turn without a known turn id; queueing ({} pending)",
-                                            state.queued_len() + 1
-                                        );
-                                        state.queue_prompt((
-                                            text,
-                                            delivered,
-                                            display_event,
-                                            reasoning_effort,
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        IoCommand::Interrupt => {
-                            // Cancel the in-flight turn. `turn/interrupt` needs
-                            // both thread_id and turn_id; skip if we haven't seen
-                            // a `turn/started` yet (nothing to name/cancel).
-                            if let Some(turn_id) = state.current_turn_id() {
-                                let params = TurnInterruptParams {
-                                    thread_id: thread_id.clone(),
-                                    turn_id: turn_id.to_string(),
-                                };
-                                if let Err(e) = client.turn_interrupt(&params).await {
-                                    tracing::error!("Failed to interrupt Codex turn: {}", e);
-                                }
-                            }
-                        }
-                        IoCommand::Shutdown { completed } => {
-                            let _ = completed.send(());
-                            break;
-                        }
-                    }
-                }
-            }
-        } else {
-            if awaiting_initial_fork_input {
-                match command_rx.recv().await {
-                    Some(IoCommand::UserInput {
-                        text,
-                        reasoning_effort,
-                        delivered,
-                        display_event,
-                    }) => {
-                        if text.is_empty() {
-                            if let Some(delivered) = delivered {
-                                let _ = delivered.send(Ok(()));
-                            }
-                            continue;
-                        }
-                        awaiting_initial_fork_input = false;
-                        turn_tracker.start(Instant::now(), chrono::Utc::now());
-                        let started = start_codex_turn(
-                            &mut client,
-                            &thread_id,
-                            text,
-                            display_event,
-                            reasoning_effort,
-                            delivered,
-                            &event_tx,
-                        )
-                        .await;
-                        state.set_turn_active(started);
-                    }
-                    Some(IoCommand::Permission {
-                        request_id,
-                        decision,
-                    }) => {
-                        let Some((rid, result)) = state.take_approval(&request_id, &decision)
-                        else {
-                            continue;
-                        };
-                        if let Err(e) = client.respond(rid, &result).await {
-                            tracing::error!("Failed to send pre-fork-input Codex approval: {}", e);
-                        }
-                    }
-                    Some(IoCommand::Interrupt) => {
-                        // No active turn — nothing to interrupt.
-                    }
-                    Some(IoCommand::Shutdown { completed }) => {
-                        let _ = completed.send(());
-                        break;
-                    }
-                    None => {
-                        let _ = event_tx.send(IoEvent::Exited { code: 0 });
-                        break;
-                    }
-                }
-                continue;
-            }
-
-            // Keep draining app-server messages while idle. `turn/completed`
-            // ends the active state, but Codex may have already queued a final
-            // item/notice behind it. Waiting only on `command_rx` here strands
-            // that output until the next user prompt wakes the active loop.
-            tokio::select! {
-                result = client.next_message() => {
-                    match result {
-                        Ok(Some(mut msg)) => {
-                            if !crate::cost::is_parent_lifecycle(&msg, &thread_id) { continue; }
-                            if let Err(e) = settle_unsupported_request(&mut client, &msg).await {
-                                let _ = event_tx.send(IoEvent::Error(
-                                    SessionError::CommunicationError(e.to_string()),
-                                ));
-                                break;
-                            }
-                            match state.observe_approval(&mut client, &mut msg, config.managed_human_checkpoints, &event_tx).await {
-                                Ok(true) => {},
-                                Ok(false) => continue,
-                                Err(e) => { let _ = event_tx.send(IoEvent::Error(SessionError::CommunicationError(e.to_string()))); break; }
-                            }
-
-                            // An unsolicited turn start is not part of the
-                            // normal request/response flow, but accepting it
-                            // keeps the state machine honest if Codex emits one.
-                            if let ServerMessage::Notification(
-                                codex_codes::Notification::TurnStarted(p),
-                            ) = &msg
-                            {
-                                state.set_turn_active(true);
-                                state.set_turn_id(&p.turn.id);
-                            }
-
-                            let generated = generated_media.normalize(&mut msg).await;
-                            let (ok, turn_ended) = if let Some(output) = generated {
-                                (event_tx.send(IoEvent::Classified(session_lib::AgentOutput::Visible(output))).is_ok(), false)
-                            } else {
-                                handle_codex_server_message(msg, &event_tx, None, &mut classifier)
-                            };
-                            if turn_ended {
-                                state.set_turn_active(false);
-                                state.clear_turn_id();
-                            }
-                            if !ok {
-                                break;
-                            }
-                        }
-                        Ok(None) => {
-                            let _ = event_tx.send(IoEvent::Exited { code: 0 });
-                            break;
-                        }
-                        Err(codex_codes::Error::Deserialization(parse_err)) => {
-                            // There is no active turn to interrupt, but the
-                            // malformed late frame must still be visible and
-                            // must not stop us draining later valid frames.
-                            tracing::warn!(
-                                "Idle Codex frame failed typed decode: {} (method={:?})",
-                                parse_err.error_message,
-                                parse_err.method
-                            );
-                            let event = TurnFailedEvent::new(format!(
-                                "Codex emitted a late frame this client could not parse ({}).",
-                                parse_err.error_message
-                            ));
-                            let _ = event_tx.send(IoEvent::RawOutput(to_raw_output(&event)));
-                        }
-                        Err(e) => {
-                            let _ = event_tx.send(IoEvent::Error(
-                                SessionError::CommunicationError(e.to_string()),
-                            ));
-                            break;
-                        }
-                    }
-                }
-                cmd = command_rx.recv() => match cmd {
-                    Some(IoCommand::UserInput {
-                        text,
-                        reasoning_effort,
-                        delivered,
-                        display_event,
-                    }) => {
-                        if text.is_empty() {
-                            if let Some(delivered) = delivered {
-                                let _ = delivered.send(Ok(()));
-                            }
-                            continue;
-                        }
-                        turn_tracker.start(Instant::now(), chrono::Utc::now());
-                        let started = start_codex_turn(
-                            &mut client,
-                            &thread_id,
-                            text,
-                            display_event,
-                            reasoning_effort,
-                            delivered,
-                            &event_tx,
-                        )
-                        .await;
-                        state.set_turn_active(started);
-                    }
-                    Some(IoCommand::Permission {
-                        request_id,
-                        decision,
-                    }) => {
-                        let Some((rid, result)) = state.take_approval(&request_id, &decision) else { continue };
-                        if let Err(e) = client.respond(rid, &result).await {
-                            tracing::error!("Failed to send idle Codex approval: {}", e);
-                        }
-                    }
-                    Some(IoCommand::Interrupt) => {
-                        // No active turn — nothing to interrupt.
-                    }
-                    Some(IoCommand::Shutdown { completed }) => {
-                        let _ = completed.send(());
-                        break;
-                    }
-                    None => {
-                        let _ = event_tx.send(IoEvent::Exited { code: 0 });
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
-
-async fn start_codex_turn(
-    client: &mut CodexAsyncClient,
-    thread_id: &str,
-    prompt: String,
-    display_event: Option<Box<serde_json::Value>>,
-    reasoning_effort: Option<shared::ReasoningEffort>,
-    delivered: Option<DeliveryAck>,
-    event_tx: &mpsc::UnboundedSender<IoEvent>,
-) -> bool {
-    // Codex's app-server protocol doesn't echo user input, so synthesize the
-    // transcript entry before dispatching the turn. The agent always receives
-    // `prompt` (the agent-facing text); only the *display* differs.
-    emit_user_input_display(&prompt, display_event, event_tx);
-    start_codex_turn_request(
-        client,
+    let mut runtime = CodexIoRuntime {
+        session_id: config.session_id,
         thread_id,
-        prompt,
-        reasoning_effort,
-        delivered,
+        thread_model,
+        configured_model_fallback,
+        managed_human_checkpoints: config.managed_human_checkpoints,
+        client,
         event_tx,
-    )
-    .await
-}
-
-/// Emit the transcript display for a user input — the synthetic echo (plain
-/// input) or the inter-agent provenance card (`display_event`). Codex's
-/// app-server never echoes user input, so without this the frontend's
-/// optimistic-send pending entry would never clear. `<system-reminder>`
-/// wrappers (portal reminder injection) are suppressed so they don't render.
-///
-/// Shared by the fresh-turn (`start_codex_turn`) and mid-turn steer paths so
-/// steered input renders identically to a queued/fresh prompt.
-fn emit_user_input_display(
-    prompt: &str,
-    display_event: Option<Box<serde_json::Value>>,
-    event_tx: &mpsc::UnboundedSender<IoEvent>,
-) {
-    // Order matters: an explicit display event wins over the reminder-prefix
-    // suppression below. The session-start reminder rides along on the FIRST
-    // user input (see claude-session-lib's `fold_session_start_reminder`), so
-    // that prompt both starts with `<system-reminder>` and carries the user's
-    // own words as its display event — suppressing it here would delete the
-    // user's message from the transcript.
-    if display_event.is_none() && prompt.starts_with("<system-reminder>") {
-        return;
-    }
-    match display_event {
-        // Inter-agent message: emit the typed PortalContent::AgentMessage event
-        // verbatim so it renders as the provenance card (matching the claude
-        // echo-replacement path), not a raw "You" bubble.
-        Some(event) => {
-            let _ = event_tx.send(IoEvent::RawOutput(*event));
-        }
-        // Plain user input: synthesize a user echo in a shape that matches
-        // ClaudeOutput::User parse + the frontend's content-based pending-match.
-        None => {
-            let echo = UserEchoEvent::new(prompt.to_string());
-            let _ = event_tx.send(IoEvent::RawOutput(to_raw_output(&echo)));
-        }
-    }
-}
-
-/// Deliver `text` into the ACTIVE turn via `turn/steer`. The steered input
-/// joins the turn's pending-input queue and is incorporated at the next
-/// model-request boundary within the same turn — no new turn is started.
-///
-/// `expected_turn_id` must be the currently-running turn id: the app-server
-/// requires it (non-empty) and rejects a mismatch (`ExpectedTurnMismatch`) for
-/// race safety. Any error — typed steer failure (NoActiveTurn /
-/// ExpectedTurnMismatch / ActiveTurnNotSteerable / EmptyInput) or transport
-/// failure — is returned so the caller can fall back to queueing.
-///
-/// codex-codes 0.143.4 ships typed `TurnSteerParams` / `TurnSteerResponse` and
-/// the `turn/steer` method constant, but no dedicated `AsyncClient::turn_steer`
-/// wrapper, so we go through the public typed `request` escape hatch. This is
-/// fully typed on both ends (no JSON-poking); swap in a wrapper if the SDK adds
-/// one.
-async fn steer_codex_turn(
-    client: &mut CodexAsyncClient,
-    thread_id: &str,
-    expected_turn_id: &str,
-    text: String,
-) -> codex_codes::Result<codex_codes::TurnSteerResponse> {
-    let params = steer_params(thread_id, expected_turn_id, text);
-    client
-        .request(codex_codes::protocol::methods::TURN_STEER, &params)
-        .await
-}
-
-fn steer_params(thread_id: &str, expected_turn_id: &str, text: String) -> TurnSteerParams {
-    TurnSteerParams {
-        input: vec![UserInput::Text {
-            text,
-            text_elements: None,
-        }],
-        thread_id: thread_id.to_string(),
-        expected_turn_id: expected_turn_id.to_string(),
-        client_user_message_id: None,
-    }
-}
-
-async fn start_codex_turn_request(
-    client: &mut CodexAsyncClient,
-    thread_id: &str,
-    prompt: String,
-    reasoning_effort: Option<shared::ReasoningEffort>,
-    delivered: Option<DeliveryAck>,
-    event_tx: &mpsc::UnboundedSender<IoEvent>,
-) -> bool {
-    tracing::info!("Starting Codex turn with {} chars", prompt.len());
-
-    let turn_params = turn_start_params(thread_id, prompt, reasoning_effort);
-    match client.turn_start(&turn_params).await {
-        Ok(_) => {
-            if let Some(delivered) = delivered {
-                let _ = delivered.send(Ok(()));
-            }
-            true
-        }
-        Err(e) => {
-            let message = crate::cost::request_error(&e);
-            let event = TurnFailedEvent::new(message.clone());
-            let _ = event_tx.send(IoEvent::RawOutput(to_raw_output(&event)));
-            if let Some(delivered) = delivered {
-                let _ = delivered.send(Err(message.into()));
-            }
-            false
-        }
-    }
-}
-
-fn codex_reasoning_effort(effort: shared::ReasoningEffort) -> codex_codes::ReasoningEffort {
-    codex_codes::ReasoningEffort(effort.as_str().to_string())
-}
-
-fn turn_start_params(
-    thread_id: &str,
-    prompt: String,
-    reasoning_effort: Option<shared::ReasoningEffort>,
-) -> TurnStartParams {
-    TurnStartParams {
-        input: vec![UserInput::Text {
-            text: prompt,
-            text_elements: None,
-        }],
-        thread_id: thread_id.to_string(),
-        effort: reasoning_effort.map(codex_reasoning_effort),
-        ..TurnStartParams::default()
-    }
+        generated_media,
+        native_cost,
+        state: CodexIoState::default(),
+        classifier: crate::classifier::CodexClassifier::default(),
+        latest_token_usage: None,
+        turn_tracker: TurnTracker::new(config.session_id),
+        current_turn_usage: None,
+        current_turn_context_window: None,
+        current_turn_model: None,
+        subagent_token_tracker,
+        awaiting_initial_fork_input: !config.resume && config.fork_from_session_id.is_some(),
+    };
+    runtime.run(&mut command_rx).await;
 }
 
 /// The reply to a ChatGPT token refresh. Codex asks for one only when its
@@ -1561,761 +1461,11 @@ fn trailing_codex_model(args: &[String]) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-
-    fn pairs(kv: &[(&str, &str)]) -> Vec<(String, String)> {
-        kv.iter()
-            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-            .collect()
-    }
-
-    #[test]
-    fn portal_defaults_exclude_no_color() {
-        let out = with_portal_config_defaults(Vec::new());
-        assert_eq!(
-            out,
-            pairs(&[("shell_environment_policy.exclude", r#"["NO_COLOR"]"#)])
-        );
-    }
-
-    /// codex rejects `filters` alongside `exclude`, so appending our default
-    /// to a caller's policy would break the launch.
-    #[test]
-    fn a_caller_supplied_policy_is_left_alone() {
-        let given = pairs(&[(
-            "shell_environment_policy.filters",
-            r#"{NO_COLOR="exclude"}"#,
-        )]);
-        assert_eq!(with_portal_config_defaults(given.clone()), given);
-    }
-
-    use super::*;
-
-    fn strings(values: &[&str]) -> Vec<String> {
-        values.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn fork_params_keep_parent_thread_and_optional_turn_cut() {
-        let config = SessionConfig {
-            fork_from_session_id: Some(uuid::Uuid::from_u128(1)),
-            codex_fork_from_thread_id: Some("parent-thread".into()),
-            codex_fork_last_turn_id: Some("turn-7".into()),
-            claude_conversation_id: None,
-            claude_fork_from_conversation_id: None,
-            working_directory: "/tmp/fork-worktree".into(),
-            ..Default::default()
-        };
-        let params = codex_fork_params(&config).expect("fork params");
-        assert_eq!(params.thread_id, "parent-thread");
-        assert_eq!(params.last_turn_id.as_deref(), Some("turn-7"));
-        assert_eq!(params.cwd.as_deref(), Some("/tmp/fork-worktree"));
-        assert!(codex_fork_params(&SessionConfig::default()).is_none());
-
-        let resumed = SessionConfig {
-            resume: true,
-            ..config
-        };
-        assert!(codex_fork_params(&resumed).is_none());
-    }
-
-    /// Neutral `PermissionDecision` → Codex approval response. Ported from the
-    /// deleted `respond_permission` codex branch — approval is a coarse
-    /// accept/decline, so only `allow` matters.
-    #[test]
-    fn codex_approval_result_maps_allow_to_accept_decline() {
-        let accept = codex_approval_result(
-            &PermissionDecision {
-                allow: true,
-                ..Default::default()
-            },
-            CodexApprovalResponseKind::AcceptDecline,
-        );
-        assert_eq!(accept["decision"], serde_json::json!("accept"));
-
-        let decline = codex_approval_result(
-            &PermissionDecision {
-                allow: false,
-                reason: Some("nope".to_string()),
-                ..Default::default()
-            },
-            CodexApprovalResponseKind::AcceptDecline,
-        );
-        assert_eq!(decline["decision"], serde_json::json!("decline"));
-    }
-
-    #[test]
-    fn codex_approval_result_maps_exec_and_patch_to_approved_denied() {
-        let approve = PermissionDecision {
-            allow: true,
-            ..Default::default()
-        };
-        let deny = PermissionDecision {
-            allow: false,
-            ..Default::default()
-        };
-
-        let exec_approved =
-            codex_approval_result(&approve, CodexApprovalResponseKind::ExecApprovedDenied);
-        assert_eq!(exec_approved["decision"], serde_json::json!("approved"));
-        // Codex 0.143.5+ denies carry a rejection message:
-        // `{"decision":{"denied":{"rejection":...}}}`. With no user comment,
-        // `rejection_text` supplies the neutral default.
-        let exec_denied =
-            codex_approval_result(&deny, CodexApprovalResponseKind::ExecApprovedDenied);
-        assert_eq!(
-            exec_denied["decision"],
-            serde_json::json!({ "denied": { "rejection": "Denied by user" } })
-        );
-
-        let patch_approved = codex_approval_result(
-            &approve,
-            CodexApprovalResponseKind::ApplyPatchApprovedDenied,
-        );
-        assert_eq!(patch_approved["decision"], serde_json::json!("approved"));
-        let patch_denied =
-            codex_approval_result(&deny, CodexApprovalResponseKind::ApplyPatchApprovedDenied);
-        assert_eq!(
-            patch_denied["decision"],
-            serde_json::json!({ "denied": { "rejection": "Denied by user" } })
-        );
-
-        // A user's deny comment flows through as the rejection text.
-        let deny_with_reason = PermissionDecision {
-            allow: false,
-            reason: Some("looks unsafe".to_string()),
-            ..Default::default()
-        };
-        let exec_denied_reason = codex_approval_result(
-            &deny_with_reason,
-            CodexApprovalResponseKind::ExecApprovedDenied,
-        );
-        assert_eq!(
-            exec_denied_reason["decision"],
-            serde_json::json!({ "denied": { "rejection": "looks unsafe" } })
-        );
-    }
-
-    #[test]
-    fn approval_response_kind_distinguishes_codex_protocol_families() {
-        let exec_req: codex_codes::ExecCommandApprovalParams =
-            serde_json::from_value(serde_json::json!({
-                "callId": "c",
-                "conversationId": "cv",
-                "command": ["ls"],
-                "cwd": "/tmp"
-            }))
-            .unwrap();
-        let exec = ServerMessage::Request {
-            id: codex_codes::RequestId::Integer(7),
-            request: ServerRequest::ExecCommandApproval(exec_req),
-        };
-        assert_eq!(
-            approval_response_kind(&exec),
-            Some((
-                "7".to_string(),
-                CodexApprovalResponseKind::ExecApprovedDenied
-            ))
-        );
-
-        let cmd_req: codex_codes::CommandExecutionRequestApprovalParams =
-            serde_json::from_value(serde_json::json!({
-                "itemId": "i",
-                "command": "ls",
-                "cwd": "/tmp",
-                "startedAtMs": 0,
-                "threadId": "t",
-                "turnId": "tu"
-            }))
-            .unwrap();
-        let cmd = ServerMessage::Request {
-            id: codex_codes::RequestId::Integer(8),
-            request: ServerRequest::CmdExecApproval(cmd_req),
-        };
-        assert_eq!(
-            approval_response_kind(&cmd),
-            Some(("8".to_string(), CodexApprovalResponseKind::AcceptDecline))
-        );
-    }
-
-    #[test]
-    fn configured_codex_model_prefers_config_override() {
-        let overrides = vec![("model".to_string(), "gpt-5.4".to_string())];
-        let trailing = strings(&["--model", "gpt-5.3"]);
-
-        assert_eq!(
-            configured_codex_model(&overrides, &trailing).as_deref(),
-            Some("gpt-5.4")
-        );
-    }
-
-    #[test]
-    fn configured_codex_model_reads_long_flag() {
-        let overrides = Vec::new();
-        let trailing = strings(&["--model", "gpt-5.3-codex"]);
-
-        assert_eq!(
-            configured_codex_model(&overrides, &trailing).as_deref(),
-            Some("gpt-5.3-codex")
-        );
-    }
-
-    #[test]
-    fn configured_codex_model_reads_equals_flag() {
-        let overrides = Vec::new();
-        let trailing = strings(&["--model=gpt-5.3-codex-spark"]);
-
-        assert_eq!(
-            configured_codex_model(&overrides, &trailing).as_deref(),
-            Some("gpt-5.3-codex-spark")
-        );
-    }
-
-    #[test]
-    fn configured_codex_model_ignores_blank_values() {
-        let overrides = vec![("model".to_string(), " ".to_string())];
-        let trailing = strings(&["--model", ""]);
-
-        assert!(configured_codex_model(&overrides, &trailing).is_none());
-    }
-
-    #[test]
-    fn configured_codex_model_ignores_unknown_values() {
-        let overrides = vec![("model".to_string(), "unknown".to_string())];
-        let trailing = strings(&[]);
-
-        assert!(configured_codex_model(&overrides, &trailing).is_none());
-    }
-
-    #[test]
-    fn turn_start_params_omits_reasoning_effort_by_default() {
-        let params = turn_start_params("thread", "hello".to_string(), None);
-
-        assert!(params.effort.is_none());
-    }
-
-    #[test]
-    fn turn_start_params_maps_reasoning_effort() {
-        let params = turn_start_params(
-            "thread",
-            "hello".to_string(),
-            Some(shared::ReasoningEffort::Xhigh),
-        );
-
-        assert_eq!(params.effort.as_ref().map(|e| e.0.as_str()), Some("xhigh"));
-    }
-
-    fn usage(
-        total: i64,
-        input: i64,
-        cached: i64,
-        output: i64,
-        reasoning: i64,
-    ) -> codex_codes::TokenUsageBreakdown {
-        codex_codes::TokenUsageBreakdown {
-            input_tokens: input,
-            cached_input_tokens: cached,
-            cache_write_input_tokens: Some(0),
-            output_tokens: output,
-            reasoning_output_tokens: reasoning,
-            total_tokens: total,
-        }
-    }
-
-    #[test]
-    fn subagent_tracker_counts_child_thread_usage_during_parent_turn() {
-        let mut tracker = CodexSubagentTokenTracker::new("parent-thread".to_string());
-        tracker.observe_thread_started("child-thread", Some("parent-thread"));
-
-        tracker.start_parent_turn();
-        tracker.observe_token_usage("child-thread", "child-turn-1", &usage(37, 0, 0, 0, 0));
-        tracker.observe_token_usage("child-thread", "child-turn-2", &usage(11, 0, 0, 0, 0));
-
-        assert_eq!(tracker.take_current_turn_tokens(), 48);
-        tracker.end_parent_turn();
-    }
-
-    #[test]
-    fn subagent_tracker_uses_last_usage_per_child_turn() {
-        let mut tracker = CodexSubagentTokenTracker::new("parent-thread".to_string());
-        tracker.observe_thread_started("child-thread", Some("parent-thread"));
-
-        tracker.start_parent_turn();
-        tracker.observe_token_usage("child-thread", "child-turn", &usage(37, 0, 0, 0, 0));
-        tracker.observe_token_usage("child-thread", "child-turn", &usage(41, 0, 0, 0, 0));
-
-        assert_eq!(tracker.take_current_turn_tokens(), 41);
-    }
-
-    #[test]
-    fn subagent_tracker_ignores_parent_sibling_and_inactive_usage() {
-        let mut tracker = CodexSubagentTokenTracker::new("parent-thread".to_string());
-        tracker.observe_thread_started("child-thread", Some("parent-thread"));
-        tracker.observe_thread_started("sibling-thread", Some("other-parent"));
-
-        tracker.observe_token_usage("child-thread", "child-turn", &usage(100, 0, 0, 0, 0));
-        tracker.start_parent_turn();
-        tracker.observe_token_usage("parent-thread", "parent-turn", &usage(100, 0, 0, 0, 0));
-        tracker.observe_token_usage("sibling-thread", "sibling-turn", &usage(100, 0, 0, 0, 0));
-        tracker.observe_token_usage("unknown-thread", "unknown-turn", &usage(100, 0, 0, 0, 0));
-
-        assert_eq!(tracker.take_current_turn_tokens(), 0);
-    }
-
-    #[test]
-    fn subagent_tracker_resets_on_new_parent_turn() {
-        let mut tracker = CodexSubagentTokenTracker::new("parent-thread".to_string());
-        tracker.observe_thread_started("child-thread", Some("parent-thread"));
-
-        tracker.start_parent_turn();
-        tracker.observe_token_usage("child-thread", "child-turn", &usage(7, 0, 0, 0, 0));
-        assert_eq!(tracker.take_current_turn_tokens(), 7);
-        tracker.end_parent_turn();
-
-        tracker.start_parent_turn();
-        assert_eq!(tracker.take_current_turn_tokens(), 0);
-    }
-
-    #[test]
-    fn token_breakdown_total_falls_back_when_total_tokens_missing() {
-        assert_eq!(token_breakdown_total(&usage(0, 10, 3, 5, 2)), 20);
-    }
-
-    #[test]
-    fn route_user_input_starts_turn_when_idle() {
-        assert_eq!(route_user_input(false, None), InputRouting::StartTurn);
-        // A stale turn id with no active turn is still a fresh start.
-        assert_eq!(
-            route_user_input(false, Some("turn-1")),
-            InputRouting::StartTurn
-        );
-    }
-
-    #[test]
-    fn route_user_input_steers_active_turn_with_known_id() {
-        assert_eq!(
-            route_user_input(true, Some("turn-1")),
-            InputRouting::Steer("turn-1".to_string())
-        );
-    }
-
-    #[test]
-    fn route_user_input_queues_active_turn_without_known_id() {
-        // turn/started not yet observed → no expectedTurnId → can't steer.
-        assert_eq!(route_user_input(true, None), InputRouting::Queue);
-        // An empty turn id is unusable as expectedTurnId (required non-empty).
-        assert_eq!(route_user_input(true, Some("")), InputRouting::Queue);
-    }
-
-    fn queued_prompt(text: &str) -> QueuedPrompt {
-        (text.to_string(), None, None, None)
-    }
-
-    #[test]
-    fn state_route_input_mirrors_route_user_input() {
-        let mut state = CodexIoState::default();
-        // Idle → start.
-        assert_eq!(state.route_input(), InputRouting::StartTurn);
-        // Active but no observed turn id → queue.
-        state.set_turn_active(true);
-        assert_eq!(state.route_input(), InputRouting::Queue);
-        // Active with a known, non-empty turn id → steer.
-        state.set_turn_id("turn-1");
-        assert_eq!(
-            state.route_input(),
-            InputRouting::Steer("turn-1".to_string())
-        );
-        // Empty turn id is unusable as expectedTurnId → queue.
-        state.set_turn_id("");
-        assert_eq!(state.route_input(), InputRouting::Queue);
-    }
-
-    #[test]
-    fn state_clear_turn_id_forces_queue_until_next_turn_started() {
-        let mut state = CodexIoState::default();
-        state.set_turn_active(true);
-        state.set_turn_id("turn-1");
-        assert_eq!(
-            state.route_input(),
-            InputRouting::Steer("turn-1".to_string())
-        );
-        // turn/completed clears the id; a still-active follow-on turn with no
-        // observed id must queue rather than steer against a stale id.
-        state.clear_turn_id();
-        assert_eq!(state.current_turn_id(), None);
-        assert_eq!(state.route_input(), InputRouting::Queue);
-    }
-
-    #[test]
-    fn checkpoint_reuse_and_duplicate_answers_cannot_authorize_another_request() {
-        let mut state = CodexIoState::default();
-        let request = || {
-            ServerMessage::from_json_str(r#"{"id":"7","method":"item/commandExecution/requestApproval","params":{"threadId":"t","turnId":"u","itemId":"i","command":"test","cwd":"/tmp","kind":"humanCommand","startedAtMs":0}}"#).unwrap()
-        };
-        let mut first = request();
-        state.bind_approval(&mut first);
-        let old = state.pending_approval.as_ref().unwrap().0.clone();
-        let mut second = request();
-        state.bind_approval(&mut second);
-        let key = state.pending_approval.as_ref().unwrap().0.clone();
-        let legacy = PermissionDecision {
-            allow: true,
-            ..Default::default()
-        };
-        let human = PermissionDecision {
-            human_decision: Some(shared::HumanDecision::Allow),
-            ..legacy.clone()
-        };
-        assert!(state.take_approval(&old, &human).is_none());
-        assert!(state.take_approval(&key, &legacy).is_none());
-        let (native, response) = state.take_approval(&key, &human).unwrap();
-        assert_eq!(native, codex_codes::RequestId::String("7".into()));
-        assert_eq!(response["decision"], "accept");
-        assert!(state.take_approval(&key, &human).is_none());
-    }
-
-    #[test]
-    fn state_steer_failure_then_turn_end_drains_queue_exactly_once() {
-        // Reproduces the interleaving that was previously untestable: a turn is
-        // active, a `turn/steer` attempt fails so the input is queued, then the
-        // turn ends. The queued prompt must drain exactly once — and a second,
-        // still-queued prompt waits for the *next* turn end.
-        let mut state = CodexIoState::default();
-        state.set_turn_active(true);
-        state.set_turn_id("turn-1");
-
-        // Two steer attempts fail and fall back to the queue.
-        state.queue_prompt(queued_prompt("first"));
-        state.queue_prompt(queued_prompt("second"));
-        assert_eq!(state.queued_len(), 2);
-
-        // First turn end drains exactly one (FIFO) and marks idle.
-        let drained = state.on_turn_ended().expect("first prompt drains");
-        assert_eq!(drained.0, "first");
-        assert!(!state.turn_active());
-        assert_eq!(state.queued_len(), 1);
-
-        // The just-drained prompt starts a new turn; the second stays queued.
-        state.set_turn_active(true);
-        // A redundant turn-end (no new turn started meanwhile) must not
-        // double-drain: it hands back the one remaining prompt, once.
-        let drained = state.on_turn_ended().expect("second prompt drains");
-        assert_eq!(drained.0, "second");
-        assert_eq!(state.queued_len(), 0);
-
-        // Nothing left to drain.
-        state.set_turn_active(true);
-        assert!(state.on_turn_ended().is_none());
-        assert!(!state.turn_active());
-    }
-
-    #[test]
-    fn steer_params_sets_expected_turn_id_and_text() {
-        let params = steer_params("thread-1", "turn-7", "hello mid-turn".to_string());
-        assert_eq!(params.thread_id, "thread-1");
-        // expected_turn_id is the race-safety anchor — must be carried through.
-        assert_eq!(params.expected_turn_id, "turn-7");
-        assert!(params.client_user_message_id.is_none());
-        assert_eq!(params.input.len(), 1);
-        match &params.input[0] {
-            UserInput::Text { text, .. } => assert_eq!(text, "hello mid-turn"),
-            other => panic!("expected text input, got {other:?}"),
-        }
-    }
-}
+mod tests;
 
 /// `codex_io_task` against a fake app-server: a shell script standing in for
 /// the `codex` binary that answers the handshake, starts a thread and a turn,
 /// and asks for a ChatGPT token refresh while idle and mid-turn.
 #[cfg(all(test, unix))]
-mod token_refresh_tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-    use std::time::Duration;
-
-    /// A fake `codex` that logs every line Portal writes to it. In `close`
-    /// mode it exits right after asking for the idle refresh.
-    fn fake_codex(dir: &Path, mode: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        let log = dir.join("from-portal.log");
-        let script = dir.join("codex");
-        let body = format!(
-            r#"#!/bin/sh
-LOG='{log}'
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$LOG"
-  id=$(printf '%s' "$line" | sed -n 's/^{{"id":\([0-9][0-9]*\),"method":.*/\1/p')
-  method=$(printf '%s' "$line" | sed -n 's/^{{"id":[0-9]*,"method":"\([^"]*\)".*/\1/p')
-  [ -z "$id" ] && continue
-  case "$method" in
-    thread/resume)
-      printf '{{"id":%s,"error":{{"code":-32000,"message":"resume refused","data":{{"type":"modelProviderMismatch","modelProvider":"original","currentModelProvider":"current"}}}}}}\n' "$id" ;;
-    thread/start)
-      printf '{{"id":%s,"result":{{"approvalPolicy":"never","cwd":"/tmp","thread":{{"id":"thread-1"}}}}}}\n' "$id"
-      printf '{{"id":"refresh-idle","method":"account/chatgptAuthTokens/refresh","params":{{"reason":"unauthorized","previousAccountId":"acct-secret"}}}}\n'
-      if [ '{mode}' = checkpoint ]; then
-        printf '{{"id":"managed-id","method":"item/commandExecution/requestApproval","params":{{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","command":"test","cwd":"/tmp","kind":"humanCommand","startedAtMs":0}}}}\n'
-      fi
-      [ '{mode}' = close ] && exit 0 ;;
-    turn/start)
-      printf '{{"id":%s,"result":{{"turn":{{"id":"turn-1","status":"inProgress"}}}}}}\n' "$id"
-      printf '{{"id":"refresh-active","method":"account/chatgptAuthTokens/refresh","params":{{"reason":"unauthorized","previousAccountId":"acct-secret"}}}}\n' ;;
-    *)
-      printf '{{"id":%s,"result":{{}}}}\n' "$id" ;;
-  esac
-done
-"#,
-            log = log.display(),
-        );
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (script, log)
-    }
-
-    fn config(dir: &Path, codex: std::path::PathBuf) -> SessionConfig {
-        SessionConfig {
-            claude_path: Some(codex),
-            working_directory: dir.to_path_buf(),
-            ..Default::default()
-        }
-    }
-
-    /// Wait (bounded) for Portal's reply to the request `id`.
-    async fn reply_to(log: &Path, id: &str) -> String {
-        let needle = format!(r#""id":"{id}""#);
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let lines = std::fs::read_to_string(log).unwrap_or_default();
-                if let Some(line) = lines.lines().find(|l| l.contains(&needle)) {
-                    return line.to_string();
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("no reply to {id}"))
-    }
-
-    fn assert_refused(reply: &str) {
-        let reply: serde_json::Value = serde_json::from_str(reply).unwrap();
-        assert_eq!(reply["error"]["code"], -32000, "{reply}");
-        assert_eq!(reply["error"]["message"], TOKEN_REFRESH_UNSUPPORTED);
-        assert!(reply.get("result").is_none());
-    }
-
-    #[tokio::test]
-    async fn native_checkpoints_negotiate_and_accept_only_one_time_decisions() {
-        use shared::HumanDecision::{Allow, Cancel, Deny};
-        for (decision, expected) in [
-            (None, "cancel"),
-            (Some(Allow), "accept"),
-            (Some(Deny), "decline"),
-            (Some(Cancel), "cancel"),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let (binary, log) = fake_codex(dir.path(), "checkpoint");
-            let mut cfg = config(dir.path(), binary);
-            cfg.managed_human_checkpoints = decision.is_some();
-            let (tx, rx) = mpsc::unbounded_channel();
-            let (events, mut stream) = mpsc::unbounded_channel();
-            let task = tokio::spawn(codex_io_task(cfg, rx, events));
-            if let Some(choice) = decision {
-                let id = tokio::time::timeout(Duration::from_secs(20), async {
-                    loop {
-                        match stream.recv().await.expect("app-server exited") {
-                            IoEvent::Classified(session_lib::AgentOutput::PermissionRequest {
-                                request_id,
-                                ..
-                            }) => break request_id,
-                            IoEvent::Error(err) => panic!("app-server error: {err}"),
-                            _ => {}
-                        }
-                    }
-                })
-                .await
-                .expect("expected native checkpoint");
-                assert_ne!(id, "managed-id");
-                tx.send(IoCommand::Permission {
-                    request_id: id,
-                    decision: PermissionDecision {
-                        human_decision: Some(choice),
-                        allow: choice == Allow,
-                        ..Default::default()
-                    },
-                })
-                .unwrap();
-            }
-            let reply: serde_json::Value =
-                serde_json::from_str(&reply_to(&log, "managed-id").await).unwrap();
-            let result = reply["result"].as_object().expect("structured decision");
-            assert_eq!(result.len(), 1);
-            assert_eq!(result["decision"], expected);
-            let lines = std::fs::read_to_string(log).unwrap();
-            let init: serde_json::Value =
-                serde_json::from_str(lines.lines().next().unwrap()).unwrap();
-            let capabilities = &init["params"]["capabilities"];
-            assert_eq!(
-                capabilities["experimentalApi"].as_bool().unwrap_or(false),
-                decision.is_some()
-            );
-            assert_eq!(
-                capabilities["requiredHumanApproval"]
-                    .as_bool()
-                    .unwrap_or(false),
-                decision.is_some()
-            );
-            drop(tx);
-            task.await.unwrap();
-        }
-    }
-
-    #[tokio::test]
-    async fn first_launch_reconcile_without_mapping_remains_possible_and_explicit() {
-        let dir = tempfile::tempdir().unwrap();
-        let (codex, _) = fake_codex(dir.path(), "serve");
-        let mut config = config(dir.path(), codex);
-        config.resume = true;
-        let (_tx, command_rx) = mpsc::unbounded_channel();
-        let (event_tx, mut events) = mpsc::unbounded_channel();
-        let task = tokio::spawn(codex_io_task(config, command_rx, event_tx));
-        let mut explained = false;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while let Some(event) = events.recv().await {
-                match event {
-                    IoEvent::RawOutput(value)
-                        if value
-                            .to_string()
-                            .contains("No native Codex conversation mapping") =>
-                    {
-                        explained = true
-                    }
-                    IoEvent::CodexThreadId(_) => break,
-                    IoEvent::Error(error) => panic!("first launch failed: {error}"),
-                    _ => {}
-                }
-            }
-        })
-        .await
-        .unwrap();
-        assert!(explained);
-        task.abort();
-        let _ = task.await;
-    }
-
-    #[tokio::test]
-    async fn provider_resume_failure_is_visible_and_never_creates_a_fresh_thread() {
-        let dir = tempfile::tempdir().unwrap();
-        let (codex, log) = fake_codex(dir.path(), "serve");
-        let mut config = config(dir.path(), codex);
-        config.resume = true;
-        config.codex_thread_id = Some("original-thread".into());
-        config.codex_require_resume = false; // The ordinary path must be safe too.
-        let (_tx, command_rx) = mpsc::unbounded_channel();
-        let (event_tx, mut events) = mpsc::unbounded_channel();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            codex_io_task(config, command_rx, event_tx),
-        )
-        .await
-        .unwrap();
-        let mut errors = vec![];
-        while let Ok(event) = events.try_recv() {
-            if let IoEvent::Error(error) = event {
-                errors.push(error.to_string());
-            }
-        }
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("configured for current")
-                    && error.contains("No new conversation was created")),
-            "{errors:?}"
-        );
-        let requests = std::fs::read_to_string(log).unwrap();
-        assert!(requests.contains("thread/resume"));
-        assert!(!requests.contains("thread/start"));
-    }
-
-    #[tokio::test]
-    async fn token_refresh_is_refused_while_idle_and_mid_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let (codex, log) = fake_codex(dir.path(), "serve");
-        let (command_tx, command_rx) = mpsc::unbounded_channel();
-        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
-        let task = tokio::spawn(codex_io_task(
-            config(dir.path(), codex),
-            command_rx,
-            event_tx,
-        ));
-
-        assert_refused(&reply_to(&log, "refresh-idle").await);
-
-        command_tx
-            .send(IoCommand::UserInput {
-                text: "hello".into(),
-                reasoning_effort: None,
-                delivered: None,
-                display_event: None,
-            })
-            .unwrap();
-        assert_refused(&reply_to(&log, "refresh-active").await);
-
-        // One notice per refresh in the transcript, and no transport error:
-        // the session kept running.
-        let mut notices = 0;
-        let collect = |event: IoEvent, notices: &mut usize| match event {
-            IoEvent::Error(_) => panic!("transport error raised"),
-            IoEvent::Classified(session_lib::AgentOutput::Visible(v))
-                if v.to_string().contains("sign-in needs renewing") =>
-            {
-                *notices += 1
-            }
-            _ => {}
-        };
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while notices < 2 {
-                let event = event_rx.recv().await.expect("event stream open");
-                collect(event, &mut notices);
-            }
-        })
-        .await
-        .expect("a notice for each refresh");
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        while let Ok(event) = event_rx.try_recv() {
-            collect(event, &mut notices);
-        }
-        assert_eq!(notices, 2);
-
-        // Exactly one reply to each request, and neither the account id nor
-        // any token went back to Codex.
-        let sent = std::fs::read_to_string(&log).unwrap();
-        for id in ["refresh-idle", "refresh-active"] {
-            let needle = format!(r#""id":"{id}""#);
-            assert_eq!(
-                sent.lines().filter(|l| l.contains(&needle)).count(),
-                1,
-                "{id}"
-            );
-        }
-        assert!(!sent.contains("acct-secret"));
-        task.abort();
-    }
-
-    /// Codex goes away right after asking: whether the reply fails to write
-    /// or the read sees EOF first, the task ends within a bound.
-    #[tokio::test]
-    async fn a_closed_transport_after_a_refresh_ends_the_task() {
-        let dir = tempfile::tempdir().unwrap();
-        let (codex, _log) = fake_codex(dir.path(), "close");
-        let (_command_tx, command_rx) = mpsc::unbounded_channel();
-        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
-        tokio::time::timeout(
-            Duration::from_secs(20),
-            codex_io_task(config(dir.path(), codex), command_rx, event_tx),
-        )
-        .await
-        .expect("the I/O task ends once Codex is gone");
-        let ended = std::iter::from_fn(|| event_rx.try_recv().ok())
-            .any(|event| matches!(event, IoEvent::Error(_) | IoEvent::Exited { .. }));
-        assert!(ended, "the session hears that Codex is gone");
-    }
-}
+#[allow(clippy::unwrap_used)]
+mod token_refresh_tests;

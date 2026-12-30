@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod admin_subdomains;
+pub mod agent_attachments;
 pub mod agent_comms;
 pub mod attention;
 pub mod auth;
@@ -25,7 +26,8 @@ pub mod media_security;
 pub mod media_store;
 pub mod messages;
 pub mod mobile_links;
-pub mod peek_summary;
+pub use crate::provider::peek_summary;
+pub mod pebble;
 pub mod plugins;
 pub mod portal_connections;
 pub mod privacy;
@@ -41,6 +43,7 @@ pub mod session_imports;
 pub mod session_restore;
 pub mod session_spawn;
 pub mod sessions;
+pub(crate) mod shared_hosts;
 pub mod stt;
 pub mod turn_metrics;
 pub mod websocket;
@@ -56,3 +59,7 @@ pub mod secrets;
 pub(crate) mod session_stop;
 
 pub mod aperture;
+
+pub mod shared_dispatch;
+mod shared_dispatch_schedules;
+pub(crate) mod shared_host_deletion;

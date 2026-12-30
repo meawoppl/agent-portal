@@ -1,7 +1,3 @@
-// Ratchet for the workspace unwrap/expect deny (#1165 item 8): this crate
-// still has production unwrap/expect; remove this allow as it is cleaned.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
 //! Session Library (agent-agnostic core)
 //!
 //! Generic session-management primitives shared by all per-agent crates
@@ -59,5 +55,4 @@ pub use turn_tracker::{TurnOutcome, TurnTracker};
 
 // Re-export claude_codes types that appear in our public API. Per-agent
 // crates can either reach for these or import claude_codes directly.
-pub use claude_codes::io::PermissionSuggestion;
-pub use claude_codes::{ClaudeOutput, Permission};
+pub use claude_codes::ClaudeOutput;

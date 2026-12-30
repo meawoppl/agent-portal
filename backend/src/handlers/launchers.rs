@@ -40,10 +40,16 @@ pub async fn list_launchers(
         .collect();
     let all: Vec<Uuid> = running.iter().flatten().copied().collect();
     if !all.is_empty() {
-        let mut conn = app_state.conn()?;
-        let states = crate::handlers::session_activity::session_activity_states(
-            &app_state, &mut conn, &all,
-        )?;
+        let activity_state = app_state.clone();
+        let states = app_state
+            .with_db(move |conn| {
+                crate::handlers::session_activity::session_activity_states(
+                    &activity_state,
+                    conn,
+                    &all,
+                )
+            })
+            .await?;
         fill_active_counts(&mut launchers, &running, &states);
     }
     Ok(Json(launchers))
@@ -89,6 +95,11 @@ pub(crate) fn launch_owned_session(
     req: LaunchRequest,
     child: Option<super::session_spawn::ChildLaunch>,
 ) -> Result<LaunchResponse, AppError> {
+    if let Some(host) = req.launcher_id {
+        if super::shared_dispatch::is_shared_host(&mut *app_state.conn()?, host)? {
+            return super::shared_dispatch::launch(app_state, user_id, host, &req, child.as_ref());
+        }
+    }
     let launcher_id = resolve_launch_target(&app_state.session_manager, req.launcher_id, user_id)?;
     let (hostname, version) = app_state
         .session_manager
@@ -134,8 +145,8 @@ pub(crate) fn launch_owned_session(
 
     let request_id = child.as_ref().map_or_else(Uuid::new_v4, |c| c.request_id);
     let session_id = child.as_ref().map_or_else(Uuid::new_v4, |c| c.session_id);
-    let mut conn = app_state.conn()?;
-    let child_notice = conn.transaction::<_, AppError, _>(|conn| {
+    let mut child_notice = None;
+    let persist = |conn: &mut diesel::PgConnection| {
         create_desired_session(
             conn,
             DesiredSessionDraft {
@@ -156,12 +167,19 @@ pub(crate) fn launch_owned_session(
                 fork_create_worktree: false,
             },
         )?;
-        child
+        child_notice = child
             .as_ref()
             .map(|child| super::session_spawn::persist_child(conn, child))
-            .transpose()
-    })?;
-    drop(conn);
+            .transpose()?;
+        Ok(())
+    };
+    if let Some(group) = child.as_ref().and_then(|c| c.group.as_deref()) {
+        super::working_groups::spawn_group_worker(app_state, user_id, group, session_id, persist)?;
+    } else {
+        app_state
+            .conn()?
+            .transaction::<_, AppError, _>(|conn| persist(conn))?;
+    }
     if let (Some(child), Some(note)) = (&child, child_notice) {
         if let Err(e) = super::session_spawn::broadcast_notice(app_state, &child.parent, note) {
             tracing::warn!(
@@ -404,27 +422,13 @@ pub async fn fork_session(
 }
 
 fn apply_model_override(args: Vec<String>, agent_type: AgentType, model: String) -> Vec<String> {
-    let mut next = Vec::with_capacity(args.len() + 2);
-    let mut iter = args.into_iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--model"
-            || (arg == "-c"
-                && iter
-                    .as_slice()
-                    .first()
-                    .is_some_and(|value| value.starts_with("model=")))
-        {
-            let _ = iter.next();
-        } else {
-            next.push(arg);
-        }
-    }
-    match agent_type {
-        AgentType::Claude | AgentType::Antigravity => next.extend(["--model".to_string(), model]),
-        AgentType::Codex => next.extend(["-c".to_string(), format!("model={model}")]),
-        AgentType::Muse => {}
-    }
-    next
+    // Muse forks keep the source's launch model: drop any override.
+    let model = if agent_type == AgentType::Muse {
+        ""
+    } else {
+        model.as_str()
+    };
+    shared::model_args::with_model(agent_type, &args, model)
 }
 
 fn fork_child_notice(
