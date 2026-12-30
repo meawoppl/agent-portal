@@ -87,6 +87,41 @@ pub(super) fn advance_replay_watermark(watermark: &mut Option<String>, candidate
     }
 }
 
+/// Merge replayed rows into the transcript by their server timestamp.
+///
+/// A replay can carry rows older than the ones already shown: with no or a
+/// stale watermark the server replays up to the retention limit, oldest
+/// first, while hydration showed only the newest page. Appending them put
+/// old rows below the newest ones, and the positional render budget then
+/// kept the old block and dropped the real latest reply. Each replayed row
+/// now goes before the first timestamped row that is newer than it; rows at
+/// or after the newest shown row, and rows without a timestamp, are
+/// appended as before. `fresh` is in server order (oldest first).
+pub(super) fn merge_replay_by_time<T>(
+    buffer: &mut Vec<T>,
+    fresh: Vec<T>,
+    created_at: impl Fn(&T) -> Option<&str>,
+) {
+    let parse = |value: &str| {
+        chrono::DateTime::parse_from_rfc3339(&shared::time::normalize_iso_utc(value)).ok()
+    };
+    for row in fresh {
+        let Some(at) = created_at(&row).and_then(parse) else {
+            buffer.push(row);
+            continue;
+        };
+        let position = buffer
+            .iter()
+            .position(|kept| {
+                created_at(kept)
+                    .and_then(parse)
+                    .is_some_and(|kept| kept > at)
+            })
+            .unwrap_or(buffer.len());
+        buffer.insert(position, row);
+    }
+}
+
 /// Claude emits many bodyless cumulative thinking-token markers during one
 /// turn. They render as one compact chip and therefore cost nothing against
 /// the live DOM budget. The rule lives in `shared::render_budget` — the same
@@ -123,6 +158,63 @@ pub(super) fn sort_turn_metrics_by_start(metrics: &mut [TurnMetrics]) {
 
 #[cfg(test)]
 mod tests {
+    use super::merge_replay_by_time;
+
+    fn merged(buffer: &[(&str, Option<&str>)], fresh: &[(&str, Option<&str>)]) -> Vec<String> {
+        let mut buffer: Vec<(String, Option<String>)> = buffer
+            .iter()
+            .map(|(n, t)| (n.to_string(), t.map(str::to_string)))
+            .collect();
+        let fresh = fresh
+            .iter()
+            .map(|(n, t)| (n.to_string(), t.map(str::to_string)))
+            .collect();
+        merge_replay_by_time(&mut buffer, fresh, |(_, t)| t.as_deref());
+        buffer.into_iter().map(|(n, _)| n).collect()
+    }
+
+    #[test]
+    fn a_full_replay_leaves_the_newest_rows_last() {
+        // Hydration showed 09:45..10:48; the replay starts from 06:05.
+        let shown = [
+            ("wake-0945", Some("2026-12-30T17:45:16.000001")),
+            ("question-1048", Some("2026-12-30T18:48:41.000001")),
+            ("reply-1048", Some("2026-12-30T18:48:44.321587")),
+        ];
+        let replay = [
+            ("wake-0605", Some("2026-12-30T14:05:02.000001")),
+            ("wake-0625", Some("2026-12-30T14:25:02.000001")),
+        ];
+        assert_eq!(
+            merged(&shown, &replay),
+            [
+                "wake-0605",
+                "wake-0625",
+                "wake-0945",
+                "question-1048",
+                "reply-1048"
+            ]
+        );
+    }
+
+    #[test]
+    fn newer_and_untimed_rows_are_appended() {
+        let shown = [("a", Some("2026-12-30T18:00:00.000001"))];
+        let replay = [("b", Some("2026-12-30T18:00:01.000001")), ("local", None)];
+        assert_eq!(merged(&shown, &replay), ["a", "b", "local"]);
+    }
+
+    #[test]
+    fn a_late_row_lands_between_its_neighbours() {
+        let shown = [
+            ("a", Some("2026-12-30T18:00:00.000001")),
+            ("local-notice", None),
+            ("c", Some("2026-12-30T18:00:02.000001")),
+        ];
+        let replay = [("b", Some("2026-12-30T18:00:01.000001"))];
+        assert_eq!(merged(&shown, &replay), ["a", "local-notice", "b", "c"]);
+    }
+
     #[test]
     fn transcript_revision_moves_only_on_edit() {
         let mut transcript = super::Transcript::default();
