@@ -8,7 +8,7 @@ use uuid::Uuid;
 use wasm_bindgen_futures::spawn_local;
 use yew::Callback;
 
-use crate::components::message_renderer::RenderedMessage;
+use crate::components::renderers::message::RenderedMessage;
 
 use super::types::{PendingPermission, WsSender};
 

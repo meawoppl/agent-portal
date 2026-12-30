@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use uuid::Uuid;
 
-use crate::components::message_renderer::RenderedMessage;
+use crate::components::renderers::message::RenderedMessage;
 
 const REMEMBERED_ROWS: usize = 4096;
 
