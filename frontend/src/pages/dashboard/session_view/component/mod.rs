@@ -287,6 +287,11 @@ pub enum SessionViewMsg {
     /// changes, so the closure can dispatch on every scroll event without
     /// per-event re-renders.
     AutoscrollChanged(bool),
+    /// The transcript box or its newest messages changed size without the
+    /// user scrolling: the phone keyboard opened or closed, a hidden view
+    /// was shown again, or a reply finished laying out after it rendered.
+    /// Re-pin to the bottom if tailing; never stop tailing for it.
+    TranscriptResized,
     /// User clicked the "Jump to live" pill: resume tailing and scroll to bottom.
     JumpToLive,
     /// REST hydration of historical per-turn metrics finished (PR 2 of N).
@@ -354,6 +359,11 @@ pub struct SessionView {
     should_autoscroll: bool,
     #[allow(dead_code)]
     scroll_listener: Option<Closure<dyn Fn()>>,
+    /// Watches the transcript box and its newest messages for size changes
+    /// that no Yew render of this component follows (see `TranscriptResized`).
+    resize_observer: Option<web_sys::ResizeObserver>,
+    #[allow(dead_code)]
+    resize_callback: Option<Closure<dyn FnMut(js_sys::Array)>>,
     /// Dispatcher into the mounted `PermissionHandler`. Stored once at child
     /// `create` time via `PermissionDispatcherRegistered`; live permission
     /// frames off the wire are forwarded through it so this component holds
@@ -514,6 +524,8 @@ impl Component for SessionView {
             credential_prompt_host: NodeRef::default(),
             should_autoscroll: true,
             scroll_listener: None,
+            resize_observer: None,
+            resize_callback: None,
             permission_dispatcher: None,
             has_pending_permission: false,
             last_permission_request: None,
@@ -663,11 +675,19 @@ impl Component for SessionView {
             if first_render {
                 let element_clone = element.clone();
                 let link = ctx.link().clone();
-
+                // A scroll event also fires when the box itself changes height
+                // (the phone keyboard opening shrinks it), which leaves the
+                // view short of the bottom. That is not the user scrolling
+                // back, so it must re-pin rather than stop tailing.
+                let last_height = Rc::new(std::cell::Cell::new(element.client_height()));
                 let closure = Closure::new(move || {
                     let scroll_top = element_clone.scroll_top();
                     let scroll_height = element_clone.scroll_height();
                     let client_height = element_clone.client_height();
+                    if client_height != last_height.replace(client_height) {
+                        link.send_message(SessionViewMsg::TranscriptResized);
+                        return;
+                    }
                     let at_bottom = scroll_height - scroll_top - client_height < 50;
                     link.send_message(SessionViewMsg::AutoscrollChanged(at_bottom));
                 });
@@ -676,7 +696,20 @@ impl Component for SessionView {
                     .add_event_listener_with_callback("scroll", closure.as_ref().unchecked_ref());
 
                 self.scroll_listener = Some(closure);
+
+                let link = ctx.link().clone();
+                let callback = Closure::<dyn FnMut(js_sys::Array)>::new(move |_entries| {
+                    link.send_message(SessionViewMsg::TranscriptResized);
+                });
+                if let Ok(observer) =
+                    web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref())
+                {
+                    observer.observe(&element);
+                    self.resize_observer = Some(observer);
+                    self.resize_callback = Some(callback);
+                }
             }
+            self.observe_newest_messages(&element);
 
             self.follow_transcript_tail(&element);
         }
@@ -688,6 +721,9 @@ impl Component for SessionView {
 
     fn destroy(&mut self, _ctx: &Context<Self>) {
         self.socket_lifetime.close();
+        if let Some(observer) = self.resize_observer.take() {
+            observer.disconnect();
+        }
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
@@ -697,6 +733,23 @@ impl Component for SessionView {
 
 // Helper methods extracted from the main impl
 impl SessionView {
+    /// Watch the newest few messages, where a reply that is still laying out
+    /// lives. `observe` is idempotent, so re-observing on each render is cheap;
+    /// older messages have settled and are left alone.
+    fn observe_newest_messages(&self, element: &Element) {
+        const NEWEST: u32 = 3;
+        let Some(observer) = &self.resize_observer else {
+            return;
+        };
+        let children = element.children();
+        let count = children.length();
+        for index in count.saturating_sub(NEWEST)..count {
+            if let Some(child) = children.item(index) {
+                observer.observe(&child);
+            }
+        }
+    }
+
     fn follow_transcript_tail(&self, element: &Element) {
         if !self.should_autoscroll {
             return;
