@@ -148,6 +148,10 @@ pub fn delete_session_with_data(
 ) -> Result<usize, DeleteSessionError> {
     let deleted_messages = delete_session_rows(conn, session, record_costs)?;
     manager.forget_deleted_session(session.id);
+    manager.broadcast_to_user(
+        &session.user_id,
+        shared::ServerToClient::WorkingGroupsChanged,
+    );
     Ok(deleted_messages)
 }
 

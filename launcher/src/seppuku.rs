@@ -2,7 +2,7 @@
 //!
 //! There is deliberately no target argument: the session id is resolved from
 //! the environment injected into this agent process, then the normal backend
-//! stop lifecycle disconnects the proxy and asks its launcher to stop it.
+//! close lifecycle archives the session when configured and removes it.
 
 use anyhow::{Context, Result};
 
@@ -11,9 +11,9 @@ pub async fn run() -> Result<()> {
     let client = reqwest::Client::new();
     let session_id = crate::message::current_session_id(&client, &base, &token).await?;
 
-    println!("Terminating this portal session ({session_id})…");
+    println!("Closing this portal session ({session_id})…");
     let response = client
-        .post(format!("{base}/api/sessions/{session_id}/stop"))
+        .delete(format!("{base}/api/sessions/{session_id}"))
         .bearer_auth(token)
         .send()
         .await
@@ -25,6 +25,6 @@ pub async fn run() -> Result<()> {
         return Err(crate::message::backend_http_error(status, &body));
     }
 
-    println!("Session termination requested.");
+    println!("Session closed.");
     Ok(())
 }

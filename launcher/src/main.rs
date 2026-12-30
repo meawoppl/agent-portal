@@ -233,7 +233,7 @@ enum Command {
         #[command(subcommand)]
         action: PluginAction,
     },
-    /// Terminate the agent session this command is running inside.
+    /// Close this agent session, archiving its history when configured.
     Seppuku,
     /// Run exactly one session with a session-scoped credential, then exit.
     /// The entrypoint of a shared-host worker pod; not for interactive use.
