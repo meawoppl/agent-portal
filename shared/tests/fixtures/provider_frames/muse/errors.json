@@ -1,0 +1,128 @@
+[
+  {
+    "type": "muse_record",
+    "payload_type": "task.lifecycle.failed",
+    "stream_id": "927700c6-58c2-47f4-8295-ec3cd2ec8039",
+    "record_id": "018f0000-0000-7000-8000-00000000c386",
+    "causation_id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+    "sequence": 29,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000054,
+    "payload": {
+      "command_id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+      "event": {
+        "kind": "failed",
+        "reason": "environment failure: sandbox enforcement unavailable: embedded Linux sandbox helper check failed: status=exit status: 125 stdout= stderr=tbh-linux-sandbox: bubblewrap availability probe failed: status=exit status: 1 stdout= stderr=bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\nThe execution environment is broken: the command was never started and every later command will fail the same way. Do not retry and do not fabricate command output; report this environment failure.",
+        "task_id": "685f81cd-984d-4f1f-a13a-08e9b1665086"
+      },
+      "kind": "task_lifecycle",
+      "run_stream": {
+        "id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+        "kind": "run"
+      },
+      "task_id": "685f81cd-984d-4f1f-a13a-08e9b1665086",
+      "task_stream": {
+        "id": "685f81cd-984d-4f1f-a13a-08e9b1665086",
+        "kind": "task"
+      }
+    }
+  },
+  {
+    "type": "muse_record",
+    "payload_type": "task.lifecycle.rejected",
+    "stream_id": "927700c6-58c2-47f4-8295-ec3cd2ec8039",
+    "record_id": "018f0000-0000-7000-8000-00000000c398",
+    "causation_id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+    "sequence": 38,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000072,
+    "payload": {
+      "command_id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+      "event": {
+        "kind": "rejected",
+        "reason": "skip_if_running",
+        "task_id": "33776097-e7b2-427c-b250-d140e941422d"
+      },
+      "kind": "task_lifecycle",
+      "run_stream": {
+        "id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+        "kind": "run"
+      },
+      "task_id": "33776097-e7b2-427c-b250-d140e941422d",
+      "task_stream": {
+        "id": "33776097-e7b2-427c-b250-d140e941422d",
+        "kind": "task"
+      }
+    }
+  },
+  {
+    "type": "muse_record",
+    "payload_type": "task.lifecycle.cancelled",
+    "stream_id": "4129220b-75b8-4ac1-9be1-19d42ecebf6e",
+    "record_id": "018f0000-0000-7000-8000-00000000c400",
+    "causation_id": "63a61abc-2c10-40dd-ab6d-ef00d48a5a29",
+    "sequence": 90,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000176,
+    "payload": {
+      "command_id": "63a61abc-2c10-40dd-ab6d-ef00d48a5a29",
+      "event": {
+        "kind": "cancelled",
+        "reason": "main run completed",
+        "task_id": "51fc745c-7364-45e9-b2d2-d7722d627321"
+      },
+      "kind": "task_lifecycle",
+      "run_stream": {
+        "id": "63a61abc-2c10-40dd-ab6d-ef00d48a5a29",
+        "kind": "run"
+      },
+      "task_id": "51fc745c-7364-45e9-b2d2-d7722d627321",
+      "task_stream": {
+        "id": "51fc745c-7364-45e9-b2d2-d7722d627321",
+        "kind": "task"
+      }
+    }
+  },
+  {
+    "muse_call_counts": {
+      "calls": 1,
+      "completed_calls": 0,
+      "failed_calls": 1,
+      "cancelled_calls": 0
+    },
+    "type": "muse_record",
+    "payload_type": "run.terminal.failed",
+    "stream_id": "927700c6-58c2-47f4-8295-ec3cd2ec8039",
+    "record_id": "018f0000-0000-7000-8000-00000000c422",
+    "causation_id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+    "sequence": 108,
+    "durability": "durable",
+    "record_type": "event",
+    "recorded_at": 1780531400000210,
+    "payload": {
+      "command_id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+      "kind": "run_terminal",
+      "reason": "provider request failed",
+      "run_stream": {
+        "id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+        "kind": "run"
+      },
+      "terminal": "failed"
+    }
+  },
+  {
+    "type": "muse_decode_error",
+    "payload_type": "run.output.delta",
+    "error": "invalid type: integer `7`, expected struct StreamRef",
+    "raw": {
+      "command_id": "9c3ab67b-d2fd-44df-b343-7f8615af1bfd",
+      "kind": "run_output_delta",
+      "run_stream": 7
+    },
+    "stream_id": "927700c6-58c2-47f4-8295-ec3cd2ec8039",
+    "record_id": "018f0000-0000-7000-8000-00000000c39a"
+  }
+]

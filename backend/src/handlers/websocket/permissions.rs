@@ -5,8 +5,15 @@ use shared::{ServerToClient, ServerToProxy};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+/// Permission request fields forwarded from a proxy.
+pub struct PermissionRequestPayload {
+    pub request_id: String,
+    pub tool_name: String,
+    pub input: serde_json::Value,
+    pub permission_suggestions: Vec<shared::PermissionSuggestion>,
+}
+
 /// Store a permission request in the database and forward it to web clients.
-#[allow(clippy::too_many_arguments)]
 pub fn handle_permission_request(
     session_manager: &SessionManager,
     key: &SessionId,
@@ -14,11 +21,14 @@ pub fn handle_permission_request(
     socket: u64,
     db_pool: &DbPool,
     notifications: &crate::push::NotificationSender,
-    request_id: String,
-    tool_name: String,
-    input: serde_json::Value,
-    permission_suggestions: Vec<shared::PermissionSuggestion>,
+    request: PermissionRequestPayload,
 ) {
+    let PermissionRequestPayload {
+        request_id,
+        tool_name,
+        input,
+        permission_suggestions,
+    } = request;
     use crate::schema::pending_permission_requests as pending;
     let Ok(mut conn) = db_pool.get() else {
         error!(
@@ -28,9 +38,9 @@ pub fn handle_permission_request(
         return;
     };
     let checkpoint = Uuid::new_v4();
-    // Treat even an incomplete humanCommand envelope as managed. A decode
-    // failure must never move a checkpoint onto the ordinary approval path.
-    let managed = input.get("kind").and_then(|v| v.as_str()) == Some("humanCommand");
+    // Same rule the browser uses to pick a managed response, so the pending
+    // row and the answer it receives can never disagree.
+    let managed = shared::requires_fresh_human_decision(&input);
     let snippet = permission_input_snippet(&input);
     let push_tool = tool_name.clone();
     let published = session_manager.with_permission_proxy(key, Some(socket), |proxy| {
@@ -495,7 +505,7 @@ mod db_tests {
         let mut conn = pool.get().unwrap();
         let actor = insert_user(&mut conn, "managed-checkpoint");
         let session = insert_session(&mut conn, actor.id, "human-command");
-        let key = SessionId::new(session.id.to_string());
+        let key = SessionId::from(session.id);
         let manager = SessionManager::new();
         let notifications = crate::push::channel().0;
         let issue = |socket| {
@@ -506,10 +516,12 @@ mod db_tests {
                 socket,
                 &pool,
                 &notifications,
-                "same-native-id".into(),
-                "Bash".into(),
-                serde_json::json!({"kind":"humanCommand"}),
-                vec![],
+                PermissionRequestPayload {
+                    request_id: "same-native-id".into(),
+                    tool_name: "Bash".into(),
+                    input: serde_json::json!({"kind":"humanCommand"}),
+                    permission_suggestions: vec![],
+                },
             );
             pending::table
                 .filter(pending::session_id.eq(session.id))
@@ -534,11 +546,7 @@ mod db_tests {
         let register = || {
             let (tx, rx) = conn_channel(8);
             (
-                manager.register_session(
-                    key.clone(),
-                    tx,
-                    tokio_util::sync::CancellationToken::new(),
-                ),
+                manager.register_session(key, tx, tokio_util::sync::CancellationToken::new()),
                 rx,
             )
         };
@@ -641,13 +649,10 @@ mod db_tests {
         let manager = SessionManager::new();
         let mut fixtures = Vec::new();
         for session_id in [session.id, other.id] {
-            let key = SessionId::new(session_id.to_string());
+            let key = SessionId::from(session_id);
             let (proxy, _rx) = super::super::session_manager::conn_channel(16);
-            let socket = manager.register_session(
-                key.clone(),
-                proxy,
-                tokio_util::sync::CancellationToken::new(),
-            );
+            let socket =
+                manager.register_session(key, proxy, tokio_util::sync::CancellationToken::new());
             let generation = manager
                 .with_permission_proxy(&key, Some(socket), |p| p.permission_generation)
                 .unwrap();
@@ -669,7 +674,7 @@ mod db_tests {
         }
         let (key, socket, checkpoint) = &fixtures[0];
         let (tx, mut rx) = super::super::session_manager::conn_channel(16);
-        manager.add_web_client(key.clone(), tx.clone());
+        manager.add_web_client(*key, tx.clone());
         handle_permission_cancelled(&manager, key, session.id, *socket, &pool, "older".into());
         assert!(rx.try_recv().is_err());
         replay_pending_permission(&manager, key, &pool, session.id, &tx);

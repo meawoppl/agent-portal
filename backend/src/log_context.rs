@@ -32,6 +32,13 @@ pub(crate) async fn with_request_peer<T>(
     REQUEST_PEER_IP.scope(request_peer, run).await
 }
 
+pub(crate) fn with_request_peer_sync<T>(
+    request_peer: Option<std::net::IpAddr>,
+    run: impl FnOnce() -> T,
+) -> T {
+    REQUEST_PEER_IP.sync_scope(request_peer, run)
+}
+
 /// Bound user-controlled labels and prevent multiline log injection.
 pub fn label(value: &str) -> String {
     value

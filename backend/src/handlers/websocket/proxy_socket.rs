@@ -3,18 +3,103 @@ use super::message_handlers::{
     handle_agent_output, replay_forward_opens_from_db, replay_pending_inputs_from_db,
     AgentOutputContext, AgentOutputFrame,
 };
-use super::permissions::{handle_permission_cancelled, handle_permission_request};
-use super::registration::{register_or_update_session, RegistrationParams};
+use super::permissions::{
+    handle_permission_cancelled, handle_permission_request, PermissionRequestPayload,
+};
+use super::registration::{
+    register_or_update_session, register_or_update_with_conn, RegistrationParams,
+    RegistrationResult,
+};
 use super::turn_metrics::handle_turn_metrics_report;
 use super::{ProxySender, SessionId, SessionManager};
 use crate::AppState;
 use axum::extract::ws::WebSocket;
 use diesel::prelude::*;
-use shared::{ProxyToServer, ServerToClient, ServerToProxy, SessionEndpoint, SessionStatus};
+use shared::{ProxyToServer, ServerToClient, ServerToProxy, SessionEndpoint};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use tracing::{error, info, warn};
 use uuid::Uuid;
+
+use crate::db::session_lifecycle::lock_proxy_lifecycle;
+
+fn mark_proxy_disconnected(
+    conn: &mut diesel::PgConnection,
+    session_id: Uuid,
+) -> QueryResult<Option<String>> {
+    crate::db::session_lifecycle::disconnect_if_active(conn, session_id)
+}
+
+/// Hold the shared-host lifecycle lock from final authorization through publication.
+/// A committed stop either makes this token invalid or observes the published socket.
+fn register_worker_socket(
+    state: &AppState,
+    params: &RegistrationParams<'_>,
+    tx: &ProxySender,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> (RegistrationResult, Option<u64>) {
+    use crate::errors::AppError;
+    use crate::schema::shared_host_sessions as workers;
+
+    let id = params.claude_session_id;
+    let mut published = None;
+    let result = (|| {
+        let mut conn = state.conn()?;
+        // Unauthenticated requests do not acquire another computer's lifecycle lock.
+        let bearer = params.auth_token.ok_or(AppError::Unauthorized)?;
+        crate::handlers::proxy_tokens::verify_worker(&mut conn, bearer, id)?;
+        conn.transaction::<_, AppError, _>(|conn| {
+            if !crate::handlers::shared_dispatch::lock_host_for_session(conn, id)? {
+                return Err(AppError::Unauthorized);
+            }
+            workers::table
+                .find(id)
+                .select(workers::session_id)
+                .for_update()
+                .first::<Uuid>(conn)
+                .optional()?
+                .ok_or(AppError::Unauthorized)?;
+            let result = register_or_update_with_conn(state, conn, params);
+            if result.success {
+                published = Some(state.session_manager.register_session(
+                    id.into(),
+                    tx.clone(),
+                    cancel.clone(),
+                ));
+            }
+            Ok(result)
+        })
+    })();
+    match result {
+        Ok(result) => (result, published),
+        Err(err) => {
+            if let Some(generation) = published {
+                state
+                    .session_manager
+                    .unregister_session(&id, Some(generation));
+                cancel.cancel();
+            }
+            let retryable = !matches!(err, AppError::Unauthorized);
+            (
+                RegistrationResult {
+                    success: false,
+                    session_id: None,
+                    owner_id: None,
+                    error: Some(
+                        if retryable {
+                            "Worker registration temporarily unavailable"
+                        } else {
+                            "Authentication failed - please re-authenticate"
+                        }
+                        .into(),
+                    ),
+                    retryable,
+                },
+                None,
+            )
+        }
+    }
+}
 
 #[tracing::instrument(
     skip_all,
@@ -60,41 +145,53 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
             if let ServerToProxy::SequencedInput { session_id, .. } = &msg {
                 bound_session = Some(*session_id);
             }
-            if let ServerToProxy::AgentInput { content, .. }
-            | ServerToProxy::SequencedInput { content, .. } = &mut msg
-            {
-                let sanitized = (|| -> Result<(), crate::errors::AppError> {
-                    use diesel::prelude::*;
-                    let mut conn = writer_pool.try_get().ok_or(
-                        crate::errors::AppError::ServiceUnavailable(
-                            "Input redaction is busy; reconnect shortly",
-                        ),
-                    )?;
-                    let rules = if let Some(session) = bound_session {
-                        let owner = crate::schema::sessions::table
-                            .find(session)
-                            .select(crate::schema::sessions::user_id)
-                            .first::<Uuid>(&mut conn)?;
-                        crate::secrets::redaction::snapshot_for_user(&mut conn, owner)?
-                    } else {
-                        let rules = crate::secrets::redaction::snapshot(&mut conn)?;
-                        if !rules.is_empty() {
-                            return Err(crate::errors::AppError::ServiceUnavailable(
-                                "Input awaits verified session redaction",
-                            ));
+            if matches!(
+                msg,
+                ServerToProxy::AgentInput { .. } | ServerToProxy::SequencedInput { .. }
+            ) {
+                let pool = writer_pool.clone();
+                let sanitized = writer_pool
+                    .run_db_work(move || -> Result<_, crate::errors::AppError> {
+                        if let ServerToProxy::AgentInput { content, .. }
+                        | ServerToProxy::SequencedInput { content, .. } = &mut msg
+                        {
+                            use diesel::prelude::*;
+                            let mut conn = pool.try_get().ok_or(
+                                crate::errors::AppError::ServiceUnavailable(
+                                    "Input redaction is busy; reconnect shortly",
+                                ),
+                            )?;
+                            let rules = if let Some(session) = bound_session {
+                                let owner = crate::schema::sessions::table
+                                    .find(session)
+                                    .select(crate::schema::sessions::user_id)
+                                    .first::<Uuid>(&mut conn)?;
+                                crate::secrets::redaction::snapshot_for_user(&mut conn, owner)?
+                            } else {
+                                let rules = crate::secrets::redaction::snapshot(&mut conn)?;
+                                if !rules.is_empty() {
+                                    return Err(crate::errors::AppError::ServiceUnavailable(
+                                        "Input awaits verified session redaction",
+                                    ));
+                                }
+                                rules
+                            };
+                            rules.redact_agent_json(content);
                         }
-                        rules
-                    };
-                    rules.redact_agent_json(content);
-                    Ok(())
-                })();
-                if sanitized.is_err() {
-                    let _ = writer_reason.set("redaction_unavailable");
-                    warn!(
-                        "{}: proxy input held until current rules are available",
-                        crate::markers::SECRET_REDACTION_FAILED
-                    );
-                    break;
+                        Ok(msg)
+                    })
+                    .await;
+                match sanitized {
+                    Ok(Ok(safe)) if !writer_cancel.is_cancelled() => msg = safe,
+                    Ok(Ok(_)) => break,
+                    _ => {
+                        let _ = writer_reason.set("redaction_unavailable");
+                        warn!(
+                            "{}: proxy input held until current rules are available",
+                            crate::markers::SECRET_REDACTION_FAILED
+                        );
+                        break;
+                    }
                 }
             }
             if ws_sender.send(msg).await.is_err() {
@@ -123,23 +220,56 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
                 if let Some(key) = session_key.as_ref() {
                     session_manager.touch_session(key);
                 }
-                let ctx = ProxyCtx {
-                    app_state: &app_state,
-                    session_manager: &session_manager,
-                    db_pool: &db_pool,
-                    tx: &tx,
-                    cancel: &cancel,
-                };
-                let flow = super::run_blocking(|| {
-                    handle_proxy_message(
+                // Tunnel frames and live status do not touch PostgreSQL.
+                let needs_db = !matches!(
+                    &proxy_msg,
+                    ProxyToServer::Heartbeat
+                        | ProxyToServer::Ephemeral { .. }
+                        | ProxyToServer::ToolProgress { .. }
+                        | ProxyToServer::SessionStatus { .. }
+                        | ProxyToServer::FileDownloadResponse(_)
+                        | ProxyToServer::FileUploadResult(_)
+                        | ProxyToServer::ForwardStatus(_)
+                        | ProxyToServer::TunnelOpened(_)
+                        | ProxyToServer::TunnelRefused(_)
+                        | ProxyToServer::TunnelData(_)
+                        | ProxyToServer::TunnelWindow(_)
+                        | ProxyToServer::TunnelClose(_)
+                );
+                let state = app_state.clone();
+                let sender = tx.clone();
+                let cancellation = cancel.clone();
+                let work = move || {
+                    let ctx = ProxyCtx {
+                        app_state: &state,
+                        session_manager: &state.session_manager,
+                        db_pool: &state.db_pool,
+                        tx: &sender,
+                        cancel: &cancellation,
+                    };
+                    let (mut key, mut id, mut generation, mut owner) =
+                        (session_key, db_session_id, connection_gen, owner_id);
+                    let flow = handle_proxy_message(
                         proxy_msg,
                         ctx,
-                        &mut session_key,
-                        &mut db_session_id,
-                        &mut connection_gen,
-                        &mut owner_id,
-                    )
-                });
+                        &mut key,
+                        &mut id,
+                        &mut generation,
+                        &mut owner,
+                    );
+                    (flow, key, id, generation, owner)
+                };
+                let result = if needs_db {
+                    db_pool.run_db_work(work).await
+                } else {
+                    Ok(work())
+                };
+                let Ok((flow, key, id, generation, owner)) = result else {
+                    lifetime.reason = "database_worker_failed";
+                    break;
+                };
+                (session_key, db_session_id, connection_gen, owner_id) =
+                    (key, id, generation, owner);
                 lifetime.session_id = db_session_id;
                 if flow.is_break() {
                     lifetime.reason = "registration_rejected";
@@ -158,15 +288,6 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
         }
     }
 
-    // Cleanup — only if no newer connection has taken over this session.
-    // A reconnecting proxy may have already registered a new connection,
-    // in which case our generation will be stale and we must skip cleanup
-    // to avoid overwriting the new connection's state.
-    let is_stale = session_key
-        .as_ref()
-        .zip(connection_gen)
-        .is_some_and(|(key, gen)| !session_manager.is_current_connection(key, gen));
-
     // Close any port-forward tunnel streams opened on THIS connection before
     // awaiting send_task below: their relay tasks each hold a clone of `tx`,
     // so a stalled relay would otherwise keep the channel open and hang the
@@ -184,37 +305,25 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
         session_manager.close_data_plane_for_connection(key, gen);
     }
 
-    // Disconnect bookkeeping is synchronous DB work; see `run_blocking`.
-    super::run_blocking(|| {
-        if !is_stale {
-            if let Some(session_id) = db_session_id {
-                match db_pool.get() {
-                    Ok(mut conn) => {
-                        use crate::schema::sessions;
-                        // Read the prior status + name first so we only push on a
-                        // genuine active → disconnected drop (never a user-requested
-                        // stop, which is already Inactive) — mobile-apps plan §8.1.
-                        let prior: Option<(String, String)> = sessions::table
-                            .find(session_id)
-                            .select((sessions::status, sessions::session_name))
-                            .first::<(String, String)>(&mut conn)
-                            .ok();
-                        let updated = diesel::update(sessions::table.find(session_id))
-                            .set(sessions::status.eq(SessionStatus::Disconnected.as_str()))
-                            .execute(&mut conn);
-                        // The disconnected status is committed now, so every
-                        // member's refetch (the owner's included) reads it. The
-                        // launcher's own exit report can arrive before this.
-                        if matches!(updated, Ok(1)) {
-                            super::member_status::notify_members_not_running(
-                                &session_manager,
-                                &mut conn,
-                                session_id,
-                                None,
-                            );
-                        }
-                        if let Some((status, session_name)) = prior {
-                            if status == SessionStatus::Active.as_str() {
+    let cleanup_pool = db_pool.clone();
+    let cleanup = cleanup_pool
+        .run_db_work(move || {
+            let _lifecycle = session_key.as_deref().map(lock_proxy_lifecycle);
+            let is_stale = session_key
+                .as_ref()
+                .zip(connection_gen)
+                .is_some_and(|(key, gen)| !session_manager.is_current_connection(key, gen));
+            if !is_stale {
+                if let Some(session_id) = db_session_id {
+                    match db_pool.get() {
+                        Ok(mut conn) => match mark_proxy_disconnected(&mut conn, session_id) {
+                            Ok(Some(session_name)) => {
+                                super::member_status::notify_members_not_running(
+                                    &session_manager,
+                                    &mut conn,
+                                    session_id,
+                                    None,
+                                );
                                 app_state.notifications.emit(
                                     crate::push::NotificationEvent::SessionDisconnected {
                                         session_id,
@@ -222,38 +331,49 @@ pub async fn handle_session_socket(socket: WebSocket, app_state: Arc<AppState>) 
                                     },
                                 );
                             }
-                        }
-                    }
-                    Err(e) => {
-                        error!(
+                            Ok(None) => {}
+                            Err(e) => error!(
+                                "Failed to persist proxy disconnect for session {session_id}: {e}"
+                            ),
+                        },
+                        Err(e) => {
+                            error!(
                             "Failed to get database connection for session disconnect cleanup: {}",
                             e
                         );
+                        }
+                    }
+
+                    // With the proxy gone there is no tunnel path, so any cached
+                    // port-health verdict is meaningless — drop it and nudge chips
+                    // back to neutral. The reconnect's replayed `ForwardOpen` probe
+                    // re-seeds a fresh verdict (None → Some broadcasts again).
+                    if session_manager
+                        .forwards
+                        .forget_forward_health_for_session(session_id)
+                        > 0
+                    {
+                        if let Some(key) = session_key.as_ref() {
+                            session_manager.broadcast_to_web_clients(
+                                key,
+                                ServerToClient::ForwardsChanged {
+                                    session_id,
+                                    open_preview: false,
+                                },
+                            );
+                        }
                     }
                 }
 
-                // With the proxy gone there is no tunnel path, so any cached
-                // port-health verdict is meaningless — drop it and nudge chips
-                // back to neutral. The reconnect's replayed `ForwardOpen` probe
-                // re-seeds a fresh verdict (None → Some broadcasts again).
-                if session_manager.forget_forward_health_for_session(session_id) > 0 {
-                    if let Some(key) = session_key.as_ref() {
-                        session_manager.broadcast_to_web_clients(
-                            key,
-                            ServerToClient::ForwardsChanged {
-                                session_id,
-                                open_preview: false,
-                            },
-                        );
-                    }
+                if let Some(key) = session_key {
+                    session_manager.unregister_session(&key, connection_gen);
                 }
             }
-
-            if let Some(key) = session_key {
-                session_manager.unregister_session(&key, connection_gen);
-            }
-        }
-    });
+        })
+        .await;
+    if let Err(error) = cleanup {
+        error!("Proxy disconnect worker failed: {error:?}");
+    }
 
     // Drop our owned channel handle first so the send_task naturally
     // drains any queued messages (e.g. the auth-failure RegisterAck) and
@@ -335,7 +455,7 @@ fn handle_proxy_message(
                 });
                 return ControlFlow::Break(());
             }
-            let key = SessionId::new(claude_session_id.to_string());
+            let key = SessionId::from(claude_session_id);
 
             // SECURITY (#780): authenticate *before* registering the socket
             // with the SessionManager. Previously the socket was registered
@@ -354,7 +474,6 @@ fn handle_proxy_message(
                 resuming,
                 git_branch: &git_branch,
                 client_version: &client_version,
-                session_key: &key,
                 replaces_session_id,
                 hostname: hostname.as_deref().unwrap_or("unknown"),
                 launcher_id,
@@ -363,7 +482,15 @@ fn handle_proxy_message(
                 scheduled_task_id,
                 claude_args: &claude_args,
             };
-            let result = register_or_update_session(app_state, &params);
+            let lifecycle = lock_proxy_lifecycle(&key);
+            let worker = auth_token.as_deref().is_some_and(|token| {
+                token.starts_with(crate::handlers::proxy_tokens::WORKER_PREFIX)
+            });
+            let (result, worker_socket) = if worker {
+                register_worker_socket(app_state, &params, tx, cancel)
+            } else {
+                (register_or_update_session(app_state, &params), None)
+            };
 
             // Data-plane ticket, minted only for proxies that advertise the
             // capability. Bound to this connection's generation (known only
@@ -380,13 +507,12 @@ fn handle_proxy_message(
                 if let (Some(id), Ok(mut conn)) = (result.session_id, db_pool.get()) {
                     crate::log_context::record_session(&mut conn, id);
                 }
-                // Only now do we expose the socket via SessionManager and
-                // bind cleanup state. The send_task in handle_session_socket
-                // owns the WS sender — replies (including the RegisterAck
-                // below) flow through `tx` regardless of session-manager
-                // registration, so the proxy still gets a response on
-                // failure even though we never registered the socket.
-                let gen = session_manager.register_session(key.clone(), tx.clone(), cancel.clone());
+                // Shared workers were published under the host lock. Publish
+                // personal sockets after their existing database authorization.
+                let gen = worker_socket.unwrap_or_else(|| {
+                    session_manager.register_session(key, tx.clone(), cancel.clone())
+                });
+                drop(lifecycle);
                 if let Some(id) = result.session_id {
                     super::permissions::retire_superseded_permissions(
                         session_manager,
@@ -514,10 +640,12 @@ fn handle_proxy_message(
                     socket,
                     db_pool,
                     &app_state.notifications,
-                    request_id,
-                    tool_name,
-                    input,
-                    permission_suggestions,
+                    PermissionRequestPayload {
+                        request_id,
+                        tool_name,
+                        input,
+                        permission_suggestions,
+                    },
                 );
             }
         }
@@ -699,6 +827,7 @@ fn handle_proxy_message(
             // clients — the uploader is holding back the prompt that
             // references the file until this arrives (#939 phase 4).
             if let Some(key) = session_key {
+                session_manager.complete_attachment(key.as_uuid(), &result);
                 session_manager.broadcast_to_web_clients(
                     key,
                     shared::ServerToClient::FileUploadResult(result),
@@ -710,7 +839,7 @@ fn handle_proxy_message(
             if let Some(session_id) = *db_session_id {
                 // Record port health first (drives the chip's green/red tint
                 // + app-name tooltip) and nudge web clients on change.
-                let changed = session_manager.update_forward_health(
+                let changed = session_manager.forwards.update_forward_health(
                     session_id,
                     status.port,
                     status.listening,
@@ -729,7 +858,9 @@ fn handle_proxy_message(
                 }
                 // `false` = nothing waiting: the unsolicited reply to a
                 // reconnect-replayed `ForwardOpen`. Expected, not an error.
-                session_manager.complete_forward_status(session_id, status);
+                session_manager
+                    .forwards
+                    .complete_forward_status(session_id, status);
             }
         }
         ProxyToServer::TunnelOpened(f) => {
@@ -998,5 +1129,162 @@ mod failure_reason_tests {
         let bounded = failure_reason(&long).unwrap();
         assert_eq!(bounded.chars().count(), MAX_FAILURE_REASON_CHARS);
         assert!(bounded.chars().all(|c| c == 'é'));
+    }
+}
+
+#[cfg(test)]
+mod disconnect_status_tests {
+    use super::*;
+    use crate::schema::sessions;
+    use shared::SessionStatus;
+
+    #[test]
+    fn replaced_session_cannot_be_resurrected_by_disconnect() {
+        let Some(pool) = crate::test_support::shared_pool() else {
+            return;
+        };
+        let mut conn = pool.get().unwrap();
+        conn.test_transaction::<_, diesel::result::Error, _>(|conn| {
+            let user = crate::test_support::insert_user(conn, "proxy-disconnect");
+            let session = crate::test_support::insert_session(conn, user.id, "proxy-disconnect");
+            diesel::update(sessions::table.find(session.id))
+                .set(sessions::status.eq(SessionStatus::Replaced.as_str()))
+                .execute(conn)?;
+            assert_eq!(mark_proxy_disconnected(conn, session.id)?, None);
+            assert_eq!(
+                sessions::table
+                    .find(session.id)
+                    .select(sessions::status)
+                    .first::<String>(conn)?,
+                SessionStatus::Replaced.as_str()
+            );
+
+            diesel::update(sessions::table.find(session.id))
+                .set(sessions::status.eq(SessionStatus::Active.as_str()))
+                .execute(conn)?;
+            assert_eq!(
+                mark_proxy_disconnected(conn, session.id)?.as_deref(),
+                Some(session.session_name.as_str())
+            );
+            assert_eq!(mark_proxy_disconnected(conn, session.id)?, None);
+            assert_eq!(
+                sessions::table
+                    .find(session.id)
+                    .select(sessions::status)
+                    .first::<String>(conn)?,
+                SessionStatus::Disconnected.as_str()
+            );
+            Ok(())
+        });
+    }
+}
+
+#[cfg(test)]
+mod shared_worker_registration_tests {
+    use super::*;
+    use crate::handlers::{proxy_tokens, shared_dispatch};
+    use crate::schema::{sessions, shared_host_sessions as workers, shared_hosts as hosts, users};
+    use crate::test_support::{insert_session, insert_user, shared_pool, test_app_state};
+
+    #[test]
+    fn revoke_first_denies_publication_and_registration_first_exposes_exact_generation() {
+        let Some(pool) = shared_pool() else { return };
+        let mut conn = pool.get().unwrap();
+        let state = test_app_state(pool.clone());
+        let manager = &state.session_manager;
+        let owner = insert_user(&mut conn, "worker-registration-fence");
+        let host = diesel::insert_into(hosts::table)
+            .values((
+                hosts::owner_user_id.eq(owner.id),
+                hosts::name.eq("worker fence"),
+                hosts::max_sessions.eq(1),
+            ))
+            .returning(hosts::id)
+            .get_result::<Uuid>(&mut conn)
+            .unwrap();
+
+        for revoke_first in [true, false] {
+            let session = insert_session(&mut conn, owner.id, "worker fence");
+            let candidate = format!("{}{}", proxy_tokens::WORKER_PREFIX, Uuid::new_v4().simple());
+            let issued = proxy_tokens::issue_shared_worker_token(
+                &mut conn, owner.id, session.id, &candidate,
+            )
+            .unwrap();
+            diesel::insert_into(workers::table)
+                .values((
+                    workers::host_id.eq(host),
+                    workers::session_id.eq(session.id),
+                    workers::phase.eq("running"),
+                    workers::token_id.eq(issued.row_id),
+                ))
+                .execute(&mut conn)
+                .unwrap();
+
+            let (tx, mut rx) = super::super::session_manager::conn_channel(4);
+            let cancel = rx.cancellation_token();
+            let params = RegistrationParams {
+                claude_session_id: session.id,
+                session_name: "worker fence",
+                auth_token: Some(&candidate),
+                working_directory: "/workspace",
+                resuming: true,
+                git_branch: &None,
+                client_version: &None,
+                replaces_session_id: None,
+                hostname: "worker",
+                launcher_id: None,
+                agent_type: shared::AgentType::Claude,
+                repo_url: &None,
+                scheduled_task_id: None,
+                claude_args: &Vec::new(),
+            };
+
+            // A successful verification before a stop is insufficient for publication.
+            assert_eq!(
+                proxy_tokens::verify_worker(&mut conn, &candidate, session.id).unwrap(),
+                owner.id
+            );
+            if revoke_first {
+                assert!(shared_dispatch::pause_connected_shared_worker(
+                    &mut conn, manager, session.id
+                )
+                .unwrap());
+            }
+            let (result, generation) = register_worker_socket(&state, &params, &tx, &cancel);
+            if revoke_first {
+                assert!(!result.success);
+                assert!(generation.is_none());
+                assert!(!manager.is_proxy_connected(&session.id));
+            } else {
+                assert!(result.success, "{:?}", result.error);
+                let generation = generation.unwrap();
+                assert_eq!(
+                    manager.current_connection_gen(&session.id),
+                    Some(generation)
+                );
+                assert!(shared_dispatch::pause_connected_shared_worker(
+                    &mut conn, manager, session.id
+                )
+                .unwrap());
+                assert!(matches!(
+                    rx.try_recv().unwrap(),
+                    ServerToProxy::SessionTerminated { .. }
+                ));
+                manager.unregister_session(&session.id, Some(generation));
+            }
+            diesel::update(workers::table.find(session.id))
+                .set(workers::phase.eq("stopped"))
+                .execute(&mut conn)
+                .unwrap();
+            diesel::delete(sessions::table.find(session.id))
+                .execute(&mut conn)
+                .unwrap();
+        }
+        diesel::delete(hosts::table.find(host))
+            .execute(&mut conn)
+            .unwrap();
+        diesel::delete(users::table.find(owner.id))
+            .execute(&mut conn)
+            .unwrap();
     }
 }

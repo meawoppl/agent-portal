@@ -246,7 +246,8 @@ pub(crate) async fn upload_media(
     }
 
     let content_type = detect_content_type(path, &bytes).map_err(|e| anyhow!(e))?;
-    let kind = media_kind(content_type).expect("detector only returns supported types");
+    let kind = media_kind(content_type)
+        .with_context(|| format!("unsupported media type {content_type}"))?;
 
     let filename = path
         .file_name()

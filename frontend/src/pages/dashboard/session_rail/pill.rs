@@ -89,8 +89,6 @@ pub(super) struct SessionPillProps {
     pub index: usize,
     pub display_number: Option<usize>,
     pub session: PortalSession,
-    #[prop_or_default]
-    pub parent_name: Option<String>,
     pub is_focused: bool,
     pub is_awaiting: bool,
     pub is_working: bool,
@@ -117,10 +115,17 @@ pub(super) struct SessionPillProps {
 
 /// Keep one background mark per session, in roster order.
 pub(super) fn group_watermark(agents: impl ExactSizeIterator<Item = shared::AgentType>) -> Html {
+    const MARKS_PER_ROW: usize = 8;
+    let agents: Vec<_> = agents.collect();
     html! {
-        <span class="group-watermark" style={format!("--member-count: {}", agents.len().max(1))} aria-hidden="true">
-            { for agents.map(|agent| html! {
-                <span class={classes!("pill-watermark", agent.as_str())} />
+        <span class={classes!("group-watermark", (agents.len() > MARKS_PER_ROW).then_some("two-rows"))}
+            aria-hidden="true">
+            { for agents.chunks(MARKS_PER_ROW).map(|row| html! {
+                <span class="group-watermark-row" style={format!("--member-count: {}", row.len())}>
+                    { for row.iter().map(|agent| html! {
+                        <span class={classes!("pill-watermark", agent.as_str())} />
+                    }) }
+                </span>
             }) }
         </span>
     }
@@ -216,9 +221,6 @@ pub(super) fn session_pill(props: &SessionPillProps) -> Html {
                 } else {
                     html! {}
                 }
-            }
-            if let Some(parent) = &props.parent_name {
-                <span class="pill-child-badge" title={format!("Started by {parent}")}>{"child"}</span>
             }
             {
                 if view.hidden_badge {

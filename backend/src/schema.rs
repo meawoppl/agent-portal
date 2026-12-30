@@ -174,6 +174,31 @@ diesel::table! {
 }
 
 diesel::table! {
+    pebble_deliveries (webhook_id, delivery_id) {
+        webhook_id -> Uuid,
+        delivery_id -> Text,
+        target_session_id -> Nullable<Uuid>,
+        recorded_at -> Int8,
+        attempt -> Nullable<Uuid>,
+        claimed_at -> Timestamptz,
+        finished_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
+    pebble_webhooks (id) {
+        id -> Uuid,
+        user_id -> Uuid,
+        enabled -> Bool,
+        target_session_id -> Nullable<Uuid>,
+        signing_nonce -> Nullable<Uuid>,
+        last_test_at -> Nullable<Timestamptz>,
+        last_delivery_at -> Nullable<Timestamptz>,
+        last_error -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
     pending_inputs (id) {
         id -> Uuid,
         session_id -> Uuid,
@@ -262,6 +287,24 @@ diesel::table! {
         created_at -> Timestamptz,
         last_success_at -> Nullable<Timestamptz>,
         disabled_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
+    schedule_access_requests (id) {
+        id -> Uuid,
+        session_id -> Uuid,
+        can_edit -> Bool,
+        expires_at -> Timestamp,
+        approved -> Nullable<Bool>,
+    }
+}
+
+diesel::table! {
+    schedule_session_grants (task_id, session_id) {
+        task_id -> Uuid,
+        session_id -> Uuid,
+        can_edit -> Bool,
     }
 }
 
@@ -785,6 +828,75 @@ diesel::table! {
 }
 
 diesel::table! {
+    shared_host_grants (host_id, user_id) {
+        host_id -> Uuid,
+        user_id -> Uuid,
+        role -> Text,
+    }
+}
+
+diesel::table! {
+    shared_host_org_members (organization_id, user_id) {
+        organization_id -> Uuid,
+        user_id -> Uuid,
+        role -> Text,
+    }
+}
+
+diesel::table! {
+    shared_host_organization (id) {
+        id -> Uuid,
+        name -> Text,
+    }
+}
+
+diesel::table! {
+    shared_host_sessions (session_id) {
+        session_id -> Uuid,
+        host_id -> Uuid,
+        generation -> Int8,
+        desired_running -> Bool,
+        resume -> Bool,
+        token_id -> Nullable<Uuid>,
+        phase -> Text,
+        failure_reason -> Nullable<Text>,
+        delete_record_costs -> Nullable<Bool>,
+    }
+}
+
+diesel::table! {
+    shared_host_transfer_offers (host_id) {
+        host_id -> Uuid,
+        offer_id -> Uuid,
+        requested_by -> Uuid,
+        recipient_user_id -> Nullable<Uuid>,
+        recipient_org_id -> Nullable<Uuid>,
+        expires_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    shared_hosts (id) {
+        id -> Uuid,
+        name -> Text,
+        owner_user_id -> Nullable<Uuid>,
+        organization_id -> Nullable<Uuid>,
+        audience -> Text,
+        max_sessions -> Int4,
+        draining -> Bool,
+        machine_token_hash -> Nullable<Text>,
+        enrollment_code_hash -> Nullable<Text>,
+        enrollment_expires_at -> Nullable<Timestamptz>,
+        last_seen_at -> Nullable<Timestamptz>,
+        controller_version -> Nullable<Text>,
+        observed_running -> Nullable<Int4>,
+        restart_generation -> Int8,
+        restart_ack_generation -> Int8,
+        recovery_required -> Bool,
+    }
+}
+
+diesel::table! {
     turn_metrics (id) {
         id -> Uuid,
         session_id -> Nullable<Uuid>,
@@ -905,12 +1017,18 @@ diesel::joinable!(managed_permission_decisions -> sessions (session_id));
 diesel::joinable!(managed_permission_decisions -> users (actor_id));
 diesel::joinable!(messages -> sessions (session_id));
 diesel::joinable!(messages -> users (user_id));
+diesel::joinable!(pebble_deliveries -> pebble_webhooks (webhook_id));
+diesel::joinable!(pebble_webhooks -> sessions (target_session_id));
+diesel::joinable!(pebble_webhooks -> users (user_id));
 diesel::joinable!(pending_inputs -> sessions (session_id));
 diesel::joinable!(pending_permission_requests -> sessions (session_id));
 diesel::joinable!(portal_connections -> users (user_id));
 diesel::joinable!(proxy_auth_tokens -> sessions (session_id));
 diesel::joinable!(proxy_auth_tokens -> users (user_id));
 diesel::joinable!(push_subscriptions -> users (user_id));
+diesel::joinable!(schedule_access_requests -> sessions (session_id));
+diesel::joinable!(schedule_session_grants -> scheduled_tasks (task_id));
+diesel::joinable!(schedule_session_grants -> sessions (session_id));
 diesel::joinable!(scheduled_input_receipts -> scheduled_task_runs (run_id));
 diesel::joinable!(scheduled_input_receipts -> users (user_id));
 diesel::joinable!(scheduled_task_runs -> scheduled_tasks (task_id));
@@ -963,6 +1081,17 @@ diesel::joinable!(session_members -> users (user_id));
 diesel::joinable!(session_retention_queue -> sessions (session_id));
 diesel::joinable!(session_spawn_policies -> sessions (session_id));
 diesel::joinable!(sessions -> users (user_id));
+diesel::joinable!(shared_host_grants -> shared_hosts (host_id));
+diesel::joinable!(shared_host_grants -> users (user_id));
+diesel::joinable!(shared_host_org_members -> shared_host_organization (organization_id));
+diesel::joinable!(shared_host_org_members -> users (user_id));
+diesel::joinable!(shared_host_sessions -> proxy_auth_tokens (token_id));
+diesel::joinable!(shared_host_sessions -> sessions (session_id));
+diesel::joinable!(shared_host_sessions -> shared_hosts (host_id));
+diesel::joinable!(shared_host_transfer_offers -> shared_host_organization (recipient_org_id));
+diesel::joinable!(shared_host_transfer_offers -> shared_hosts (host_id));
+diesel::joinable!(shared_hosts -> shared_host_organization (organization_id));
+diesel::joinable!(shared_hosts -> users (owner_user_id));
 diesel::joinable!(turn_metrics -> messages (user_message_id));
 diesel::joinable!(turn_metrics -> sessions (session_id));
 diesel::joinable!(turn_metrics -> users (user_id));
@@ -985,12 +1114,16 @@ diesel::allow_tables_to_appear_in_same_query!(
     linked_ws_tickets,
     managed_permission_decisions,
     messages,
+    pebble_deliveries,
+    pebble_webhooks,
     pending_inputs,
     pending_permission_requests,
     portal_connections,
     portal_instance,
     proxy_auth_tokens,
     push_subscriptions,
+    schedule_access_requests,
+    schedule_session_grants,
     scheduled_input_receipts,
     scheduled_task_runs,
     scheduled_tasks,
@@ -1026,6 +1159,12 @@ diesel::allow_tables_to_appear_in_same_query!(
     session_spawn_policies,
     session_spawn_requests,
     sessions,
+    shared_host_grants,
+    shared_host_org_members,
+    shared_host_organization,
+    shared_host_sessions,
+    shared_host_transfer_offers,
+    shared_hosts,
     turn_metrics,
     user_identities,
     users,

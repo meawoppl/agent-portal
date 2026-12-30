@@ -7,8 +7,8 @@ use super::LaunchSpec;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpawnApprovalMode {
-    #[default]
     FirstSpawn,
+    #[default]
     Auto,
     Off,
 }
@@ -28,7 +28,7 @@ pub struct SpawnPolicy {
 impl Default for SpawnPolicy {
     fn default() -> Self {
         Self {
-            approval_mode: SpawnApprovalMode::FirstSpawn,
+            approval_mode: SpawnApprovalMode::Auto,
             max_children: 4,
             max_depth: 2,
             idle_timeout_seconds: 1800,
@@ -52,6 +52,9 @@ pub struct SpawnSessionRequest {
     #[serde(default)]
     pub launcher_id: Option<Uuid>,
     pub prompt: String,
+    /// Owner-scoped working group UUID or exact name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// Omitted means ordinary directory detection at the child's next launch.
     #[serde(default)]
     pub plugins: Option<std::collections::BTreeMap<String, bool>>,
@@ -96,4 +99,24 @@ pub struct SpawnErrorResponse {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<Uuid>,
+}
+
+const CLAUDE_SKIP_PERMISSIONS_ARGS: &[&str] = &["--dangerously-skip-permissions"];
+const CODEX_SKIP_PERMISSIONS_ARGS: &[&str] = &[
+    "-c",
+    "approval_policy=never",
+    "-c",
+    "sandbox_mode=danger-full-access",
+];
+const MUSE_SKIP_PERMISSIONS_ARGS: &[&str] = &["--yolo"];
+const ANTIGRAVITY_SKIP_PERMISSIONS_ARGS: &[&str] = &[];
+
+/// CLI arguments appended when the user checks the skip-permissions box.
+pub fn skip_permissions_args(agent_type: crate::AgentType) -> &'static [&'static str] {
+    match agent_type {
+        crate::AgentType::Claude => CLAUDE_SKIP_PERMISSIONS_ARGS,
+        crate::AgentType::Codex => CODEX_SKIP_PERMISSIONS_ARGS,
+        crate::AgentType::Muse => MUSE_SKIP_PERMISSIONS_ARGS,
+        crate::AgentType::Antigravity => ANTIGRAVITY_SKIP_PERMISSIONS_ARGS,
+    }
 }

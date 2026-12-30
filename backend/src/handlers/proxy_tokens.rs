@@ -3,6 +3,9 @@
 //! CRUD endpoints for managing proxy authentication tokens.
 //! These allow users to create, list, and revoke tokens for CLI access.
 
+mod shared_worker;
+pub(crate) use shared_worker::{issue_shared_worker_token, verify_worker, WORKER_PREFIX};
+
 use axum::{
     extract::{Path, State},
     Json,
@@ -525,13 +528,18 @@ pub fn link_token_to_session(conn: &mut diesel::pg::PgConnection, token: &str, s
 /// Revoke every token bound to a session. Called when the session terminates
 /// (proxy exit) or is deleted, so a session's tokens never outlive it.
 pub fn revoke_tokens_for_session(conn: &mut diesel::pg::PgConnection, session: Uuid) {
-    if let Err(e) =
-        diesel::update(proxy_auth_tokens::table.filter(proxy_auth_tokens::session_id.eq(session)))
-            .set(proxy_auth_tokens::revoked.eq(true))
-            .execute(conn)
-    {
-        error!("Failed to revoke tokens for session {}: {}", session, e);
+    if let Err(e) = try_revoke_tokens_for_session(conn, session) {
+        error!("Failed to revoke tokens for session {session}: {e}");
     }
+}
+
+pub(crate) fn try_revoke_tokens_for_session(
+    conn: &mut diesel::pg::PgConnection,
+    session: Uuid,
+) -> QueryResult<usize> {
+    diesel::update(proxy_auth_tokens::table.filter(proxy_auth_tokens::session_id.eq(session)))
+        .set(proxy_auth_tokens::revoked.eq(true))
+        .execute(conn)
 }
 
 #[cfg(test)]
@@ -580,13 +588,14 @@ mod log_tests {
                 ));
             });
             for name in [
-                &user.email,
+                &user.id.to_string(),
                 "readable-session",
                 "expired-test-computer",
                 "Token expired",
             ] {
                 assert!(logs.contains(name), "{logs}");
             }
+            assert!(!logs.contains(&user.email));
             assert!(!logs.contains(&token));
             assert!(!logs.contains(&hash_token(&token)));
             // A forged token may claim that same owner but is never attributed
@@ -604,6 +613,7 @@ mod log_tests {
                 ));
             });
             assert!(logs.contains("unknown"));
+            assert!(!logs.contains(&user.id.to_string()));
             assert!(!logs.contains(&user.email));
             assert!(!logs.contains(&forged));
             Ok(())

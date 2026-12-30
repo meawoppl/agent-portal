@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 use web_sys::{HtmlInputElement, KeyboardEvent};
 use yew::prelude::*;
 
-use shared::{AllowedPrompt, ToolInput};
+use crate::components::tool_input_views::AllowedPrompt;
+use crate::components::tool_input_views::ExitPlanModeInput;
 
 use super::types::{
     format_permission_input, parse_ask_user_question, AskUserQuestionInput, PendingPermission,
@@ -602,17 +603,10 @@ fn render_exitplanmode_permission(props: &PermissionDialogProps) -> Html {
 
     let onkeydown = nav_keydown(props);
 
-    // Decode the per-tool input typed instead of JSON-poking field names.
-    // `perm.input` stays a `serde_json::Value` envelope (it carries different shapes per tool);
-    // we parse to the typed `ToolInput` enum at this dispatch site and pull the
-    // `ExitPlanMode` variant's `allowed_prompts` directly.
     let allowed_prompts: Vec<AllowedPrompt> =
-        serde_json::from_value::<ToolInput>(perm.input.clone())
+        serde_json::from_value::<ExitPlanModeInput>(perm.input.clone())
             .ok()
-            .and_then(|t| match t {
-                ToolInput::ExitPlanMode(epm) => epm.allowed_prompts,
-                _ => None,
-            })
+            .and_then(|plan| plan.allowed_prompts)
             .unwrap_or_default();
 
     let options: Vec<(&str, &str)> = vec![("allow", "Allow"), ("deny", "Deny")];

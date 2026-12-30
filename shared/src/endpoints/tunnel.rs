@@ -211,14 +211,13 @@ fn refuse_reason_from_code(code: u8) -> TunnelRefuseReason {
 
 /// Split the raw stream id off the front of a frame body.
 fn split_stream_id(body: &[u8], what: &str) -> Result<(Uuid, usize), DecodeError> {
-    if body.len() < 16 {
+    let Some((raw, _)) = body.split_first_chunk::<16>() else {
         return Err(DecodeError::InvalidData(format!(
             "{what} frame body is {} bytes, need at least 16 for a stream id",
             body.len()
         )));
-    }
-    let raw: [u8; 16] = body[..16].try_into().expect("length checked above");
-    Ok((Uuid::from_bytes(raw), 16))
+    };
+    Ok((Uuid::from_bytes(*raw), 16))
 }
 
 fn exact_len(body: &[u8], want: usize, what: &str) -> Result<(), DecodeError> {

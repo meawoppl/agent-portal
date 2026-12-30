@@ -82,7 +82,7 @@ pub(super) struct BackendStreamEntry {
     /// socket's `send_task` never sees its channel close and hangs. Keyed on
     /// `gen` too so a reconnect can't reap streams opened on the new
     /// connection.
-    session_key: String,
+    session_key: uuid::Uuid,
     gen: u64,
     port: u16,
     opened_at_epoch: u64,
@@ -194,14 +194,15 @@ impl SessionManager {
     /// while callers serialize or query the database.
     pub fn forward_connections(
         &self,
-        session_key: &str,
+        session_key: &uuid::Uuid,
         port: Option<u16>,
     ) -> Vec<shared::api::ForwardConnectionInfo> {
         let mut connections: Vec<_> = self
+            .forwards
             .tunnel_streams
             .iter()
             .filter(|entry| {
-                entry.value().session_key == session_key
+                entry.value().session_key == *session_key
                     && port.is_none_or(|port| entry.value().port == port)
             })
             .filter_map(|entry| {
@@ -225,14 +226,14 @@ impl SessionManager {
     ///
     /// Forward HTTP pool keys include this value so connections from a
     /// replaced proxy socket are never checked out after reconnect.
-    pub(crate) fn tunnel_generation(&self, session_key: &str) -> Option<u64> {
+    pub(crate) fn tunnel_generation(&self, session_key: &uuid::Uuid) -> Option<u64> {
         self.sessions.get(session_key).map(|conn| conn.gen)
     }
 
     /// Route an incoming tunnel frame from a proxy socket to its stream's
     /// relay task. Unknown stream ids are post-close races — dropped quietly.
     pub fn tunnel_in(&self, stream_id: Uuid, msg: TunnelIn) {
-        if let Some(entry) = self.tunnel_streams.get(&stream_id) {
+        if let Some(entry) = self.forwards.tunnel_streams.get(&stream_id) {
             let _ = entry.value().inbox.send(msg);
         } else {
             // A verdict (`Opened`/`Refused`) for an unknown stream almost always
@@ -269,7 +270,7 @@ impl SessionManager {
             Ok(bytes) => self.tunnel_bytes_in(fields.stream_id, bytes),
             Err(_) => {
                 tracing::warn!("Undecodable TunnelData for stream {}", fields.stream_id);
-                if let Some(entry) = self.tunnel_streams.get(&fields.stream_id) {
+                if let Some(entry) = self.forwards.tunnel_streams.get(&fields.stream_id) {
                     let _ = entry.value().inbox.send(TunnelIn::Close);
                 }
             }
@@ -283,7 +284,7 @@ impl SessionManager {
     /// The credit book — not the channel — is what bounds buffered downlink
     /// bytes, so this check is load-bearing against a buggy or hostile peer.
     pub fn tunnel_bytes_in(&self, stream_id: Uuid, bytes: Vec<u8>) {
-        let entry = self.tunnel_streams.get(&stream_id).map(|e| {
+        let entry = self.forwards.tunnel_streams.get(&stream_id).map(|e| {
             (
                 e.value().inbox.clone(),
                 e.value().recv_credit.clone(),
@@ -320,15 +321,16 @@ impl SessionManager {
     /// clone and exits, then drop the registry entry. Called when a session
     /// socket tears down, so the socket's `send_task` can see its channel
     /// close instead of hanging on a stalled relay's held sender.
-    pub fn close_tunnels_for_connection(&self, session_key: &str, gen: u64) {
+    pub fn close_tunnels_for_connection(&self, session_key: &uuid::Uuid, gen: u64) {
         let doomed: Vec<Uuid> = self
+            .forwards
             .tunnel_streams
             .iter()
-            .filter(|e| e.value().session_key == session_key && e.value().gen == gen)
+            .filter(|e| e.value().session_key == *session_key && e.value().gen == gen)
             .map(|e| *e.key())
             .collect();
         for stream_id in doomed {
-            if let Some((_, entry)) = self.tunnel_streams.remove(&stream_id) {
+            if let Some((_, entry)) = self.forwards.tunnel_streams.remove(&stream_id) {
                 let _ = entry.inbox.send(TunnelIn::Close);
             }
         }
@@ -338,7 +340,7 @@ impl SessionManager {
     /// `session_key`. Returns the local end of the byte pipe on success.
     pub async fn open_tunnel(
         &self,
-        session_key: &str,
+        session_key: &uuid::Uuid,
         port: u16,
     ) -> Result<tokio::io::DuplexStream, TunnelError> {
         let generation = self
@@ -353,7 +355,7 @@ impl SessionManager {
     /// raced a proxy reconnect.
     pub(crate) async fn open_tunnel_for_generation(
         &self,
-        session_key: &str,
+        session_key: &uuid::Uuid,
         generation: u64,
         port: u16,
     ) -> Result<tokio::io::DuplexStream, TunnelError> {
@@ -407,13 +409,13 @@ impl SessionManager {
         let recv_credit = Arc::new(std::sync::atomic::AtomicI64::new(
             sizing.initial_window as i64,
         ));
-        self.tunnel_streams.insert(
+        self.forwards.tunnel_streams.insert(
             stream_id,
             BackendStreamEntry {
                 inbox: relay_tx,
                 recv_credit: recv_credit.clone(),
                 max_chunk: sizing.max_chunk as usize,
-                session_key: session_key.to_string(),
+                session_key: *session_key,
                 gen,
                 port,
                 opened_at_epoch: super::liveness::epoch_secs(),
@@ -425,7 +427,7 @@ impl SessionManager {
         );
 
         if !egress.open(stream_id, port) {
-            self.tunnel_streams.remove(&stream_id);
+            self.forwards.tunnel_streams.remove(&stream_id);
             return Err(TunnelError::NotConnected);
         }
 
@@ -434,15 +436,15 @@ impl SessionManager {
         match verdict {
             Ok(Some(TunnelIn::Opened)) => {}
             Ok(Some(TunnelIn::Refused(reason))) => {
-                self.tunnel_streams.remove(&stream_id);
+                self.forwards.tunnel_streams.remove(&stream_id);
                 return Err(TunnelError::Refused(reason));
             }
             Ok(_) => {
-                self.tunnel_streams.remove(&stream_id);
+                self.forwards.tunnel_streams.remove(&stream_id);
                 return Err(TunnelError::ClosedEarly);
             }
             Err(_) => {
-                self.tunnel_streams.remove(&stream_id);
+                self.forwards.tunnel_streams.remove(&stream_id);
                 // Best effort: tell the proxy to forget the half-open stream.
                 egress.close(stream_id, Some("open timed out".to_string()));
                 return Err(TunnelError::OpenTimeout);
@@ -458,7 +460,7 @@ impl SessionManager {
             egress.kind()
         );
         let (client_io, relay_io) = tokio::io::duplex(PIPE_CAPACITY);
-        let streams = self.tunnel_streams.clone();
+        let streams = self.forwards.tunnel_streams.clone();
         tokio::spawn(run_relay(
             stream_id,
             egress,
@@ -586,20 +588,23 @@ async fn run_relay(
 
 #[cfg(test)]
 mod tests {
-    use super::super::SessionId;
+
+    const SESSION: uuid::Uuid = uuid::Uuid::from_u128(1);
+    const OTHER_SESSION: uuid::Uuid = uuid::Uuid::from_u128(2);
+
     use super::*;
     use crate::handlers::websocket::SessionManager;
 
     fn insert_stream(
         mgr: &SessionManager,
-        key: &str,
+        key: &uuid::Uuid,
         gen: u64,
     ) -> (Uuid, mpsc::UnboundedReceiver<TunnelIn>) {
         // Tunnel inboxes are NOT connection senders — they stay unbounded
         // (flow control is the tunnel window, not the channel).
         let (tx, rx) = mpsc::unbounded_channel();
         let id = Uuid::new_v4();
-        mgr.tunnel_streams.insert(
+        mgr.forwards.tunnel_streams.insert(
             id,
             BackendStreamEntry {
                 inbox: tx,
@@ -607,7 +612,7 @@ mod tests {
                     shared::TunnelSizing::V1.initial_window as i64,
                 )),
                 max_chunk: shared::TunnelSizing::V1.max_chunk as usize,
-                session_key: key.to_string(),
+                session_key: *key,
                 gen,
                 port: 8080,
                 opened_at_epoch: 1,
@@ -622,16 +627,16 @@ mod tests {
         let mgr = SessionManager::new();
         // Two streams on the same session but different connection gens, plus
         // one on a different session.
-        let (old_id, mut old_rx) = insert_stream(&mgr, "s1", 1);
-        let (new_id, mut new_rx) = insert_stream(&mgr, "s1", 2);
-        let (other_id, mut other_rx) = insert_stream(&mgr, "s2", 1);
+        let (old_id, mut old_rx) = insert_stream(&mgr, &SESSION, 1);
+        let (new_id, mut new_rx) = insert_stream(&mgr, &SESSION, 2);
+        let (other_id, mut other_rx) = insert_stream(&mgr, &OTHER_SESSION, 1);
 
         // Closing gen 1 of s1 must only reap the old stream.
-        mgr.close_tunnels_for_connection("s1", 1);
+        mgr.close_tunnels_for_connection(&SESSION, 1);
 
-        assert!(!mgr.tunnel_streams.contains_key(&old_id));
-        assert!(mgr.tunnel_streams.contains_key(&new_id));
-        assert!(mgr.tunnel_streams.contains_key(&other_id));
+        assert!(!mgr.forwards.tunnel_streams.contains_key(&old_id));
+        assert!(mgr.forwards.tunnel_streams.contains_key(&new_id));
+        assert!(mgr.forwards.tunnel_streams.contains_key(&other_id));
         assert!(matches!(old_rx.try_recv(), Ok(TunnelIn::Close)));
         // The newer connection's stream and the other session are untouched.
         assert!(new_rx.try_recv().is_err());
@@ -641,16 +646,16 @@ mod tests {
     #[test]
     fn forward_connections_are_scoped_to_session_and_port() {
         let mgr = SessionManager::new();
-        let (wanted, _wanted_rx) = insert_stream(&mgr, "s1", 1);
-        let (other_session, _other_rx) = insert_stream(&mgr, "s2", 1);
-        let (other_port, _other_port_rx) = insert_stream(&mgr, "s1", 1);
-        if let Some(mut entry) = mgr.tunnel_streams.get_mut(&other_port) {
+        let (wanted, _wanted_rx) = insert_stream(&mgr, &SESSION, 1);
+        let (other_session, _other_rx) = insert_stream(&mgr, &OTHER_SESSION, 1);
+        let (other_port, _other_port_rx) = insert_stream(&mgr, &SESSION, 1);
+        if let Some(mut entry) = mgr.forwards.tunnel_streams.get_mut(&other_port) {
             entry.port = 9090;
         } else {
             panic!("inserted stream disappeared");
         }
 
-        let connections = mgr.forward_connections("s1", Some(8080));
+        let connections = mgr.forward_connections(&SESSION, Some(8080));
 
         assert_eq!(connections.len(), 1);
         assert_eq!(connections[0].stream_id, wanted);
@@ -680,7 +685,7 @@ mod tests {
         use crate::handlers::websocket::conn_channel;
 
         let mgr = SessionManager::new();
-        let (stream_id, inbox) = insert_stream(&mgr, "session", 1);
+        let (stream_id, inbox) = insert_stream(&mgr, &SESSION, 1);
         let (egress, mut frames) = conn_channel::<ServerToProxy>(8);
         let (client_io, relay_io) = tokio::io::duplex(1024);
 
@@ -690,7 +695,7 @@ mod tests {
             shared::TunnelSizing::V1,
             relay_io,
             inbox,
-            mgr.tunnel_streams.clone(),
+            mgr.forwards.tunnel_streams.clone(),
             Arc::new(std::sync::atomic::AtomicI64::new(
                 shared::TunnelSizing::V1.initial_window as i64,
             )),
@@ -701,7 +706,7 @@ mod tests {
         // has not independently sent a Close frame.
         drop(client_io);
         tokio::time::timeout(Duration::from_secs(1), async {
-            while mgr.tunnel_streams.contains_key(&stream_id) {
+            while mgr.forwards.tunnel_streams.contains_key(&stream_id) {
                 tokio::task::yield_now().await;
             }
         })
@@ -726,14 +731,14 @@ mod tests {
         let mgr = SessionManager::new();
         let (tx, _rx) = conn_channel::<ServerToProxy>(64);
         mgr.register_session(
-            SessionId::new("k"),
+            SESSION.into(),
             tx,
             tokio_util::sync::CancellationToken::new(),
         );
 
         // Backdate the connection well past the liveness deadline — a
         // registered-but-dead transport the sweeper hasn't evicted yet.
-        if let Some(conn) = mgr.sessions.get("k") {
+        if let Some(conn) = mgr.sessions.get(&SESSION) {
             let stale = super::super::liveness::epoch_secs()
                 .saturating_sub(super::super::liveness::PROXY_LIVENESS_DEADLINE_SECS + 5);
             conn.last_seen.store(stale, Ordering::Relaxed);
@@ -742,7 +747,7 @@ mod tests {
         // Fast-fails as NotConnected (→ agent-offline) instead of hanging the
         // full OPEN_TIMEOUT waiting for a reply that can never arrive.
         assert!(matches!(
-            mgr.open_tunnel("k", 8080).await,
+            mgr.open_tunnel(&SESSION, 8080).await,
             Err(TunnelError::NotConnected)
         ));
     }
@@ -755,19 +760,19 @@ mod tests {
         let mgr = SessionManager::new();
         let (old_tx, _old_rx) = conn_channel::<ServerToProxy>(64);
         let old_generation = mgr.register_session(
-            SessionId::new("k"),
+            SESSION.into(),
             old_tx,
             tokio_util::sync::CancellationToken::new(),
         );
         let (new_tx, _new_rx) = conn_channel::<ServerToProxy>(64);
         mgr.register_session(
-            SessionId::new("k"),
+            SESSION.into(),
             new_tx,
             tokio_util::sync::CancellationToken::new(),
         );
 
         assert!(matches!(
-            mgr.open_tunnel_for_generation("k", old_generation, 8080)
+            mgr.open_tunnel_for_generation(&SESSION, old_generation, 8080)
                 .await,
             Err(TunnelError::NotConnected)
         ));

@@ -1,0 +1,300 @@
+[
+  {
+    "type": "antigravity_event",
+    "event": "step_update",
+    "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+    "step_index": 0,
+    "step_kind": "Message",
+    "state": "STATE_DONE",
+    "source": "SOURCE_USER",
+    "target": "TARGET_MODEL",
+    "is_main": true,
+    "is_final": true,
+    "text": "List the files in this directory, read data.txt, and tell me what the third line says.",
+    "text_delta": "List the files in this directory, read data.txt, and tell me what the third line says.",
+    "thinking": "",
+    "error_message": null,
+    "update": {
+      "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+      "trajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+      "stepIndex": 0,
+      "state": "STATE_DONE",
+      "source": "SOURCE_USER",
+      "target": "TARGET_MODEL",
+      "thinking": "",
+      "textDelta": "List the files in this directory, read data.txt, and tell me what the third line says.",
+      "thinkingDelta": "",
+      "text": "List the files in this directory, read data.txt, and tell me what the third line says."
+    }
+  },
+  {
+    "type": "antigravity_event",
+    "event": "step_update",
+    "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+    "step_index": 1,
+    "step_kind": "ListDirectory",
+    "state": "STATE_ACTIVE",
+    "source": "SOURCE_MODEL",
+    "target": "TARGET_ENVIRONMENT",
+    "is_main": true,
+    "is_final": false,
+    "text": "List workspace files",
+    "text_delta": "List workspace files",
+    "thinking": "",
+    "error_message": null,
+    "update": {
+      "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+      "trajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+      "stepIndex": 1,
+      "state": "STATE_ACTIVE",
+      "source": "SOURCE_MODEL",
+      "target": "TARGET_ENVIRONMENT",
+      "thinking": "",
+      "textDelta": "List workspace files",
+      "thinkingDelta": "",
+      "text": "List workspace files",
+      "listDirectory": {
+        "directoryPath": "file:///tmp/agcapture"
+      }
+    }
+  },
+  {
+    "type": "antigravity_event",
+    "event": "step_update",
+    "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+    "step_index": 1,
+    "step_kind": "ListDirectory",
+    "state": "STATE_DONE",
+    "source": "SOURCE_MODEL",
+    "target": "TARGET_ENVIRONMENT",
+    "is_main": true,
+    "is_final": true,
+    "text": "List workspace files",
+    "text_delta": "",
+    "thinking": "",
+    "error_message": null,
+    "update": {
+      "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+      "trajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+      "stepIndex": 1,
+      "state": "STATE_DONE",
+      "source": "SOURCE_MODEL",
+      "target": "TARGET_ENVIRONMENT",
+      "thinking": "",
+      "textDelta": "",
+      "thinkingDelta": "",
+      "text": "List workspace files",
+      "listDirectory": {
+        "directoryPath": "file:///tmp/agcapture",
+        "results": [
+          {
+            "fileSize": "59",
+            "name": "README.md"
+          },
+          {
+            "fileSize": "17",
+            "name": "data.txt"
+          },
+          {
+            "fileSize": "37",
+            "name": "main.rs"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "antigravity_event",
+    "event": "step_update",
+    "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+    "step_index": 2,
+    "step_kind": "ViewFile",
+    "state": "STATE_ACTIVE",
+    "source": "SOURCE_MODEL",
+    "target": "TARGET_ENVIRONMENT",
+    "is_main": true,
+    "is_final": false,
+    "text": "Read data.txt file",
+    "text_delta": "Read data.txt file",
+    "thinking": "",
+    "error_message": null,
+    "update": {
+      "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+      "trajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+      "stepIndex": 2,
+      "state": "STATE_ACTIVE",
+      "source": "SOURCE_MODEL",
+      "target": "TARGET_ENVIRONMENT",
+      "thinking": "",
+      "textDelta": "Read data.txt file",
+      "thinkingDelta": "",
+      "text": "Read data.txt file",
+      "viewFile": {
+        "filePath": "file:///tmp/agcapture/data.txt",
+        "startLine": 0,
+        "endLine": 799
+      }
+    }
+  },
+  {
+    "type": "antigravity_event",
+    "event": "step_update",
+    "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+    "step_index": 2,
+    "step_kind": "ViewFile",
+    "state": "STATE_DONE",
+    "source": "SOURCE_MODEL",
+    "target": "TARGET_ENVIRONMENT",
+    "is_main": true,
+    "is_final": true,
+    "text": "Read data.txt file",
+    "text_delta": "",
+    "thinking": "",
+    "error_message": null,
+    "update": {
+      "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+      "trajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+      "stepIndex": 2,
+      "state": "STATE_DONE",
+      "source": "SOURCE_MODEL",
+      "target": "TARGET_ENVIRONMENT",
+      "thinking": "",
+      "textDelta": "",
+      "thinkingDelta": "",
+      "text": "Read data.txt file",
+      "viewFile": {
+        "filePath": "file:///tmp/agcapture/data.txt",
+        "startLine": 0,
+        "endLine": 3
+      }
+    }
+  },
+  {
+    "type": "antigravity_event",
+    "event": "step_update",
+    "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+    "step_index": 3,
+    "step_kind": "Message",
+    "state": "STATE_DONE",
+    "source": "SOURCE_MODEL",
+    "target": "TARGET_USER",
+    "is_main": true,
+    "is_final": true,
+    "text": "The files in `/tmp/agcapture` are:\n- [`README.md`](file:///tmp/agcapture/README.md)\n- [`data.txt`](file:///tmp/agcapture/data.txt)\n- [`main.rs`](file:///tmp/agcapture/main.rs)\n\nThe third line of [`data.txt`](file:///tmp/agcapture/data.txt#L3) says:\n```\ngamma\n```",
+    "text_delta": "",
+    "thinking": "",
+    "error_message": null,
+    "update": {
+      "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+      "trajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+      "stepIndex": 3,
+      "state": "STATE_DONE",
+      "source": "SOURCE_MODEL",
+      "target": "TARGET_USER",
+      "thinking": "",
+      "thinkingDelta": "",
+      "text": "The files in `/tmp/agcapture` are:\n- [`README.md`](file:///tmp/agcapture/README.md)\n- [`data.txt`](file:///tmp/agcapture/data.txt)\n- [`main.rs`](file:///tmp/agcapture/main.rs)\n\nThe third line of [`data.txt`](file:///tmp/agcapture/data.txt#L3) says:\n```\ngamma\n```"
+    }
+  },
+  {
+    "type": "antigravity_event",
+    "event": "step_update",
+    "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+    "step_index": 5,
+    "step_kind": "RunCommand",
+    "state": "STATE_DONE",
+    "source": "SOURCE_MODEL",
+    "target": "TARGET_ENVIRONMENT",
+    "is_main": true,
+    "is_final": true,
+    "text": "",
+    "text_delta": "",
+    "thinking": "",
+    "error_message": null,
+    "update": {
+      "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+      "trajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+      "stepIndex": 5,
+      "state": "STATE_DONE",
+      "source": "SOURCE_MODEL",
+      "target": "TARGET_ENVIRONMENT",
+      "runCommand": {
+        "commandLine": "ls -la",
+        "workingDir": "/tmp/project",
+        "exitCode": 0,
+        "combinedOutput": "total 0\n"
+      }
+    }
+  },
+  {
+    "type": "antigravity_event",
+    "event": "step_update",
+    "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+    "step_index": 6,
+    "step_kind": "EditFile",
+    "state": "STATE_ACTIVE",
+    "source": "SOURCE_MODEL",
+    "target": "TARGET_ENVIRONMENT",
+    "is_main": true,
+    "is_final": false,
+    "text": "",
+    "text_delta": "",
+    "thinking": "",
+    "error_message": null,
+    "update": {
+      "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+      "trajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+      "stepIndex": 6,
+      "state": "STATE_ACTIVE",
+      "source": "SOURCE_MODEL",
+      "target": "TARGET_ENVIRONMENT",
+      "editFile": {
+        "filePath": "/tmp/project/main.rs",
+        "diffBlock": [
+          {
+            "startLine": 1,
+            "endLine": 2,
+            "lines": [
+              {
+                "text": "fn main() {}",
+                "action": "LINE_ACTION_INSERT"
+              },
+              {
+                "text": "// old",
+                "action": "LINE_ACTION_DELETE"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "antigravity_event",
+    "event": "step_update",
+    "trajectory_id": "34496d539a0d82c89acaa1a6020e2158",
+    "step_index": 6,
+    "step_kind": "Message",
+    "state": "STATE_DONE",
+    "source": "SOURCE_MODEL",
+    "target": "TARGET_ENVIRONMENT",
+    "is_main": true,
+    "is_final": true,
+    "text": "",
+    "text_delta": "",
+    "thinking": "",
+    "error_message": null,
+    "update": {
+      "cascadeId": "34496d539a0d82c89acaa1a6020e2158",
+      "trajectoryId": "34496d539a0d82c89acaa1a6020e2158",
+      "stepIndex": 6,
+      "state": "STATE_DONE"
+    }
+  },
+  {
+    "type": "antigravity_turn_completed",
+    "model": "gemini-3-flash-preview",
+    "stop_reason": "STOP_REASON_END_TURN",
+    "is_error": false
+  }
+]

@@ -3,7 +3,7 @@ use axum::{
     http::{header, HeaderValue},
     middleware::Next,
     response::Response,
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use governor::clock::QuantaInstant;
@@ -142,22 +142,7 @@ fn rate_limit(
     Ok(GovernorLayer::new(Arc::new(config)))
 }
 
-/// Build the full application router: API routes, WebSocket endpoints,
-/// rate-limited route groups, embedded frontend assets, and middleware.
-pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
-    // Setup CORS
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
-    // The forward-host gate is the outermost layer; the main `app_state`
-    // binding is consumed by `.with_state` below.
-    let app_state_for_forward_gate = app_state.clone();
-    let app_state_for_linked_gate = app_state.clone();
-    let app_state_for_logging = app_state.clone();
-    let app_state_for_redaction = app_state.clone();
-
+fn rate_limited_routes(app_state: Arc<AppState>) -> anyhow::Result<Router> {
     // Rate-limited device-code creation. Keep this strict: creating a code is
     // user-visible work and should not be spammed.
     let auth_device_code_routes = Router::new()
@@ -222,11 +207,30 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             get(handlers::downloads::proxy_binary).head(handlers::downloads::proxy_binary),
         )
         .layer(rate_limit(6, 10)?)
-        .with_state(app_state.clone());
+        .with_state(app_state);
 
+    Ok(Router::new()
+        .merge(auth_device_code_routes)
+        .merge(auth_device_poll_routes)
+        .merge(auth_login_routes)
+        .merge(auth_device_action_routes)
+        .merge(download_routes))
+}
+
+fn public_and_infra_routes() -> anyhow::Result<Router<Arc<AppState>>> {
     Ok(Router::new()
         // Legacy exhibit links stay valid without embedding its marketing media.
         .merge(handlers::aperture::router())
+        .merge(handlers::shared_hosts::routes())
+        .route(
+            "/api/pebble",
+            get(handlers::pebble::get).put(handlers::pebble::update),
+        )
+        .route("/api/pebble/rotate", post(handlers::pebble::rotate))
+        .route(
+            "/api/webhooks/pebble/{id}",
+            post(handlers::pebble::receive).layer(rate_limit(1, 30)?),
+        )
         // Health check endpoint
         .route(
             "/api/health",
@@ -260,7 +264,22 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             "/api/plugins",
             get(handlers::plugins::list_plugins).patch(handlers::plugins::set_session_plugin),
         )
-        // Session API routes
+        .route(
+            "/api/shared-hosts/{host}/reconcile",
+            post(handlers::shared_dispatch::reconcile),
+        )
+        .route(
+            "/api/shared-hosts/{host}/workers/{session}/claim",
+            post(handlers::shared_dispatch::claim),
+        )
+        .route(
+            "/api/shared-hosts/{host}/workers/{session}/status",
+            post(handlers::shared_dispatch::status),
+        ))
+}
+
+fn session_routes() -> Router<Arc<AppState>> {
+    Router::new()
         .route("/api/sessions", get(handlers::sessions::list_sessions))
         .route(
             "/api/sessions/{id}",
@@ -269,6 +288,10 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         .route(
             "/api/sessions/{id}/name",
             patch(handlers::sessions::rename_session),
+        )
+        .route(
+            "/api/sessions/{id}/model",
+            patch(handlers::sessions::set_session_model),
         )
         .route(
             "/api/sessions/{id}/stop",
@@ -282,6 +305,10 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             "/api/sessions/{id}/resume",
             post(handlers::sessions::resume_session),
         )
+        .route(
+            "/api/sessions/{session_id}/fork",
+            post(handlers::launchers::fork_session),
+        )
         // Session member management routes
         .route(
             "/api/sessions/{id}/members",
@@ -290,7 +317,7 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         )
         .route(
             "/api/sessions/{id}/members/{user_id}",
-            axum::routing::delete(handlers::sessions::remove_session_member)
+            delete(handlers::sessions::remove_session_member)
                 .patch(handlers::sessions::update_session_member_role),
         )
         .route(
@@ -304,7 +331,7 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         )
         .route(
             "/api/sessions/{id}/edit-stack/{item_id}",
-            axum::routing::patch(handlers::edit_stack::update_edit_stack_item)
+            patch(handlers::edit_stack::update_edit_stack_item)
                 .delete(handlers::edit_stack::delete_edit_stack_item),
         )
         .route(
@@ -330,10 +357,48 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         )
         .route(
             "/api/sessions/{id}/forwards/public",
-            axum::routing::patch(handlers::forwards::set_forward_public),
+            patch(handlers::forwards::set_forward_public),
         )
         // The caller's forwards across sessions, for Settings ▸ Sessions.
         .route("/api/forwards", get(handlers::forwards::list_user_forwards))
+        // Image serving endpoint — authenticated (closes #786). Auth check
+        // lives in the handler via `extract_user_id`, matching the pattern
+        // every other cookie-gated handler in this router uses.
+        .route("/api/images/{id}", get(handlers::images::serve_image))
+        .route(
+            "/api/sessions/{id}/files/pull",
+            get(handlers::files::pull_session_file),
+        )
+        // Working groups (sessions arranged side by side as lanes)
+        .route(
+            "/api/groups",
+            get(handlers::working_groups::list_groups).post(handlers::working_groups::create_group),
+        )
+        .route(
+            "/api/groups/{id}",
+            patch(handlers::working_groups::update_group)
+                .delete(handlers::working_groups::delete_group),
+        )
+        .route(
+            "/api/sessions/{parent}/spawn-policy",
+            get(handlers::session_spawn::get_policy).patch(handlers::session_spawn::set_policy),
+        )
+        .route(
+            "/api/sessions/{parent}/spawn-requests",
+            get(handlers::session_spawn::list_requests),
+        )
+        .route(
+            "/api/sessions/{parent}/spawn-requests/{request}/approve",
+            post(handlers::session_spawn::approve),
+        )
+        .route(
+            "/api/sessions/{parent}/spawn-requests/{request}/deny",
+            post(handlers::session_spawn::deny),
+        )
+}
+
+fn agent_routes(max_video_bytes: usize, max_audio_bytes: usize) -> Router<Arc<AppState>> {
+    Router::new()
         .route(
             "/api/agent/sessions/{id}/forwards",
             get(handlers::forwards::list_forwards)
@@ -345,6 +410,10 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         .route(
             "/api/agent/sessions",
             get(handlers::agent_comms::list_agent_sessions),
+        )
+        .route(
+            "/api/agent/sessions/{id}/attachments",
+            post(handlers::agent_attachments::upload),
         )
         .route(
             "/api/agent/sessions/{id}/message",
@@ -374,9 +443,8 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         // axum's 2 MB default would reject most media uploads.
         .route(
             "/api/agent/sessions/{id}/media",
-            post(handlers::agent_comms::show_media).layer(axum::extract::DefaultBodyLimit::max(
-                app_state.max_video_mb as usize * 1024 * 1024,
-            )),
+            post(handlers::agent_comms::show_media)
+                .layer(axum::extract::DefaultBodyLimit::max(max_video_bytes)),
         )
         // `agent-portal show <file>.md`: display a Markdown document. The
         // handler caps the text at `MAX_SHOW_DOCUMENT_BYTES`, well inside
@@ -399,6 +467,14 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             "/api/agent/sessions/{id}/group-status",
             post(handlers::agent_comms::post_group_status),
         )
+        .route(
+            "/api/agent/sessions/{parent}/children",
+            get(handlers::session_spawn::children).post(handlers::session_spawn::start),
+        )
+        .route(
+            "/api/agent/sessions/{parent}/children/{child}/stop",
+            post(handlers::session_spawn::stop_child),
+        )
         // Serve videos shown via `agent-portal show`, with HTTP Range support.
         .route("/api/media/{id}", get(handlers::media_store::serve_media))
         // Voice recordings post the whole utterance as the body; the handler
@@ -406,10 +482,13 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         // one first.
         .route(
             "/api/stt/transcribe",
-            post(handlers::stt::transcribe).layer(axum::extract::DefaultBodyLimit::max(
-                app_state.max_audio_mb as usize * 1024 * 1024,
-            )),
+            post(handlers::stt::transcribe)
+                .layer(axum::extract::DefaultBodyLimit::max(max_audio_bytes)),
         )
+}
+
+fn history_and_metrics_routes() -> Router<Arc<AppState>> {
+    Router::new()
         .route(
             "/api/history/sessions/{user}/{session}/recovery",
             get(handlers::history_restore::restore_status)
@@ -445,6 +524,10 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             "/api/metrics/turns",
             get(handlers::turn_metrics::list_aggregated_turn_metrics),
         )
+}
+
+fn auth_and_account_routes() -> Router<Arc<AppState>> {
+    Router::new()
         // Linked credentials remain confined to their approved grant.
         .route("/api/ws-ticket", post(handlers::federation::tickets::issue))
         .route(
@@ -457,7 +540,7 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         )
         .route(
             "/api/linked-grants/{id}",
-            axum::routing::delete(handlers::federation::credentials::revoke),
+            delete(handlers::federation::credentials::revoke),
         )
         // Proxy token management endpoints
         .route(
@@ -471,62 +554,21 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         )
         .route(
             "/api/proxy-tokens/{id}",
-            axum::routing::delete(handlers::proxy_tokens::revoke_token_handler),
+            delete(handlers::proxy_tokens::revoke_token_handler),
         )
         .route(
             "/api/proxy-tokens/{id}/renew",
             post(handlers::proxy_tokens::renew_token_handler),
         )
-        // Image serving endpoint — authenticated (closes #786). Auth check
-        // lives in the handler via `extract_user_id`, matching the pattern
-        // every other cookie-gated handler in this router uses.
-        .route("/api/images/{id}", get(handlers::images::serve_image))
-        .route(
-            "/api/sessions/{id}/files/pull",
-            get(handlers::files::pull_session_file),
-        )
-        // Working groups (sessions arranged side by side as lanes)
-        .route(
-            "/api/groups",
-            get(handlers::working_groups::list_groups).post(handlers::working_groups::create_group),
-        )
-        .route(
-            "/api/groups/{id}",
-            axum::routing::patch(handlers::working_groups::update_group)
-                .delete(handlers::working_groups::delete_group),
-        )
-        // Scheduled task management endpoints
-        .route(
-            "/api/scheduled-tasks",
-            get(handlers::scheduled_tasks::list_tasks_handler)
-                .post(handlers::scheduled_tasks::create_task_handler),
-        )
-        .route(
-            "/api/scheduled-tasks/{id}",
-            axum::routing::patch(handlers::scheduled_tasks::update_task_handler)
-                .delete(handlers::scheduled_tasks::delete_task_handler),
-        )
-        .route(
-            "/api/scheduled-tasks/upcoming",
-            get(handlers::scheduled_tasks::upcoming_tasks_handler),
-        )
-        .route(
-            "/api/scheduled-tasks/{id}/run-now",
-            post(handlers::scheduled_tasks::run_task_now),
-        )
-        .route(
-            "/api/scheduled-tasks/{id}/runs",
-            get(handlers::scheduled_tasks::list_runs_handler),
-        )
         // Push notification subscriptions (mobile-apps plan C1)
         .route("/api/session-attention", get(handlers::attention::list))
         .route(
             "/api/sessions/{id}/attention",
-            axum::routing::post(handlers::attention::update),
+            post(handlers::attention::update),
         )
         .route(
             "/api/push/subscriptions/{id}/test",
-            axum::routing::post(handlers::push::test_subscription),
+            post(handlers::push::test_subscription),
         )
         .route("/api/push/vapid-key", get(handlers::push::get_vapid_key))
         .route(
@@ -535,7 +577,7 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         )
         .route(
             "/api/push/subscriptions/{id}",
-            axum::routing::delete(handlers::push::delete_subscription),
+            delete(handlers::push::delete_subscription),
         )
         .route(
             "/api/push/prefs",
@@ -551,7 +593,7 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         )
         .route(
             "/api/settings/identities/{id}",
-            axum::routing::delete(handlers::identities::unlink_identity),
+            delete(handlers::identities::unlink_identity),
         )
         .route(
             "/api/portal-connections",
@@ -560,7 +602,7 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         )
         .route(
             "/api/portal-connections/{id}",
-            axum::routing::patch(handlers::portal_connections::update_portal_connection)
+            patch(handlers::portal_connections::update_portal_connection)
                 .delete(handlers::portal_connections::delete_portal_connection),
         )
         .route(
@@ -581,7 +623,61 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         .route(AUTH_LOGOUT, get(handlers::auth::logout))
         // Non-rate-limited device flow verify page (form + browser refreshes)
         .route(AUTH_DEVICE, get(handlers::device_flow::device_verify_page))
-        // WebSocket routes (paths from ws-bridge endpoint definitions)
+}
+
+fn scheduled_task_routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route(
+            "/api/agent/sessions/{session}/schedule-access-requests",
+            post(handlers::scheduled_tasks::access_cards::request),
+        )
+        .route(
+            "/api/sessions/{session}/schedule-access-requests/{id}",
+            get(handlers::scheduled_tasks::access_cards::inspect)
+                .post(handlers::scheduled_tasks::access_cards::decide),
+        )
+        // Scheduled task management endpoints
+        .route(
+            "/api/scheduled-tasks/{task}/agent-access",
+            get(handlers::scheduled_tasks::agent_access::grants)
+                .put(handlers::scheduled_tasks::agent_access::set_grant),
+        )
+        .route(
+            "/api/agent/sessions/{session}/scheduled-tasks",
+            get(handlers::scheduled_tasks::agent_access::list),
+        )
+        .route(
+            "/api/agent/sessions/{session}/scheduled-tasks/{task}",
+            get(handlers::scheduled_tasks::agent_access::view)
+                .patch(handlers::scheduled_tasks::agent_access::edit),
+        )
+        .route(
+            "/api/scheduled-tasks",
+            get(handlers::scheduled_tasks::list_tasks_handler)
+                .post(handlers::scheduled_tasks::create_task_handler),
+        )
+        .route(
+            "/api/scheduled-tasks/{id}",
+            patch(handlers::scheduled_tasks::update_task_handler)
+                .delete(handlers::scheduled_tasks::delete_task_handler),
+        )
+        .route(
+            "/api/scheduled-tasks/upcoming",
+            get(handlers::scheduled_tasks::upcoming_tasks_handler),
+        )
+        .route(
+            "/api/scheduled-tasks/{id}/run-now",
+            post(handlers::scheduled_tasks::run_task_now),
+        )
+        .route(
+            "/api/scheduled-tasks/{id}/runs",
+            get(handlers::scheduled_tasks::list_runs_handler),
+        )
+}
+
+fn websocket_routes() -> Router<Arc<AppState>> {
+    // WebSocket routes (paths from ws-bridge endpoint definitions)
+    Router::new()
         .route(
             shared::SessionEndpoint::PATH,
             get(handlers::websocket::handle_session_websocket),
@@ -598,31 +694,10 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             shared::LauncherEndpoint::PATH,
             get(handlers::websocket::handle_launcher_websocket),
         )
-        .route(
-            "/api/agent/sessions/{parent}/children",
-            get(handlers::session_spawn::children).post(handlers::session_spawn::start),
-        )
-        .route(
-            "/api/agent/sessions/{parent}/children/{child}/stop",
-            post(handlers::session_spawn::stop_child),
-        )
-        .route(
-            "/api/sessions/{parent}/spawn-policy",
-            get(handlers::session_spawn::get_policy).patch(handlers::session_spawn::set_policy),
-        )
-        .route(
-            "/api/sessions/{parent}/spawn-requests",
-            get(handlers::session_spawn::list_requests),
-        )
-        .route(
-            "/api/sessions/{parent}/spawn-requests/{request}/approve",
-            post(handlers::session_spawn::approve),
-        )
-        .route(
-            "/api/sessions/{parent}/spawn-requests/{request}/deny",
-            post(handlers::session_spawn::deny),
-        )
-        // Launcher API routes
+}
+
+fn launcher_routes() -> Router<Arc<AppState>> {
+    Router::new()
         .route("/api/launchers", get(handlers::launchers::list_launchers))
         .route(
             "/api/launchers/{launcher_id}/plugins",
@@ -637,10 +712,6 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             "/api/launchers/{launcher_id}/external-sessions/{agent}",
             get(handlers::session_imports::list_external_sessions)
                 .post(handlers::session_imports::import_session),
-        )
-        .route(
-            "/api/sessions/{session_id}/fork",
-            post(handlers::launchers::fork_session),
         )
         .route(
             "/api/launchers/{launcher_id}/update",
@@ -674,7 +745,10 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
             "/api/launchers/{launcher_id}/agents/{agent_type}/install",
             post(handlers::launchers::install_agent),
         )
-        // Admin dashboard routes (admin-only)
+}
+
+fn admin_routes() -> Router<Arc<AppState>> {
+    Router::new()
         .route(
             "/api/admin/federation-policy",
             get(handlers::federation::policy::get_policy)
@@ -687,14 +761,11 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         .route("/api/admin/stats", get(handlers::admin::get_stats))
         .route("/api/admin/audit", get(crate::audit::list))
         .route("/api/admin/users", get(handlers::admin::list_users))
-        .route(
-            "/api/admin/users/{id}",
-            axum::routing::patch(handlers::admin::update_user),
-        )
+        .route("/api/admin/users/{id}", patch(handlers::admin::update_user))
         .route("/api/admin/sessions", get(handlers::admin::list_sessions))
         .route(
             "/api/admin/sessions/{id}",
-            axum::routing::delete(handlers::admin::delete_session),
+            delete(handlers::admin::delete_session),
         )
         // Admin custom subdomains (docs/PORT_FORWARDING.md)
         .route(
@@ -704,21 +775,49 @@ pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
         )
         .route(
             "/api/admin/subdomains/{label}",
-            axum::routing::delete(handlers::admin_subdomains::delete_custom_subdomain),
+            delete(handlers::admin_subdomains::delete_custom_subdomain),
         )
         .route(
             "/api/admin/forwards",
             get(handlers::admin_subdomains::list_admin_forwards),
         )
+}
+
+/// Build the full application router: API routes, WebSocket endpoints,
+/// rate-limited route groups, embedded frontend assets, and middleware.
+pub fn build_router(app_state: Arc<AppState>) -> anyhow::Result<Router> {
+    // Setup CORS
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    // The forward-host gate is the outermost layer; the main `app_state`
+    // binding is consumed by `.with_state` below.
+    let app_state_for_forward_gate = app_state.clone();
+    let app_state_for_linked_gate = app_state.clone();
+    let app_state_for_logging = app_state.clone();
+    let app_state_for_redaction = app_state.clone();
+
+    let max_video_bytes = app_state.max_video_mb as usize * 1024 * 1024;
+    let max_audio_bytes = app_state.max_audio_mb as usize * 1024 * 1024;
+    let rate_limited = rate_limited_routes(app_state.clone())?;
+
+    Ok(Router::new()
+        .merge(public_and_infra_routes()?)
+        .merge(session_routes())
+        .merge(agent_routes(max_video_bytes, max_audio_bytes))
+        .merge(history_and_metrics_routes())
+        .merge(auth_and_account_routes())
+        .merge(scheduled_task_routes())
+        .merge(websocket_routes())
+        .merge(launcher_routes())
+        .merge(admin_routes())
         .merge(handlers::secrets::router(app_state.clone()))
         // Add single unified state
         .with_state(app_state)
         // Merge rate-limited route groups
-        .merge(auth_device_code_routes)
-        .merge(auth_device_poll_routes)
-        .merge(auth_login_routes)
-        .merge(auth_device_action_routes)
-        .merge(download_routes)
+        .merge(rate_limited)
         // Serve embedded frontend assets with SPA fallback
         .merge(
             memory_serve::load!()

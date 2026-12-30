@@ -56,26 +56,7 @@ pub(crate) fn create_group_aware_fork(
         |conn, group| {
             crate::db::session_lifecycle::create_desired_session(conn, draft)?;
             if let Some(group) = group {
-                if group.lanes.len() >= shared::api::MAX_GROUP_LANES {
-                    return Err(AppError::Conflict(
-                        "Working group is full; remove a worker before forking",
-                    ));
-                }
-                let last = lanes::table
-                    .filter(lanes::group_id.eq(group.id))
-                    .select(diesel::dsl::max(lanes::position))
-                    .first::<Option<i32>>(conn)?;
-                diesel::insert_into(lanes::table)
-                    .values((
-                        lanes::group_id.eq(group.id),
-                        lanes::session_id.eq(child),
-                        lanes::role.eq(LaneRole::Worker.as_str()),
-                        lanes::position.eq(last.unwrap_or(-1) + 1),
-                    ))
-                    .execute(conn)?;
-                diesel::update(groups::table.find(group.id))
-                    .set(groups::updated_at.eq(diesel::dsl::now))
-                    .execute(conn)?;
+                append_worker(conn, group, child)?;
             }
             // The new child has no connection yet. Its initial prompt replays
             // from Postgres along with any roster reminder after registration.
@@ -97,6 +78,86 @@ pub(crate) fn create_group_aware_fork(
                 None,
             )?;
             Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+fn append_worker(
+    conn: &mut PgConnection,
+    group: &WorkingGroupInfo,
+    child: Uuid,
+) -> Result<(), AppError> {
+    if group.lanes.len() >= shared::api::MAX_GROUP_LANES {
+        return Err(AppError::Conflict(
+            "Working group is full; remove a worker before adding a session",
+        ));
+    }
+    let last = lanes::table
+        .filter(lanes::group_id.eq(group.id))
+        .select(diesel::dsl::max(lanes::position))
+        .first::<Option<i32>>(conn)?;
+    diesel::insert_into(lanes::table)
+        .values((
+            lanes::group_id.eq(group.id),
+            lanes::session_id.eq(child),
+            lanes::role.eq(LaneRole::Worker.as_str()),
+            lanes::position.eq(last.unwrap_or(-1) + 1),
+        ))
+        .execute(conn)?;
+    diesel::update(groups::table.find(group.id))
+        .set(groups::updated_at.eq(diesel::dsl::now))
+        .execute(conn)?;
+    Ok(())
+}
+
+/// Create the session, its initial input, worker lane and roster reminders
+/// atomically, using the same owner lock as interactive roster changes.
+pub(crate) fn spawn_group_worker(
+    state: &AppState,
+    owner: Uuid,
+    target: &str,
+    child: Uuid,
+    create: impl FnOnce(&mut PgConnection) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    edit_roster(
+        state,
+        owner,
+        &[],
+        false,
+        |conn| {
+            let owned = groups::table.filter(groups::owner_id.eq(owner));
+            let id = if let Ok(id) = target.parse::<Uuid>() {
+                owned
+                    .filter(groups::id.eq(id))
+                    .select(groups::id)
+                    .first(conn)
+                    .optional()?
+            } else {
+                let ids = owned
+                    .filter(groups::name.eq(target))
+                    .select(groups::id)
+                    .limit(2)
+                    .load::<Uuid>(conn)?;
+                match ids.as_slice() {
+                    [] => None,
+                    [id] => Some(*id),
+                    _ => {
+                        return Err(AppError::BadRequest(
+                            "Group name is ambiguous; use its UUID",
+                        ))
+                    }
+                }
+            };
+            Ok(Some(id.ok_or(AppError::NotFound("working group"))?))
+        },
+        |conn, group| {
+            create(conn)?;
+            append_worker(
+                conn,
+                group.ok_or(AppError::NotFound("working group"))?,
+                child,
+            )
         },
     )?;
     Ok(())
@@ -139,13 +200,13 @@ fn edit_roster(
             change(conn, before.iter().find(|g| Some(g.id) == id))?;
             let mut after = load_groups(conn, owner, Some(&ids))?;
             let bodies = change_notices(&before, &after);
-            let targets: Vec<(Uuid, String)> = sessions::table
+            let targets: Vec<Uuid> = sessions::table
                 .filter(sessions::user_id.eq(owner))
                 .filter(sessions::id.eq_any(bodies.keys().copied().collect::<Vec<_>>()))
                 // Legacy groups may contain a scheduled session. A roster edit
                 // must never enqueue an extra turn into a cron run.
                 .filter(sessions::scheduled_task_id.is_null())
-                .select((sessions::id, sessions::session_key))
+                .select(sessions::id)
                 .order_by(sessions::id)
                 .load(conn)?;
             let group = after
@@ -153,7 +214,7 @@ fn edit_roster(
                 .position(|g| Some(g.id) == id)
                 .map(|i| after.swap_remove(i));
             let mut notices = Vec::with_capacity(targets.len());
-            for (target, key) in targets {
+            for target in targets {
                 let mut body = bodies[&target].clone();
                 if let Some(group) = group
                     .as_ref()
@@ -177,13 +238,13 @@ fn edit_roster(
                     },
                     None,
                 )?;
-                notices.push((key, stored));
+                notices.push(stored);
             }
             Ok((id, group, notices))
         })?;
         drop(conn);
-        for (key, input) in notices {
-            state.session_manager.deliver_stored_input(&key, input);
+        for input in notices {
+            state.session_manager.deliver_stored_input(input);
         }
         if id.is_some() {
             state
@@ -355,11 +416,9 @@ mod tests {
             .execute(&mut conn)
             .unwrap();
         let (sender, mut receiver) = crate::handlers::websocket::conn_channel(8);
-        state.session_manager.register_session(
-            first.to_string().into(),
-            sender,
-            Default::default(),
-        );
+        state
+            .session_manager
+            .register_session(first.into(), sender, Default::default());
 
         // The UUID order stages the first reminder before the second
         // recipient's sequence increment overflows. No roster or staged
@@ -512,7 +571,7 @@ mod tests {
         let (tx, mut rx) = crate::handlers::websocket::conn_channel(8);
         state
             .session_manager
-            .register_session(moved.to_string().into(), tx, Default::default());
+            .register_session(moved.into(), tx, Default::default());
         assert!(matches!(
             rx.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)

@@ -13,7 +13,7 @@ use shared::api::{HistoryManifest, HistoryMessageLine};
 
 use super::fetch::{self, fetch_json, Load};
 use super::media_rewrite::rewrite_media_urls;
-use crate::components::message_renderer::{
+use crate::components::renderers::message::{
     group_messages, MessageGroup, MessageGroupRenderer, RenderedMessage,
 };
 use crate::Route;
@@ -259,6 +259,7 @@ fn to_rendered(line: &HistoryMessageLine, user: &str, session: &str) -> Rendered
     let raw = serde_json::to_string(&line.content).unwrap_or_else(|_| "{}".to_string());
     let content = rewrite_media_urls(&raw, user, session);
     let meta = shared::PortalMeta {
+        message_id: uuid::Uuid::parse_str(&line.id).ok(),
         source_created_at: line.source_created_at.clone(),
         created_at: (!line.created_at.is_empty()).then(|| line.created_at.clone()),
         ..Default::default()

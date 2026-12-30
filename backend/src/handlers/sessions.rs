@@ -68,47 +68,49 @@ pub async fn list_sessions(
     State(app_state): State<Arc<AppState>>,
     CurrentUserId(current_user_id): CurrentUserId,
 ) -> Result<Json<SessionListResponse>, AppError> {
-    let mut conn = app_state.conn()?;
+    let manager = app_state.session_manager.clone();
+    app_state
+        .with_db(move |conn| {
+            use crate::schema::{session_members, sessions};
 
-    use crate::schema::{session_members, sessions};
+            let results: Vec<(Session, String)> = sessions::table
+                .inner_join(session_members::table.on(session_members::session_id.eq(sessions::id)))
+                .filter(session_members::user_id.eq(current_user_id))
+                .filter(sessions::status.ne(SessionStatus::Replaced.as_str()))
+                .select((Session::as_select(), session_members::role))
+                .order((
+                    sessions::last_messaged_at.desc(),
+                    sessions::created_at.desc(),
+                    sessions::id.asc(),
+                ))
+                .load(conn)?;
 
-    let results: Vec<(Session, String)> = sessions::table
-        .inner_join(session_members::table.on(session_members::session_id.eq(sessions::id)))
-        .filter(session_members::user_id.eq(current_user_id))
-        .filter(sessions::status.ne(SessionStatus::Replaced.as_str()))
-        .select((Session::as_select(), session_members::role))
-        .order((
-            sessions::last_messaged_at.desc(),
-            sessions::created_at.desc(),
-            sessions::id.asc(),
-        ))
-        .load(&mut conn)?;
+            let sessions_with_role = results
+                .into_iter()
+                .map(|(mut session, role)| {
+                    // `Session::launcher_version` (the DB column added in #1454) holds
+                    // the launcher version captured at session-create time. This wire
+                    // shape has always exposed the *live* launcher version, so replace
+                    // the flattened value with the currently-connected one. Carrying
+                    // both a flattened and a separate explicit `launcher_version` field
+                    // produced a duplicate JSON key that failed frontend deserialization
+                    // (emptying the whole session list) whenever a launcher was online.
+                    session.launcher_version = manager.launcher_version(session.launcher_id);
+                    let rules =
+                        crate::secrets::redaction::snapshot_for_user(conn, session.user_id)?;
+                    redact_session_metadata(&mut session, &rules);
+                    Ok::<_, AppError>(SessionWithRole {
+                        session,
+                        my_role: role.parse().unwrap_or(SessionRole::Unknown),
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
 
-    let sessions_with_role = results
-        .into_iter()
-        .map(|(mut session, role)| {
-            // `Session::launcher_version` (the DB column added in #1454) holds
-            // the launcher version captured at session-create time. This wire
-            // shape has always exposed the *live* launcher version, so replace
-            // the flattened value with the currently-connected one. Carrying
-            // both a flattened and a separate explicit `launcher_version` field
-            // produced a duplicate JSON key that failed frontend deserialization
-            // (emptying the whole session list) whenever a launcher was online.
-            session.launcher_version = app_state
-                .session_manager
-                .launcher_version(session.launcher_id);
-            let rules = crate::secrets::redaction::snapshot_for_user(&mut conn, session.user_id)?;
-            redact_session_metadata(&mut session, &rules);
-            Ok::<_, AppError>(SessionWithRole {
-                session,
-                my_role: role.parse().unwrap_or(SessionRole::Unknown),
-            })
+            Ok(Json(SessionListResponse {
+                sessions: sessions_with_role,
+            }))
         })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    Ok(Json(SessionListResponse {
-        sessions: sessions_with_role,
-    }))
+        .await
 }
 
 /// Change only the durable Portal display name; running agents keep their IDs
@@ -141,6 +143,60 @@ pub async fn rename_session(
     Ok(Json(shared::api::RenameSessionResponse {
         session_id,
         session_name: name.to_string(),
+    }))
+}
+
+/// Save the model a session launches with and, if it is running, restart it
+/// on that model. The conversation carries over: the restart is the same
+/// relaunch heartbeat reconciliation gives any unpaused session that is not
+/// running, and it resumes the session.
+///
+/// Editing the stored arguments alone is not enough while the process runs:
+/// a reconnecting proxy re-registers with the arguments it was started with
+/// (`session_lifecycle::reattach`), which would quietly restore the old model.
+/// Restarting is what makes the change stick.
+pub async fn set_session_model(
+    State(app_state): State<Arc<AppState>>,
+    CurrentUserId(user_id): CurrentUserId,
+    Path(session_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<shared::api::SetSessionModelRequest>,
+) -> Result<Json<shared::api::SetSessionModelResponse>, AppError> {
+    use crate::schema::sessions;
+    crate::auth::require_session_lifecycle_scope(&app_state, &headers, session_id)?;
+    let mut conn = app_state.conn()?;
+    let session =
+        crate::handlers::session_access::verify_session_mutator(&mut conn, session_id, user_id)?;
+    if session.status == SessionStatus::Replaced.as_str() {
+        return Err(AppError::Conflict("Session has been replaced"));
+    }
+    let model = shared::model_args::validate_model_id(&request.model)
+        .map_err(AppError::BadRequest)?
+        .to_string();
+    let agent_type = shared::AgentType::parse_or_default(&session.agent_type);
+    let args = shared::model_args::with_model(agent_type, &session.claude_args.0, &model);
+
+    let changed = diesel::update(sessions::table.find(session_id))
+        .set(sessions::claude_args.eq(crate::models::JsonVec(args)))
+        .execute(&mut conn)?;
+    if changed == 0 {
+        return Err(AppError::NotFound("Session not found"));
+    }
+
+    // Stop without pausing: the durable state still says "run", so the
+    // launcher relaunches it with the arguments saved above. A paused session
+    // simply starts on the new model when it is resumed.
+    let restarting = !session.paused && {
+        app_state.session_manager.disconnect_session(session_id);
+        app_state
+            .session_manager
+            .stop_session_on_launcher(session_id, None, None)
+    };
+
+    Ok(Json(shared::api::SetSessionModelResponse {
+        session_id,
+        model,
+        restarting,
     }))
 }
 
@@ -269,18 +325,46 @@ pub async fn delete_session(
         current_user_id,
     )?;
 
-    close_session(&app_state, conn, &session).await?;
-
-    Ok(EmptyResponse::NO_CONTENT)
+    drop(conn);
+    close_session(&app_state, &session).await
 }
 
 /// Shared close path for owner and administrator endpoints.
 pub(crate) async fn close_session(
     app_state: &AppState,
-    mut conn: crate::db::DbConnection,
     session: &crate::models::Session,
+) -> Result<EmptyResponse, AppError> {
+    let id = session.id;
+    let manager = app_state.session_manager.clone();
+    let request = app_state
+        .with_db(move |conn| {
+            super::shared_host_deletion::request(conn, &manager, id, true).map_err(Into::into)
+        })
+        .await?;
+    if let Some(request) = request {
+        if let Some(generation) = request.socket_generation {
+            app_state
+                .session_manager
+                .terminate_shared_proxy(id, generation);
+        }
+        if request.waiting
+            || !super::shared_host_deletion::finish_one(app_state, session, request.record_costs)
+                .await
+        {
+            return Ok(EmptyResponse::ACCEPTED);
+        }
+        return Ok(EmptyResponse::NO_CONTENT);
+    }
+    archive_and_delete(app_state, session, true, true).await?;
+    Ok(EmptyResponse::NO_CONTENT)
+}
+
+pub(super) async fn archive_and_delete(
+    app_state: &AppState,
+    session: &crate::models::Session,
+    record_costs: bool,
+    stop_personal: bool,
 ) -> Result<(), AppError> {
-    let session_id = session.id;
     // Close = archive-then-delete. When the archive is enabled, take a final
     // snapshot before destroying the hot rows so the session stays readable in
     // History even if the sweep never got to it (closed before the idle
@@ -288,7 +372,7 @@ pub(crate) async fn close_session(
     // invariant as retention's held trims (`RETENTION_TRIM_HELD`) — so an
     // archive outage never silently discards history. Runs on the blocking
     // pool: the object store blocks on a captured runtime handle.
-    if let Some(runtime) = app_state.archive.clone() {
+    if let Some(runtime) = app_state.archive.clone().filter(|_| record_costs) {
         let archive_session = session.clone();
         let pool = app_state.db_pool.clone();
         let archived = tokio::task::spawn_blocking(move || {
@@ -310,17 +394,24 @@ pub(crate) async fn close_session(
         }
     }
 
-    app_state.session_manager.disconnect_session(session_id);
-    app_state.session_manager.stop_session_on_launcher(
-        session_id,
-        session.launcher_id,
-        Some(session.working_directory.clone()),
-    );
-
-    super::helpers::delete_session_with_data(&mut conn, session, true, &app_state.session_manager)
-        .map_err(|e| AppError::Internal(format!("{:?}", e)))?;
-
-    Ok(())
+    let session = session.clone();
+    let manager = app_state.session_manager.clone();
+    app_state
+        .with_db(move |conn| {
+            if stop_personal {
+                manager.disconnect_session(session.id);
+                manager.stop_session_on_launcher(
+                    session.id,
+                    session.launcher_id,
+                    Some(session.working_directory.clone()),
+                );
+            }
+            super::helpers::delete_session_with_data(conn, &session, record_costs, &manager)
+                .map_err(|error| AppError::Internal(format!("{error:?}")))?;
+            manager.broadcast_to_user(&session.user_id, shared::ServerToClient::SessionListChanged);
+            Ok(())
+        })
+        .await
 }
 
 pub async fn stop_session(
@@ -361,6 +452,13 @@ pub async fn pause_session(
         current_user_id,
     )?;
 
+    if super::shared_dispatch::pause_connected_shared_worker(
+        &mut conn,
+        &app_state.session_manager,
+        session_id,
+    )? {
+        return Ok(EmptyResponse::ACCEPTED);
+    }
     crate::db::session_lifecycle::pause(&mut conn, session_id)?;
 
     app_state.session_manager.disconnect_session(session_id);
@@ -385,6 +483,13 @@ pub async fn resume_session(
         current_user_id,
     )?;
 
+    if session.status == SessionStatus::Replaced.as_str() {
+        return Err(AppError::Conflict("Session has been replaced"));
+    }
+
+    if super::shared_dispatch::resume(&mut conn, &session, current_user_id)? {
+        return Ok(EmptyResponse::ACCEPTED);
+    }
     let launcher_id = resolve_resume_launcher(&app_state, &session)
         .ok_or(AppError::NotFound("Launcher not connected"))?;
 
@@ -403,7 +508,9 @@ pub async fn resume_session(
     let agent_type = shared::AgentType::parse_or_default(&session.agent_type);
 
     let history_restore = crate::handlers::history_restore::launch_recipe(&session)?;
-    crate::db::session_lifecycle::resume(&mut conn, session_id)?;
+    if crate::db::session_lifecycle::resume(&mut conn, session_id)? == 0 {
+        return Err(AppError::Conflict("Session has been replaced"));
+    }
 
     let launch_msg = shared::ServerToLauncher::LaunchSession {
         launch_epoch: None,
@@ -707,6 +814,64 @@ pub async fn update_session_member_role(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn archive_close_works_with_one_database_connection() {
+        let Some(shared) = crate::test_support::shared_pool() else {
+            return;
+        };
+        let (user, session) = {
+            let mut conn = shared.get().unwrap();
+            let user = crate::test_support::insert_user(&mut conn, "single-slot-close");
+            let session =
+                crate::test_support::insert_session(&mut conn, user.id, "single-slot-close");
+            (user, session)
+        };
+        let pool = diesel::r2d2::Pool::builder()
+            .max_size(1)
+            .connection_timeout(std::time::Duration::from_secs(1))
+            .build(diesel::r2d2::ConnectionManager::new(
+                std::env::var("DATABASE_URL").unwrap(),
+            ))
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = crate::test_support::test_app_state(pool.into());
+        state.archive = Some(Arc::new(
+            crate::archive::ArchiveRuntime::new(crate::archive::ArchiveConfig {
+                backend: crate::archive::ArchiveBackendConfig::Local {
+                    root: dir.path().to_path_buf(),
+                },
+                transcripts: true,
+                media: false,
+            })
+            .unwrap(),
+        ));
+
+        delete_session(
+            State(Arc::new(state)),
+            CurrentUserId(user.id),
+            Path(session.id),
+            axum::http::HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        assert!(dir
+            .path()
+            .join(crate::archive::manifest_key(user.id, session.id))
+            .is_file());
+
+        let mut conn = shared.get().unwrap();
+        use crate::schema::{sessions, users};
+        assert!(sessions::table
+            .find(session.id)
+            .first::<Session>(&mut conn)
+            .optional()
+            .unwrap()
+            .is_none());
+        diesel::delete(users::table.find(user.id))
+            .execute(&mut conn)
+            .unwrap();
+    }
+
     #[test]
     fn invalid_member_role_validation_is_bad_request() {
         let err = validate_member_role(SessionRole::Owner).unwrap_err();
@@ -825,5 +990,41 @@ mod tests {
         assert_eq!(info.launcher_version.as_deref(), Some("2.13.1000"));
         assert!(matches!(info.status, SessionStatus::Active));
         assert!(matches!(info.my_role, SessionRole::Owner));
+    }
+
+    #[tokio::test]
+    async fn resume_session_rejects_replaced_session() {
+        use crate::schema::{sessions, users};
+        use crate::test_support::{insert_session, insert_user, shared_pool, test_app_state};
+
+        let Some(pool) = shared_pool() else {
+            return;
+        };
+        let state = Arc::new(test_app_state(pool));
+        let mut conn = state.conn().unwrap();
+        let owner = insert_user(&mut conn, "resume-replaced");
+        let session = insert_session(&mut conn, owner.id, "resume-replaced");
+        crate::db::session_lifecycle::pause(&mut conn, session.id).unwrap();
+        crate::db::session_lifecycle::mark_replaced(&mut conn, session.id).unwrap();
+
+        let err = resume_session(
+            State(state.clone()),
+            CurrentUserId(owner.id),
+            Path(session.id),
+            axum::http::HeaderMap::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::Conflict(_)));
+
+        let row = sessions::table
+            .find(session.id)
+            .select((sessions::status, sessions::paused))
+            .first::<(String, bool)>(&mut conn)
+            .unwrap();
+        assert_eq!(row, (SessionStatus::Replaced.as_str().to_string(), true));
+
+        let _ = diesel::delete(sessions::table.find(session.id)).execute(&mut conn);
+        let _ = diesel::delete(users::table.find(owner.id)).execute(&mut conn);
     }
 }

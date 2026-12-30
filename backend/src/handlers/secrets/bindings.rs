@@ -68,9 +68,7 @@ fn session_audience(
         || row.created_by != user
         || session.launcher_id != Some(row.launcher_id)
         || state.session_manager.launcher_owner(row.launcher_id) != Some(user)
-        || !state
-            .session_manager
-            .is_proxy_connected(&session.session_key)
+        || !state.session_manager.is_proxy_connected(&session.id)
     {
         return Err(AppError::Forbidden);
     };
@@ -692,7 +690,7 @@ mod tests {
             .unwrap();
         let (sender, _proxy_rx) = conn_channel(8);
         state.session_manager.register_session(
-            session.session_key.clone().into(),
+            session.id.into(),
             sender,
             tokio_util::sync::CancellationToken::new(),
         );

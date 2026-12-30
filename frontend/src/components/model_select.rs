@@ -16,25 +16,14 @@ use web_sys::HtmlSelectElement;
 use yew::prelude::*;
 
 /// Build the CLI args that select `model_value` for the given agent. An empty
-/// value means "agent default" and emits no args. Mirrors the mapping used when
-/// launching a session so the two paths stay identical.
-pub fn model_cli_args(agent_type: AgentType, model_value: &str) -> Vec<String> {
-    if model_value.is_empty() {
-        return Vec::new();
-    }
-    match agent_type {
-        AgentType::Claude => vec!["--model".to_string(), model_value.to_string()],
-        AgentType::Codex => vec!["-c".to_string(), format!("model={model_value}")],
-        AgentType::Muse | AgentType::Antigravity => {
-            vec!["--model".to_string(), model_value.to_string()]
-        }
-    }
-}
+/// value means "agent default" and emits no args. The backend uses the same
+/// encoding when it changes a running session's model.
+pub use shared::model_args::model_cli_args;
 
 /// `(cli_arg, display_name, is_alias)` tuples that populate the picker for
 /// `agent_type`. CodexModel::known includes hidden models without visibility
 /// metadata. Mirror the CLI picker while preserving explicit args on edit.
-fn model_catalog(agent_type: AgentType) -> Vec<(&'static str, &'static str, bool)> {
+pub(crate) fn model_catalog(agent_type: AgentType) -> Vec<(&'static str, &'static str, bool)> {
     match agent_type {
         AgentType::Claude => ClaudeModel::known()
             .iter()
@@ -363,13 +352,14 @@ mod tests {
 
     #[test]
     fn round_trips_what_model_cli_args_emits() {
-        let claude = a_known_claude_model();
-        let (found, rest) = extract_model_arg(
-            &model_cli_args(AgentType::Claude, &claude),
-            AgentType::Claude,
-        );
-        assert_eq!(found.as_deref(), Some(claude.as_str()));
-        assert!(rest.is_empty());
+        // Cover new concrete model IDs as well as aliases when the SDK catalog grows.
+        for model in ClaudeModel::known() {
+            let value = model.cli_arg();
+            let args = model_cli_args(AgentType::Claude, value);
+            let (found, rest) = extract_model_arg(&args, AgentType::Claude);
+            assert_eq!(found.as_deref(), Some(value));
+            assert!(rest.is_empty());
+        }
 
         let muse = a_known_muse_model();
         let (found, rest) =

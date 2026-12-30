@@ -394,9 +394,7 @@ pub async fn list_sessions(
     let session_infos: Vec<AdminSessionInfo> = results
         .into_iter()
         .map(|(session, user_email)| {
-            let is_connected = app_state
-                .session_manager
-                .is_proxy_connected(session.id.to_string().as_str());
+            let is_connected = app_state.session_manager.is_proxy_connected(&session.id);
 
             AdminSessionInfo {
                 id: session.id,
@@ -440,7 +438,8 @@ pub async fn delete_session(
     // first, tell the proxy and the launcher to stop, then delete the rows.
     // Keeping both routes on one implementation preserves configured history
     // and ensures the launcher cannot retain a process for a deleted session.
-    super::sessions::close_session(&app_state, conn, &session).await?;
+    drop(conn);
+    let response = super::sessions::close_session(&app_state, &session).await?;
 
     crate::audit::observe(
         &app_state,
@@ -452,11 +451,11 @@ pub async fn delete_session(
     );
 
     info!(
-        "Admin {} closed session {} ({}) - cost ${:.4} recorded",
-        admin.id, session_id, session.session_name, session.total_cost_usd
+        "Admin {} requested close for session {} ({})",
+        admin.id, session_id, session.session_name
     );
 
-    Ok(EmptyResponse::NO_CONTENT)
+    Ok(response)
 }
 
 fn admin_db_query(context: &str, error: diesel::result::Error) -> AppError {

@@ -1,0 +1,15 @@
+# The controller and the workers it launches live in separate namespaces.
+# Workers must satisfy the "restricted" Pod Security Standard.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agent-portal-system
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agent-portal-workers
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

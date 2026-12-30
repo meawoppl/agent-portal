@@ -22,6 +22,7 @@ mod log_format;
 pub mod markers;
 pub mod models;
 pub(crate) mod operational_metrics;
+mod provider;
 pub mod push;
 pub mod routes;
 pub mod scheduled_runs;
@@ -132,6 +133,22 @@ impl AppState {
     pub fn conn(&self) -> Result<db::DbConnection, crate::errors::AppError> {
         Ok(self.db_pool.get()?)
     }
+
+    /// Run synchronous Diesel work on Tokio's blocking pool and return owned data.
+    pub(crate) async fn with_db<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut db::DbConnection) -> Result<T, crate::errors::AppError>
+            + Send
+            + 'static,
+    ) -> Result<T, crate::errors::AppError> {
+        let pool = self.db_pool.clone();
+        self.db_pool
+            .run_db_work(move || {
+                let mut conn = pool.get()?;
+                operation(&mut conn)
+            })
+            .await?
+    }
 }
 
 /// Run the backend server: parse args, build state, serve with graceful
@@ -190,7 +207,9 @@ pub async fn run() -> anyhow::Result<()> {
     // Mark sessions whose proxies do not reconnect within the grace period.
     // The sweep emits SessionDisconnected candidates; dispatch only alerts
     // for unfinished work which has not already notified for the same input.
+    let mut maintenance = background::Maintenance::default();
     background::spawn_stale_session_cleanup(
+        &mut maintenance,
         pool.clone(),
         session_manager.clone(),
         notifications.clone(),
@@ -281,16 +300,26 @@ pub async fn run() -> anyhow::Result<()> {
     push::spawn_dispatcher(app_state.clone(), notification_rx, push_transport);
 
     background::spawn_periodic(
+        &mut maintenance,
         "operational health snapshot",
         Duration::from_secs(60),
         app_state.clone(),
         operational_metrics::snapshot,
     );
 
+    background::spawn_periodic(
+        &mut maintenance,
+        "shared host schedules",
+        Duration::from_secs(15),
+        app_state.clone(),
+        handlers::scheduled_tasks::shared_host::tick,
+    );
+
     // Build our application with routes
     let app = routes::build_router(app_state.clone())?;
 
     background::spawn_periodic(
+        &mut maintenance,
         "secret proposal expiry",
         Duration::from_secs(30),
         app_state.clone(),
@@ -298,6 +327,7 @@ pub async fn run() -> anyhow::Result<()> {
     );
 
     background::spawn_periodic(
+        &mut maintenance,
         "audit retention",
         Duration::from_secs(60),
         app_state.clone(),
@@ -306,6 +336,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     // Spawn background maintenance tasks
     background::spawn_periodic(
+        &mut maintenance,
         "media store sweep task (every 5 minutes)",
         Duration::from_secs(300),
         app_state.clone(),
@@ -314,25 +345,30 @@ pub async fn run() -> anyhow::Result<()> {
         },
     );
     background::spawn_periodic(
+        &mut maintenance,
         "services monitor broadcast task (every 5 seconds)",
         service_stats::BROADCAST_PERIOD,
         app_state.clone(),
         service_stats::broadcast_service_stats,
     );
     tokio::spawn(background::watch_session_lists(app_state.clone()));
+    tokio::spawn(background::watch_session_attention(app_state.clone()));
     background::spawn_periodic(
+        &mut maintenance,
         "user spend broadcast task (every 30 seconds)",
         Duration::from_secs(30),
         app_state.clone(),
         background::broadcast_user_spend_updates,
     );
     background::spawn_periodic(
+        &mut maintenance,
         "device flow cleanup task (every 60 seconds)",
         Duration::from_secs(60),
         app_state.clone(),
         background::purge_expired_device_codes,
     );
-    background::spawn_periodic(
+    background::spawn_cluster_sweep(
+        &mut maintenance,
         "message retention task (every 60 seconds)",
         Duration::from_secs(60),
         app_state.clone(),
@@ -341,13 +377,15 @@ pub async fn run() -> anyhow::Result<()> {
     // Heal sessions.status against live SessionManager truth so a live session
     // can't stay greyed-out forever after a spurious disconnect write (#1605).
     background::spawn_periodic(
+        &mut maintenance,
         "session status reconcile task (every 30 seconds)",
         Duration::from_secs(30),
         app_state.clone(),
         background::reconcile_session_status,
     );
     if app_state.session_max_age_days > 0 {
-        background::spawn_periodic(
+        background::spawn_cluster_sweep(
+            &mut maintenance,
             &format!(
                 "session age cleanup task (every hour, max age {} days)",
                 app_state.session_max_age_days
@@ -358,12 +396,14 @@ pub async fn run() -> anyhow::Result<()> {
         );
     }
     background::spawn_periodic(
+        &mut maintenance,
         "expired proxy token cleanup task (every hour)",
         Duration::from_secs(3600),
         app_state.clone(),
         background::run_expired_token_cleanup,
     );
     background::spawn_periodic(
+        &mut maintenance,
         "connection liveness sweep (every 30 seconds)",
         Duration::from_secs(handlers::websocket::LIVENESS_SWEEP_INTERVAL_SECS),
         app_state.clone(),
@@ -375,7 +415,8 @@ pub async fn run() -> anyhow::Result<()> {
         // archive scan — an S3 list plus a GET per manifest — before a single
         // row renders.
         archive.warm_scan_cache();
-        background::spawn_periodic(
+        background::spawn_cluster_sweep(
+            &mut maintenance,
             "session archive sweep (every 5 minutes)",
             Duration::from_secs(archive::ARCHIVE_SWEEP_INTERVAL_SECS),
             app_state.clone(),
@@ -392,15 +433,19 @@ pub async fn run() -> anyhow::Result<()> {
     // Serve until a signal, then drain in-flight responses for at most
     // `lifecycle::DRAIN_TIMEOUT`; the runtime stop in `main` bounds the rest.
     let shutdown_state = app_state.clone();
+    let maintenance_token = maintenance.token();
     let server = std::future::IntoFuture::into_future(
         axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
-        .with_graceful_shutdown(shutdown_signal(shutdown_state)),
+        .with_graceful_shutdown(async move {
+            shutdown_signal(shutdown_state).await;
+            maintenance_token.cancel();
+        }),
     );
     tokio::select! {
-        result = server => {
+        result = async { let result = server.await; maintenance.drain().await; result } => {
             result?;
             tracing::info!(after_s = lifecycle::since_signal(), "shutdown: HTTP connections drained");
         }

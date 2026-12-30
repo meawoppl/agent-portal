@@ -118,6 +118,23 @@ impl<T: OutboundMessage> ConnSender<T> {
             })
     }
 
+    /// File streams may be larger than the connection's queue budget. Pace
+    /// their producer while keeping the same byte accounting as live traffic.
+    pub(crate) async fn send_paced(&self, value: T) -> Result<(), ()> {
+        let size = u32::try_from(value.outbound_bytes()?).map_err(|_| ())?;
+        tokio::select! {
+            _ = self.cancel.cancelled() => Err(()),
+            _ = self.tx.closed() => Err(()),
+            result = async {
+                let permits = (
+                    self.bytes.clone().acquire_many_owned(size).await.map_err(|_| ())?,
+                    self.process.clone().acquire_many_owned(size).await.map_err(|_| ())?,
+                );
+                self.tx.send(Queued {value: Delivery::Owned(value), permits}).await.map_err(|_| ())
+            } => result
+        }
+    }
+
     pub(crate) fn send_shared(&self, value: Arc<T>, json: Utf8Bytes) -> Result<(), ()> {
         // Count each outstanding delivery even when the backing bytes are
         // shared. Many stalled viewers can all require redacted copies later.
@@ -173,6 +190,18 @@ impl<T> ConnReceiver<T> {
         let Queued { value, permits } = self.rx.recv().await?;
         self.in_flight = Some(permits);
         Some(value)
+    }
+    pub(crate) fn poll_delivery(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Delivery<T>>> {
+        self.in_flight = None;
+        self.rx.poll_recv(cx).map(|queued| {
+            queued.map(|Queued { value, permits }| {
+                self.in_flight = Some(permits);
+                value
+            })
+        })
     }
     pub fn try_recv(&mut self) -> Result<T, mpsc::error::TryRecvError>
     where

@@ -111,7 +111,10 @@ impl ClaudeLoginSession {
     /// Observe either browser approval or code completion without blocking the
     /// launcher's async runtime. Keep the terminal result for concurrent callers.
     pub fn poll(&self) -> AgentLoginOutcome {
-        let mut state = self.outcome.lock().unwrap();
+        let mut state = self
+            .outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.settled.is_none() {
             state.settled = match state.rx.try_recv() {
                 Ok(outcome) => Some(outcome),

@@ -75,7 +75,7 @@ fn setup() -> Option<Fixture> {
         .unwrap();
     let (sender, _proxy_rx) = conn_channel(8);
     state.session_manager.register_session(
-        session.session_key.clone().into(),
+        session.id.into(),
         sender,
         tokio_util::sync::CancellationToken::new(),
     );

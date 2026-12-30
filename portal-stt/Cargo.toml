@@ -10,12 +10,19 @@ anyhow = { workspace = true }
 # synchronous API, so it signs S3 + Transcribe calls itself).
 aws-credential-types = "1.2"
 aws-sigv4 = "1.2"
-base64 = "0.22.1"
+base64 = { workspace = true }
 bytes = "1"
 chrono.workspace = true
 http = "1.5.0"
 jsonwebtoken = "9.3"
-reqwest = { version = "0.12", features = ["json", "multipart"] }
+# reqwest's defaults with rustls in place of native-tls.
+reqwest = { workspace = true, features = [
+    "multipart",
+    "rustls-tls-native-roots",
+    "charset",
+    "http2",
+    "system-proxy",
+] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 shared = { path = "../shared" }

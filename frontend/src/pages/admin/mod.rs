@@ -36,7 +36,8 @@ pub use shared::api::AdminUserEntry as AdminUserInfo;
 pub use shared::api::{AdminSessionInfo, AdminStats};
 
 /// Admin page tabs
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum AdminTab {
     Overview,
     Users,
@@ -92,7 +93,18 @@ fn update_user_in(
 
 #[function_component(AdminPage)]
 pub fn admin_page(props: &AdminPageProps) -> Html {
-    let active_tab = use_state(|| AdminTab::Overview);
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct TabQuery {
+        tab: AdminTab,
+    }
+    let location = use_location();
+    let depth = location
+        .as_ref()
+        .and_then(|loc| loc.state::<crate::DashboardDepth>())
+        .map(|d| *d);
+    let active_tab = location
+        .and_then(|loc| loc.query::<TabQuery>().ok())
+        .map_or(AdminTab::Overview, |q| q.tab);
     let stats = use_state(|| None::<AdminStats>);
     let users = use_state(Vec::<AdminUserInfo>::new);
     let sessions = use_state(Vec::<AdminSessionInfo>::new);
@@ -439,8 +451,14 @@ pub fn admin_page(props: &AdminPageProps) -> Html {
     // Tab click handlers — one-line closure factory, see `make_sort_handler`
     // in `users_tab.rs` for the pattern.
     let make_tab_handler = |tab: AdminTab| {
-        let active_tab = active_tab.clone();
-        Callback::from(move |_: MouseEvent| active_tab.set(tab))
+        let navigator = navigator.clone();
+        Callback::from(move |_: MouseEvent| {
+            if tab != active_tab {
+                if let Some(nav) = &navigator {
+                    crate::panel_tab(nav, &Route::Admin, &TabQuery { tab }, depth);
+                }
+            }
+        })
     };
     let on_overview_tab = make_tab_handler(AdminTab::Overview);
     let on_users_tab = make_tab_handler(AdminTab::Users);
@@ -495,36 +513,36 @@ pub fn admin_page(props: &AdminPageProps) -> Html {
                         <>
                             <nav class="admin-tabs">
                                 <button
-                                    class={classes!("tab-btn", if *active_tab == AdminTab::Overview { Some("active") } else { None })}
+                                    class={classes!("tab-btn", if active_tab == AdminTab::Overview { Some("active") } else { None })}
                                     onclick={on_overview_tab}
                                 >
                                     { "Overview" }
                                 </button>
                                 <button
-                                    class={classes!("tab-btn", if *active_tab == AdminTab::Users { Some("active") } else { None })}
+                                    class={classes!("tab-btn", if active_tab == AdminTab::Users { Some("active") } else { None })}
                                     onclick={on_users_tab}
                                 >
                                     { format!("Users ({})", users.len()) }
                                 </button>
                                 <button
-                                    class={classes!("tab-btn", if *active_tab == AdminTab::Sessions { Some("active") } else { None })}
+                                    class={classes!("tab-btn", if active_tab == AdminTab::Sessions { Some("active") } else { None })}
                                     onclick={on_sessions_tab}
                                 >
                                     { format!("Sessions ({})", sessions.len()) }
                                 </button>
                                 <button
-                                    class={classes!("tab-btn", if *active_tab == AdminTab::Subdomains { Some("active") } else { None })}
+                                    class={classes!("tab-btn", if active_tab == AdminTab::Subdomains { Some("active") } else { None })}
                                     onclick={on_subdomains_tab}
                                 >
                                     { "Subdomains" }
                                 </button>
-                                <button class={classes!("tab-btn", if *active_tab == AdminTab::Federation { Some("active") } else { None })} onclick={on_federation_tab}>{"Federation"}</button>
-                                <button class={classes!("tab-btn", (*active_tab == AdminTab::Audit).then_some("active"))} onclick={on_audit_tab}>{"Audit log"}</button>
+                                <button class={classes!("tab-btn", if active_tab == AdminTab::Federation { Some("active") } else { None })} onclick={on_federation_tab}>{"Federation"}</button>
+                                <button class={classes!("tab-btn", (active_tab == AdminTab::Audit).then_some("active"))} onclick={on_audit_tab}>{"Audit log"}</button>
                             </nav>
 
                             <div class="admin-content">
                                 {
-                                    match *active_tab {
+                                    match active_tab {
                                         AdminTab::Overview => {
                                             html! {
                                                 <AdminOverviewTab stats={(*stats).clone()} />

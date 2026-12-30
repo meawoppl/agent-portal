@@ -40,7 +40,7 @@ pub(super) fn epoch_secs() -> u64 {
 
 impl SessionManager {
     /// Record inbound activity from a proxy connection.
-    pub fn touch_session(&self, session_key: &str) {
+    pub fn touch_session(&self, session_key: &uuid::Uuid) {
         if let Some(conn) = self.sessions.get(session_key) {
             conn.last_seen.store(epoch_secs(), Ordering::Relaxed);
         }
@@ -71,7 +71,7 @@ impl SessionManager {
                 now.saturating_sub(e.value().last_seen.load(Ordering::Relaxed))
                     > proxy_deadline_secs
             })
-            .map(|e| (e.key().clone(), e.value().gen))
+            .map(|e| (*e.key(), e.value().gen))
             .collect();
 
         let mut proxies_evicted = 0;
@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn eviction_log_keeps_registered_identity_after_socket_context_has_ended() {
         let manager = SessionManager::new();
-        let key = SessionId::new(uuid::Uuid::new_v4().to_string());
+        let key = uuid::Uuid::new_v4();
         let (tx, _rx) = super::super::conn_channel(16);
         let logs = crate::log_context::tests::capture(|| {
             let span = tracing::info_span!(
@@ -155,7 +155,7 @@ mod tests {
                 session_name = "log-review",
                 computer = "test-mac"
             );
-            span.in_scope(|| manager.register_session(key.clone(), tx, CancellationToken::new()));
+            span.in_scope(|| manager.register_session(key.into(), tx, CancellationToken::new()));
             manager
                 .sessions
                 .get(&key)
@@ -198,19 +198,21 @@ mod tests {
 
     #[test]
     fn sweep_evicts_silent_connections_and_spares_fresh() {
+        let fresh = uuid::Uuid::new_v4();
+        let stale = uuid::Uuid::new_v4();
         let mgr = SessionManager::new();
 
         // Fresh proxy connection.
         let (tx_fresh, _rx_fresh) = crate::handlers::websocket::conn_channel(64);
-        mgr.register_session("fresh".into(), tx_fresh, CancellationToken::new());
+        mgr.register_session(fresh.into(), tx_fresh, CancellationToken::new());
 
         // Silent proxy connection: backdate its last_seen.
         let (tx_stale, mut rx_stale) = crate::handlers::websocket::conn_channel(64);
         let stale_reason = tx_stale.close_reason();
         let stale_cancel = CancellationToken::new();
-        mgr.register_session("stale".into(), tx_stale, stale_cancel.clone());
+        mgr.register_session(stale.into(), tx_stale, stale_cancel.clone());
         mgr.sessions
-            .get("stale")
+            .get(&stale)
             .unwrap()
             .last_seen
             .store(epoch_secs() - 3600, Ordering::Relaxed);
@@ -235,8 +237,8 @@ mod tests {
         );
 
         assert_eq!((proxies, launchers), (1, 1));
-        assert!(mgr.sessions.contains_key("fresh"));
-        assert!(!mgr.sessions.contains_key("stale"));
+        assert!(mgr.sessions.contains_key(&fresh));
+        assert!(!mgr.sessions.contains_key(&stale));
         assert!(stale_cancel.is_cancelled());
         assert_eq!(stale_reason.get(), Some(&"liveness_evicted"));
         assert!(!mgr.launchers.contains_key(&launcher_id));
@@ -249,24 +251,25 @@ mod tests {
 
     #[test]
     fn touch_resets_the_clock() {
+        let session = uuid::Uuid::new_v4();
         let mgr = SessionManager::new();
         let (tx, _rx) = crate::handlers::websocket::conn_channel(64);
-        mgr.register_session("s1".into(), tx, CancellationToken::new());
+        mgr.register_session(session.into(), tx, CancellationToken::new());
         mgr.sessions
-            .get("s1")
+            .get(&session)
             .unwrap()
             .last_seen
             .store(epoch_secs() - 3600, Ordering::Relaxed);
 
         // An inbound frame arrives: the connection is alive after all.
-        mgr.touch_session("s1");
+        mgr.touch_session(&session);
 
         let (proxies, _) = mgr.sweep_stale_connections(
             PROXY_LIVENESS_DEADLINE_SECS,
             LAUNCHER_LIVENESS_DEADLINE_SECS,
         );
         assert_eq!(proxies, 0);
-        assert!(mgr.sessions.contains_key("s1"));
-        assert!(mgr.send_to_session("s1", make_heartbeat()));
+        assert!(mgr.sessions.contains_key(&session));
+        assert!(mgr.send_to_session(&session, make_heartbeat()));
     }
 }

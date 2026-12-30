@@ -287,16 +287,22 @@ pub struct ServerRecording {
     /// Chunks delivered by `dataavailable`, assembled on stop.
     chunk_store: Array,
     _on_data: Closure<dyn FnMut(BlobEvent)>,
-    _on_stop: Closure<dyn FnMut(JsValue)>,
+    _on_stop: Option<Closure<dyn FnMut(JsValue)>>,
     _on_error: Closure<dyn FnMut(JsValue)>,
 }
 
 impl Drop for ServerRecording {
     fn drop(&mut self) {
+        // Detach event handlers before stopping so late browser events cannot
+        // invoke dropped Rust closures.
+        self.recorder.set_ondataavailable(None);
+        self.recorder.set_onstop(None);
+        self.recorder.set_onerror(None);
         // `stop()` on an already-inactive recorder throws; ignore it, the point
         // is only that it is not left running.
         let _ = self.recorder.stop();
         stop_media_stream(&self.mic_stream);
+        self.chunk_store.set_length(0);
     }
 }
 
@@ -496,7 +502,7 @@ impl Component for VoiceInput {
                 }
                 true
             }
-            VoiceInputMsg::RecordingStarted(recording) => {
+            VoiceInputMsg::RecordingStarted(mut recording) => {
                 self.is_starting = false;
                 if !self.is_recording {
                     // Toggled off (or errored) while the permission primer was
@@ -895,7 +901,7 @@ impl ServerRecording {
     /// Deliberately not done at construction: the handler needs the component
     /// link, and attaching it here keeps `start_recording_async` free of any
     /// dependency on the component being ready.
-    fn attach_stop_handler(&self, link: yew::html::Scope<VoiceInput>) {
+    fn attach_stop_handler(&mut self, link: yew::html::Scope<VoiceInput>) {
         let chunks = self.chunks();
         let mime_type = self.mime_type.clone();
         let on_stop = Closure::wrap(Box::new(move |_event: JsValue| {
@@ -904,14 +910,16 @@ impl ServerRecording {
             let parts = chunks.clone();
             spawn_local(async move {
                 let (audio, content_type) = collect_audio(&parts, &mime_type).await;
+                parts.set_length(0);
                 link.send_message(VoiceInputMsg::AudioReady(audio, content_type));
             });
         }) as Box<dyn FnMut(JsValue)>);
         self.recorder
             .set_onstop(Some(on_stop.as_ref().unchecked_ref()));
-        // Leak the closure: it must outlive this call, and the recorder is
-        // torn down immediately after `onstop` fires exactly once.
-        on_stop.forget();
+        // Keep the closure owned by `ServerRecording` so it stays alive until
+        // `AudioReady` (or teardown) drops the recording, instead of leaking
+        // both the closure and its captured `chunks` Array via `.forget()`.
+        self._on_stop = Some(on_stop);
     }
 
     fn chunks(&self) -> Array {
@@ -998,9 +1006,6 @@ async fn start_recording_async() -> Result<ServerRecording, StartFailure> {
     }) as Box<dyn FnMut(JsValue)>);
     recorder.set_onerror(Some(on_error.as_ref().unchecked_ref()));
 
-    // Placeholder until `attach_stop_handler` installs the real one.
-    let on_stop = Closure::wrap(Box::new(|_event: JsValue| {}) as Box<dyn FnMut(JsValue)>);
-
     if let Err(e) = recorder.start() {
         stop_media_stream(&mic_stream);
         return Err(StartFailure::Other(format!(
@@ -1020,7 +1025,7 @@ async fn start_recording_async() -> Result<ServerRecording, StartFailure> {
         mime_type,
         chunk_store,
         _on_data: on_data,
-        _on_stop: on_stop,
+        _on_stop: None,
         _on_error: on_error,
     })
 }
