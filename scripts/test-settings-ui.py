@@ -5,34 +5,18 @@ Run after `cd frontend && trunk build` with Python Playwright and Chromium.
 No real sessions are mutated.
 """
 import asyncio
-import functools
-import http.server
 import json
-from pathlib import Path
-import threading
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import REPO_ROOT as ROOT, serve_dist
+
 USER = "00000000-0000-4000-8000-000000000001"
 SESSION = "00000000-0000-4000-8000-000000000002"
 SECOND = "00000000-0000-4000-8000-000000000003"
 
 
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path in ("/dashboard", "/admin", "/history", "/settings"):
-            self.path = "/index.html"
-        super().do_GET()
-
-    def log_message(self, *_args):
-        pass
-
-
 async def main():
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(ROOT / "frontend/dist")))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{server.server_port}"
     session = dict(id=SESSION, user_id=USER, session_key=SESSION, session_name="Build site",
                    working_directory="/home/test/site", status="active", paused=False,
                    hostname="test-host", agent_type="codex", my_role="owner",
@@ -96,7 +80,7 @@ async def main():
             data = {}
         await route.fulfill(content_type="application/json", body=json.dumps(data))
 
-    try:
+    with serve_dist(spa_paths=("/dashboard", "/admin", "/history", "/settings")) as base:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
             for width in (1440, 820, 390):
@@ -265,8 +249,6 @@ async def main():
             await browser.close()
         assert not any(path == "/api/settings/sound" for _, path in requests)
         print("PASS: settings navigation, forward controls/errors, connection details, and persisted health timer at desktop/phone widths")
-    finally:
-        server.shutdown()
 
 
 if __name__ == "__main__":

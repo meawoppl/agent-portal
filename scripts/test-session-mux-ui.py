@@ -14,29 +14,16 @@ All API and websocket traffic is intercepted; no real sessions are changed.
 """
 import argparse
 import asyncio
-import functools
-import http.server
 import json
-import threading
-from pathlib import Path
 from urllib.parse import urlparse
 
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import serve_dist
+
 USER, A = [f'00000000-0000-4000-8000-{i:012d}' for i in range(1, 3)]
 AT = '2026-10-01T12:00:00'
 MUX = 'session-subscriptions.v1'
-
-
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path == '/dashboard':
-            self.path = '/index.html'
-        super().do_GET()
-
-    def log_message(self, *_):
-        pass
 
 
 def reply(text, second):
@@ -275,22 +262,17 @@ async def suspended_tab(browser, base, name, mux):
 
 
 async def main(selected):
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Handler, directory=str(ROOT/'frontend/dist')))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
+    with serve_dist(spa_paths=('/dashboard',)) as base:
         async with async_playwright() as p:
             for name, engine in [('chromium', p.chromium), ('webkit', p.webkit)]:
                 if selected not in ('all', name):
                     continue
                 browser = await engine.launch()
-                base = f'http://127.0.0.1:{server.server_port}'
                 await multiplexed(browser, base, name)
                 await mixed_release(browser, base, name)
                 for mux in (True, False):
                     await suspended_tab(browser, base, name, mux)
                 await browser.close()
-    finally:
-        server.shutdown()
 
 
 if __name__ == '__main__':
