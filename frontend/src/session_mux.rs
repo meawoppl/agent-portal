@@ -43,7 +43,7 @@ enum Link {
         sender: mpsc::UnboundedSender<ClientToServer>,
     },
     /// The server does not multiplex, or the user socket gave up.
-    Legacy,
+    Legacy(Option<u64>),
 }
 
 #[derive(Default)]
@@ -79,7 +79,10 @@ fn lose_routes(slot: &mut Slot) {
 
 /// The user socket for `conn` is (re)negotiating.
 pub(crate) fn connecting(conn: ConnId) {
-    with_slot(conn, |slot| slot.link = Some(Link::Connecting));
+    with_slot(conn, |slot| {
+        slot.link = Some(Link::Connecting);
+        lose_routes(slot);
+    });
 }
 
 /// The user socket for `conn` negotiated. With `multiplexed`, views subscribe
@@ -97,7 +100,7 @@ pub(crate) fn connected(
         slot.link = Some(if multiplexed {
             Link::Mux { generation, sender }
         } else {
-            Link::Legacy
+            Link::Legacy(Some(generation))
         });
         wake(slot);
         generation
@@ -109,18 +112,18 @@ pub(crate) fn connected(
 pub(crate) fn disconnected(conn: ConnId, generation: u64) {
     with_slot(conn, |slot| {
         if matches!(slot.link, Some(Link::Mux { generation: current, .. }) if current == generation)
-            || matches!(slot.link, Some(Link::Legacy))
+            || matches!(slot.link, Some(Link::Legacy(Some(current))) if current == generation)
         {
             slot.link = Some(Link::Connecting);
+            lose_routes(slot);
         }
-        lose_routes(slot);
     });
 }
 
 /// The user socket for `conn` stopped retrying (an incompatible server).
 pub(crate) fn give_up(conn: ConnId) {
     with_slot(conn, |slot| {
-        slot.link = Some(Link::Legacy);
+        slot.link = Some(Link::Legacy(None));
         lose_routes(slot);
         wake(slot);
     });
@@ -189,7 +192,7 @@ pub(crate) async fn resolve(conn: ConnId) -> Option<MuxLink> {
                 generation: *generation,
                 sender: sender.clone(),
             })),
-            Some(Link::Legacy) => Ok(None),
+            Some(Link::Legacy(_)) => Ok(None),
             Some(Link::Connecting) | None => {
                 let (tx, rx) = oneshot::channel();
                 slot.waiters.push(tx);

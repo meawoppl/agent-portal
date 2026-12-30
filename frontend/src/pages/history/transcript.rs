@@ -13,7 +13,7 @@ use shared::api::{HistoryManifest, HistoryMessageLine};
 
 use super::fetch::{self, fetch_json, Load};
 use super::media_rewrite::rewrite_media_urls;
-use crate::components::message_renderer::{
+use crate::components::renderers::message::{
     group_messages, MessageGroup, MessageGroupRenderer, RenderedMessage,
 };
 use crate::Route;

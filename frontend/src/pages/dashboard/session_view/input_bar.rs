@@ -268,6 +268,7 @@ pub enum InputBarMsg {
     DragEnter,
     DragLeave,
     UploadDismiss,
+    UploadDismissed,
     VoiceRecordingChanged(bool),
     VoiceTranscription(String),
     VoiceInterimTranscription(String),
@@ -726,18 +727,28 @@ impl Component for InputBar {
                 self.awaiting_confirm = true;
                 true
             }
+            InputBarMsg::UploadDismiss | InputBarMsg::UploadDismissed
+                if self.in_flight.is_some() =>
+            {
+                false
+            }
             InputBarMsg::UploadDismiss => {
                 self.upload_departing = true;
                 self.upload_dismiss_timer = None;
                 let link = ctx.link().clone();
                 // After the CSS collapse animation finishes, clear the bar
-                // by reusing the error path (which also wipes the state).
+                // without affecting another upload.
                 self.upload_dismiss_timer = Some(Timeout::new(400, move || {
-                    link.send_message(InputBarMsg::FileUploadError("dismiss".into()));
+                    link.send_message(InputBarMsg::UploadDismissed);
                 }));
                 true
             }
-            InputBarMsg::FileUploadError(_err) => {
+            InputBarMsg::FileUploadError(err) => {
+                self.fail_upload();
+                self.queue_notice = Some((true, err));
+                true
+            }
+            InputBarMsg::UploadDismissed => {
                 self.upload_progress = None;
                 self.upload_files.clear();
                 self.upload_departing = false;
@@ -768,7 +779,8 @@ impl Component for InputBar {
                     } else {
                         format!("{} {}", current, text)
                     };
-                    let agent_input = voice_transcription_prompt(&visible_input);
+                    let agent_input =
+                        shared::system_reminder::VoiceSource::Browser.prompt(&visible_input);
                     self.complete_text_send(ctx, visible_input, agent_input, SendMode::Normal);
                 }
                 true
@@ -1337,16 +1349,6 @@ fn queued_text_request(input: &str) -> Option<CreateEditStackRequest> {
     })
 }
 
-/// Add agent-facing context to text produced by speech recognition. The
-/// reminder stays out of the textarea and command history, while the shared
-/// markdown path renders it as the established compact reminder bumper in the
-/// optimistic and durable transcript.
-fn voice_transcription_prompt(visible_input: &str) -> String {
-    format!(
-        "{visible_input}\n\n<system-reminder>Voice input was transcribed automatically. If a word or name seems wrong in context, consider phonetic interpretations of the transcript.</system-reminder>"
-    )
-}
-
 /// Convert a DOM UTF-16 code-unit offset (from `HTMLTextAreaElement::selection_start`)
 /// into a valid UTF-8 byte index in `text`, clamping to `text.len()`. If
 /// `utf16_offset` lands inside a surrogate pair, snaps forward to the end of
@@ -1489,7 +1491,7 @@ mod tests {
 
     #[test]
     fn voice_transcription_adds_a_small_agent_reminder() {
-        let prompt = voice_transcription_prompt("Check the cash layer");
+        let prompt = shared::system_reminder::VoiceSource::Browser.prompt("Check the cash layer");
         assert_eq!(
             shared::system_reminder::strip_system_reminders(&prompt),
             "Check the cash layer\n\n"

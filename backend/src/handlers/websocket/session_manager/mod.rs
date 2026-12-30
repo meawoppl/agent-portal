@@ -49,7 +49,7 @@ use data_plane::DataPlaneMap;
 pub use data_plane::{DataPlaneConnection, DataPlaneSender, DATA_PLANE_CHANNEL_CAPACITY};
 pub(crate) use edit_stack_compaction::{CompactionGate, CompactionPhase};
 pub(crate) use input_dedup::{DedupVerdict, InputDeliveryState};
-pub(crate) use input_queue::EnqueueInput;
+pub(crate) use input_queue::{EnqueueInput, StoredInput};
 pub use launcher_registry::LauncherConnection;
 use launcher_rpc::LauncherRequests;
 pub(crate) use launcher_rpc::{LauncherRpcError, LauncherRpcKind};

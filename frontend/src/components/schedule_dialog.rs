@@ -1,21 +1,19 @@
 mod agent_access;
-use crate::components::model_select::{extract_model_arg, model_cli_args};
+use crate::components::model_select::extract_model_arg;
 use crate::components::skip_permissions::{
     auto_mode_args, skip_permissions_args, skip_permissions_label, strip_auto_mode_args,
     strip_skip_permissions_args, AUTO_MODE_LABEL,
 };
 use crate::components::{FloatingPane, ModelSelect};
 use crate::utils::{self, On401};
-use gloo::timers::callback::Timeout;
 use gloo_net::http::Request;
 use shared::api::{
     CreateScheduledTaskRequest, ScheduledTaskInfo, ScheduledTaskListResponse,
     UpdateScheduledTaskRequest,
 };
-use shared::{AgentInstall, DirectoryEntry, LauncherInfo, SessionInfo};
+use shared::{AgentInstall, LauncherInfo, SessionInfo};
 use uuid::Uuid;
 use wasm_bindgen_futures::spawn_local;
-use web_sys::HtmlInputElement;
 use yew::prelude::*;
 
 /// Minimum launcher version that supports scheduled tasks.
@@ -94,13 +92,12 @@ enum FormMode {
 }
 
 use super::cron_describe;
-use super::launch_dialog::{
-    clamp_to_home, dir_entry, ensure_trailing_slash, is_path_home_scoped, load_last_launch_dir_for,
-    load_last_launcher, parent_path, probe_agents_for, DirBrowser,
-};
 use super::launch_target_picker::{
-    first_launchable, shared_host_id, shared_hostname, AgentTargetSelect, DirectoryTargetSelect,
-    LauncherTargetSelect, SHARED_AGENTS, SHARED_WORKSPACE,
+    build_breadcrumbs, build_launch_cli_args, first_launchable, is_path_home_scoped,
+    load_last_launch_dir_for, load_last_launcher, probe_agents_for, render_dir_listing,
+    shared_host_id, shared_hostname, use_dir_browser, use_dir_browser_controls, AgentTargetSelect,
+    DirBrowserCallbacks, DirectoryTargetSelect, LauncherTargetSelect, SHARED_AGENTS,
+    SHARED_WORKSPACE,
 };
 use shared::api::shared_hosts::SharedHostInfo;
 
@@ -145,14 +142,7 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
     let dir_owner = use_state(|| None::<Uuid>);
     let agent_installs = use_state(Vec::<AgentInstall>::new);
     let probing_agents = use_state(|| false);
-    let dir = DirBrowser {
-        path: use_state(|| "~".to_string()),
-        home_root: use_state(|| None::<String>),
-        entries: use_state(Vec::<DirectoryEntry>::new),
-        loading: use_state(|| false),
-        error: use_state(|| None::<String>),
-    };
-    let debounce_handle = use_mut_ref(|| None::<Timeout>);
+    let dir = use_dir_browser();
 
     let working_directory = props
         .session
@@ -496,23 +486,13 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
             }
 
             spawn_local(async move {
-                // Picker args go first so an explicit --model / -c model=… typed
-                // into the extra-args field still wins (both CLIs take the last
-                // occurrence).
-                let mut claude_args: Vec<String> = model_cli_args(agent_type, &data.model_arg);
-                let extra = data.extra_args.trim();
-                if !extra.is_empty() {
-                    claude_args.extend(extra.split_whitespace().map(String::from));
-                }
-                if data.skip_permissions {
-                    claude_args.extend(
-                        skip_permissions_args(agent_type)
-                            .iter()
-                            .map(|arg| arg.to_string()),
-                    );
-                } else if let Some(args) = auto_mode_args(agent_type).filter(|_| data.auto_mode) {
-                    claude_args.extend(args.iter().map(|arg| arg.to_string()));
-                }
+                let claude_args = build_launch_cli_args(
+                    agent_type,
+                    &data.model_arg,
+                    &data.extra_args,
+                    data.skip_permissions,
+                    data.auto_mode,
+                );
 
                 let result = match mode {
                     Some(FormMode::Create) => {
@@ -794,51 +774,11 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         })
     };
 
-    let on_path_input = {
-        let selected_launcher = selected_launcher.clone();
-        let dir = dir.clone();
-        let debounce_handle = debounce_handle.clone();
-        Callback::from(move |e: InputEvent| {
-            let input: HtmlInputElement = e.target_unchecked_into();
-            let path = input.value();
-            dir.path.set(path.clone());
-            if let Some(launcher_id) = *selected_launcher {
-                let dir = dir.clone();
-                *debounce_handle.borrow_mut() = Some(Timeout::new(300, move || {
-                    dir.fetch(launcher_id, path, false);
-                }));
-            }
-        })
-    };
-
-    let navigate_to: Callback<String> = {
-        let selected_launcher = selected_launcher.clone();
-        let dir = dir.clone();
-        Callback::from(move |path: String| {
-            let path = clamp_to_home(path, (*dir.home_root).as_deref());
-            dir.navigate(*selected_launcher, path);
-        })
-    };
-
-    let on_path_keydown = {
-        let dir = dir.clone();
-        let navigate_to = navigate_to.clone();
-        Callback::from(move |e: KeyboardEvent| {
-            if e.key() == "Tab" {
-                let directories: Vec<&DirectoryEntry> =
-                    dir.entries.iter().filter(|entry| entry.is_dir).collect();
-                if directories.len() == 1 {
-                    e.prevent_default();
-                    let base = if dir.path.ends_with('/') {
-                        (*dir.path).clone()
-                    } else {
-                        parent_path(&dir.path)
-                    };
-                    navigate_to.emit(format!("{}{}/", base, directories[0].name));
-                }
-            }
-        })
-    };
+    let DirBrowserCallbacks {
+        on_path_input,
+        on_path_keydown,
+        on_navigate: navigate_to,
+    } = use_dir_browser_controls(&dir, selected_launcher.clone());
     let on_worktree_mode = {
         let form = form.clone();
         Callback::from(move |e: Event| {
@@ -853,61 +793,13 @@ fn native_schedule_dialog(props: &ScheduleDialogProps) -> Html {
         })
     };
 
-    let path = (*dir.path).clone();
-    let breadcrumbs: Vec<(String, String)> = if let Some(home_root) = (*dir.home_root).as_deref() {
-        let root = ensure_trailing_slash(home_root);
-        let mut segments = vec![(root.clone(), "~".to_string())];
-        let relative = path
-            .strip_prefix(&root)
-            .unwrap_or("")
-            .trim_start_matches('/');
-        if !relative.is_empty() {
-            let mut built = root;
-            for part in relative
-                .split('/')
-                .filter(|part| shared::strings::is_non_empty(part))
-            {
-                built.push_str(part);
-                built.push('/');
-                segments.push((built.clone(), part.to_string()));
-            }
-        }
-        segments
-    } else {
-        vec![("~".to_string(), "~".to_string())]
-    };
-
-    let directory_listing = if *dir.loading {
-        html! { <div class="dir-loading">{ "Loading..." }</div> }
-    } else if let Some(error) = &*dir.error {
-        html! { <div class="dir-error-msg">{ error }</div> }
-    } else if dir.entries.is_empty() {
-        html! { <div class="dir-empty">{ "Choose a connected host to browse directories" }</div> }
-    } else {
-        let parent = clamp_to_home(parent_path(&dir.path), (*dir.home_root).as_deref());
-        let on_up = {
-            let navigate_to = navigate_to.clone();
-            Callback::from(move |_: MouseEvent| navigate_to.emit(parent.clone()))
-        };
-        html! {
-            <>
-                { dir_entry(true, "..", Some(on_up)) }
-                { for dir.entries.iter().map(|entry| {
-                    let onclick = entry.is_dir.then(|| {
-                        let base = if dir.path.ends_with('/') {
-                            (*dir.path).clone()
-                        } else {
-                            parent_path(&dir.path)
-                        };
-                        let child = format!("{}{}/", base, entry.name);
-                        let navigate_to = navigate_to.clone();
-                        Callback::from(move |_: MouseEvent| navigate_to.emit(child.clone()))
-                    });
-                    dir_entry(entry.is_dir, &entry.name, onclick)
-                }) }
-            </>
-        }
-    };
+    let breadcrumbs = build_breadcrumbs(&dir.path, (*dir.home_root).as_deref());
+    let directory_listing = render_dir_listing(
+        &dir,
+        &navigate_to,
+        "Choose a connected host to browse directories",
+        true,
+    );
 
     let can_save = !matches!(*form_mode, Some(FormMode::Create)) || can_schedule;
     let modal_close = if form_mode.is_some() {

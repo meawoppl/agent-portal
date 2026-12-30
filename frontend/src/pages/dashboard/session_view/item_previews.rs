@@ -106,7 +106,7 @@ fn render_item_preview(
             </div>
             <div class="message-body">
                 if terminal {
-                    <pre><code>{&preview.text}</code></pre>
+                    { crate::components::renderers::codex::render_terminal_output(&preview.text, false) }
                 } else {
                     { crate::components::markdown::render_markdown_for_session(&preview.text, session_id) }
                 }

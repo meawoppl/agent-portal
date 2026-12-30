@@ -102,12 +102,9 @@ Backend → Frontend: ServerToClient::ClaudeOutput { content, agent_type, .. }
 ```
 
 The per-message `agent_type` is tagged at the proxy emission boundary (not
-captured from registration) so a future multi-agent session could route
-messages from more than one agent over a single `/ws/session` connection
-without mis-attributing them. Pre-2.5.42 proxies that don't send the field
-parse as `AgentType::Claude` via `#[serde(default)]` — a known-misattribution
-hazard for in-flight codex sessions running an older proxy until the proxy
-upgrades.
+captured from registration) so a multi-agent session can route messages from
+more than one agent over a single `/ws/session` connection without
+mis-attributing them.
 
 ## Async Task Structure
 

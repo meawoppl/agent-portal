@@ -110,14 +110,11 @@ proxy                    backend
 }
 ```
 
-`agent_type` (added in 2.5.42) is `"claude"` or `"codex"` and identifies the
-wire format the `content` JSON conforms to. It is tagged at the proxy emission
-boundary on each message — not derived from the registration — so a future
-multi-agent session could ferry messages from more than one agent over the
-same `/ws/session` connection without mis-attributing them. Pre-2.5.42
-proxies that don't send this field parse as `"claude"` by default
-(`#[serde(default)]`), which is a presumed misattribution for any in-flight
-codex session running an older proxy until the proxy upgrades.
+`agent_type` (for example `"claude"`, `"codex"`, `"muse"`, or `"antigravity"`)
+identifies the wire format the `content` JSON conforms to. It is tagged at the
+proxy emission boundary on each message — not derived from the registration —
+so a multi-agent session can ferry messages from more than one agent over the
+same `/ws/session` connection without mis-attributing them.
 
 **`OutputAck`** (backend → proxy): Confirms storage of all messages up to `ack_seq`. The proxy can drop buffered messages with `seq <= ack_seq`.
 
@@ -189,8 +186,7 @@ frontend                 backend                  proxy
 }
 ```
 
-Carries the same `agent_type` tag as `SequencedOutput` (added in 2.5.42,
-default `"claude"` for pre-2.5.42 proxies).
+Carries the same required `agent_type` tag as `SequencedOutput`.
 
 ### Permission Flow
 

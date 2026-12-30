@@ -3,37 +3,18 @@
 Run after trunk build: uv run --with playwright python scripts/test-dashboard-rpc.py
 """
 import asyncio
-import functools
-import http.server
 import json
-from pathlib import Path
-import threading
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import REPO_ROOT as ROOT, serve_dist
+
 USER = "00000000-0000-4000-8000-000000000001"
 HOST = "00000000-0000-4000-8000-000000000002"
 LEGACY = "00000000-0000-4000-8000-000000000003"
 
 
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path in ("/settings", "/dashboard"):
-            self.path = "/index.html"
-        super().do_GET()
-
-    def log_message(self, *_):
-        pass
-
-
 async def main():
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0),
-        functools.partial(Handler, directory=str(ROOT / "frontend/dist")),
-    )
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{server.server_port}"
     operations, forbidden, sockets, errors = [], [], [], []
     host = dict(
         launcher_id=HOST,
@@ -148,7 +129,7 @@ async def main():
         route.on_message(message)
         route.send(json.dumps(dict(type="LaunchersChanged")))
 
-    try:
+    with serve_dist(spa_paths=("/settings", "/dashboard")) as base:
         async with async_playwright() as p:
             browser = await p.chromium.launch()
             page = await browser.new_page(service_workers="block", viewport=dict(width=1440, height=1000))
@@ -227,8 +208,6 @@ async def main():
             print(
                 "PASS: one socket, launcher list/probe/restart, error detail, no launcher REST"
             )
-    finally:
-        server.shutdown()
 
 
 if __name__ == "__main__":

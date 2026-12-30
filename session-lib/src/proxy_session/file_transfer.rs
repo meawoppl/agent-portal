@@ -430,7 +430,7 @@ async fn handle_file_download(download_event: FileDownloadEvent, state: &mut Fil
     }
 }
 
-async fn read_download_file(
+pub async fn read_download_file(
     working_directory: &str,
     request: &shared::FileDownloadRequestFields,
 ) -> shared::FileDownloadResponseFields {

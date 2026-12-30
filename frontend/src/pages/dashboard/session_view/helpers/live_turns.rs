@@ -216,7 +216,7 @@ impl ClaudeLiveTurn {
 /// means finalizing swaps content in place. Otherwise (the turn's first
 /// message) the live reply renders as its own card after everything else.
 pub(crate) fn live_reply_group(
-    groups: &[Rc<crate::components::message_renderer::MessageGroup>],
+    groups: &[Rc<crate::components::renderers::message::MessageGroup>],
     has_pending_sends: bool,
 ) -> Option<usize> {
     if has_pending_sends {
@@ -238,17 +238,17 @@ fn muse_task_id(value: &serde_json::Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::message_renderer::RenderedMessage;
+    use crate::components::renderers::message::RenderedMessage;
     use serde_json::json;
 
     fn groups_of(
         frames: &[serde_json::Value],
-    ) -> Vec<Rc<crate::components::message_renderer::MessageGroup>> {
+    ) -> Vec<Rc<crate::components::renderers::message::MessageGroup>> {
         let messages: Vec<_> = frames
             .iter()
             .map(|frame| RenderedMessage::new(frame.to_string(), None))
             .collect();
-        crate::components::message_renderer::group_messages(
+        crate::components::renderers::message::group_messages(
             &messages,
             shared::AgentType::Claude,
             None,
@@ -287,10 +287,10 @@ mod tests {
         let after = groups_of(&finished);
         assert_eq!(after.len(), before.len(), "the final frame adds no group");
         assert_eq!(after[at].key(at), before[at].key(at));
-        let label = |group: &crate::components::message_renderer::MessageGroup| match group {
-            crate::components::message_renderer::MessageGroup::IdentityGroup { label, .. } => {
-                label.clone()
-            }
+        let label = |group: &crate::components::renderers::message::MessageGroup| match group {
+            crate::components::renderers::message::MessageGroup::IdentityGroup {
+                label, ..
+            } => label.clone(),
             other => panic!("expected the reply group, got {other:?}"),
         };
         assert_eq!(label(&after[at]), label(&before[at]));
@@ -374,7 +374,7 @@ mod tests {
         assert_eq!(live.events[1]["payload"]["text"], "Hello");
         assert_eq!(live.events[2]["payload"]["text"], "child");
 
-        let mut tree = crate::components::muse_renderer::TaskTree::default();
+        let mut tree = crate::components::renderers::muse::TaskTree::default();
         live.events.iter().for_each(|event| tree.apply(event));
         assert_eq!(tree.answer(), Some("Hellochild"));
 
