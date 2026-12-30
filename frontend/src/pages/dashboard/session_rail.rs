@@ -182,9 +182,18 @@ fn render_pill_section(
                             .map(|reason| (*key, reason.clone()))
                     })
                     .collect();
+                let approvals: std::collections::HashMap<_, _> = member_keys
+                    .iter()
+                    .filter_map(|(key, _)| {
+                        props
+                            .approval_members
+                            .get(key)
+                            .map(|name| (*key, name.clone()))
+                    })
+                    .collect();
                 return html! {
                     <GroupPill key={group.id.to_string()} id={group.id} name={group.name.clone()}
-                        {down}
+                        {down} {approvals}
                         members={member_keys}
                         focused={props.open_group == Some(group.id) || (props.open_group.is_none() && members.contains(&props.focused_index))}
                         hidden={section_key == "hidden"} {awaiting} {working}
@@ -299,6 +308,8 @@ pub struct SessionRailProps {
     pub on_open_group: Callback<Option<uuid::Uuid>>,
     pub sessions: Vec<PortalSession>,
     pub focused_index: usize,
+    #[prop_or_default]
+    pub approval_members: std::collections::HashMap<SessionKey, String>,
     #[prop_or_default]
     pub down_members: std::collections::HashMap<SessionKey, String>,
     pub awaiting_sessions: HashSet<SessionKey>,

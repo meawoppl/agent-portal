@@ -462,6 +462,10 @@ fn agent_routes(max_video_bytes: usize, max_audio_bytes: usize) -> Router<Arc<Ap
             "/api/agent/sessions/{id}/progress",
             post(handlers::agent_comms::post_agent_progress),
         )
+        .route(
+            "/api/agent/sessions/{id}/group-blockers",
+            get(handlers::agent_comms::group_blockers),
+        )
         // `agent-portal group status`: the lane's one-line status.
         .route(
             "/api/agent/sessions/{id}/group-status",

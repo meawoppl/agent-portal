@@ -281,7 +281,7 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
                                 let close = close.clone();
                                 let count = group.lanes.len();
                                 let members = group.lanes.iter().filter_map(|lane| props.sessions.iter().find(|s| s.key == SessionKey::home(lane.session_id))).collect::<Vec<_>>();
-                                let reasons = members.iter().filter_map(|s| props.down_members.get(&s.key).cloned()).collect::<Vec<_>>().join(" · ");
+                                let reasons = members.iter().flat_map(|s| [props.down_members.get(&s.key).cloned(), props.rows.get(&s.key).filter(|r| r.needs_approval).map(|_| format!("{}: needs your approval", s.info.session_name))].into_iter().flatten()).collect::<Vec<_>>().join(" · ");
                                 html! {
                                     <article class="ready-row" key={format!("group-{id}")}>
                                         <button type="button" class={classes!("ready-open", "ready-group-pill", group_working(group).then_some("session-working"))}
@@ -293,7 +293,7 @@ pub(super) fn mobile_ready(props: &Props) -> Html {
                                                 <span class="ready-label">{ "Working group" }</span>
                                             </span>
                                             <span class="ready-location ready-group-members">
-                                                {super::session_rail::group_watermark(members.iter().map(|s| (s.info.agent_type, props.down_members.contains_key(&s.key))))}
+                                                {super::session_rail::group_watermark(members.iter().map(|s| (s.info.agent_type, props.down_members.contains_key(&s.key), props.rows.get(&s.key).is_some_and(|r| r.needs_approval))))}
                                                 { if count == 1 { "1 session".into() } else { format!("{count} sessions") } }
                                             </span>
                                         </button>
