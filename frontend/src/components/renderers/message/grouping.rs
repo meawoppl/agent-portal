@@ -1,5 +1,5 @@
 use crate::components::renderers::agent_frame::{AgentFrame, AgentFrameKind, AgentFrameRegistry};
-use crate::components::renderers::codex::{codex_event_item_id, CodexEvent};
+use crate::components::renderers::codex::{codex_event_item_id, CodexEvent, CodexItem};
 
 use std::rc::Rc;
 
@@ -312,6 +312,7 @@ pub(super) enum IdentityRule {
 #[derive(Debug, Clone, Eq, Hash, PartialEq)]
 pub(super) enum CodexCardKey {
     Item(String),
+    Compaction(String),
     Plan(String),
 }
 
@@ -347,7 +348,7 @@ pub(super) struct FrameFacts {
     /// command), `None` for the plain acknowledgements that are hidden.
     pub(crate) lifecycle_wakeup: Option<Option<String>>,
     /// Background-task bookkeeping: a `task_started` or a `task_notification`
-    /// frame, keyed by `task_id` (see [`finished_task_starts`]).
+    /// frame, keyed by `task_id` (see [`superseded_lifecycle_frames`]).
     pub(crate) task: Option<TaskLifecycle>,
 }
 
@@ -411,7 +412,23 @@ impl FrameFacts {
                 AgentFrame::Codex(CodexEvent::TurnPlanUpdated {
                     params: Some(params),
                 }) => params.turn_id.clone().map(CodexCardKey::Plan),
-                AgentFrame::Codex(event) => codex_event_item_id(event).map(CodexCardKey::Item),
+                AgentFrame::Codex(event) => {
+                    let compaction = match event {
+                        CodexEvent::ItemStarted { item }
+                        | CodexEvent::ItemUpdated { item }
+                        | CodexEvent::ItemCompleted { item } => {
+                            matches!(item, Some(CodexItem::AppServer(it)) if matches!(it.payload, crate::components::renderers::codex::app_view::ThreadItemPayload::ContextCompaction { .. }))
+                        }
+                        _ => false,
+                    };
+                    codex_event_item_id(event).map(|id| {
+                        if compaction {
+                            CodexCardKey::Compaction(id)
+                        } else {
+                            CodexCardKey::Item(id)
+                        }
+                    })
+                }
                 _ => None,
             },
             muse_causation_id: match &frame {
@@ -476,7 +493,8 @@ impl FrameFacts {
     }
 }
 
-/// Indices of `task_started` frames made redundant by their run's completion,
+/// Hide Codex compaction progress when its completion appears later, even
+/// across a user message. Also hide Claude task starts made redundant by completion,
 /// so a finished task renders as one card, the way a Codex item's
 /// started/completed frames collapse. A start is hidden only when:
 /// - a later terminal `task_notification` closes the same run (`task_id` and
@@ -485,14 +503,23 @@ impl FrameFacts {
 /// - the completion card displays the start's description, so hiding the
 ///   start loses nothing. A differing text (a sub-agent's report) or one the
 ///   card doesn't show at all (a withheld handback) keeps both cards.
-fn finished_task_starts(
+fn superseded_lifecycle_frames(
     messages: &[RenderedMessage],
     agent_type: shared::AgentType,
 ) -> std::collections::HashSet<usize> {
     let mut ended_later = std::collections::HashMap::<TaskRun, Option<String>>::new();
     let mut finished = std::collections::HashSet::new();
+    let mut completed_compactions = std::collections::HashSet::new();
     for (i, message) in messages.iter().enumerate().rev() {
-        match &message.facts(agent_type).task {
+        let facts = message.facts(agent_type);
+        if let Some(CodexCardKey::Compaction(id)) = &facts.codex_card_key {
+            if facts.kind == AgentFrameKind::CodexItemCompleted {
+                completed_compactions.insert(id.clone());
+            } else if completed_compactions.contains(id) {
+                finished.insert(i);
+            }
+        }
+        match &facts.task {
             Some(TaskLifecycle::Ended { run, shown }) => {
                 ended_later.insert(run.clone(), shown.clone());
             }
@@ -735,7 +762,7 @@ pub fn group_messages(
         }
     }
 
-    let finished_starts = finished_task_starts(messages, agent_type);
+    let finished_starts = superseded_lifecycle_frames(messages, agent_type);
     for (index, message) in messages.iter().enumerate() {
         if finished_starts.contains(&index) {
             continue;
@@ -916,7 +943,7 @@ pub(super) fn visible_group_indices(
         })
         .map(|(i, id)| {
             let key = id.as_ref().map(|id| match id {
-                CodexCardKey::Item(item) => format!("item:{item}"),
+                CodexCardKey::Item(item) | CodexCardKey::Compaction(item) => format!("item:{item}"),
                 CodexCardKey::Plan(turn) => format!("plan:{turn}"),
             });
             (i, key)
