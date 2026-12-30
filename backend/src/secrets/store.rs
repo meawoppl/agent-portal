@@ -234,15 +234,18 @@ pub fn audit_context(
         if matches!(action, "grant" | "revoke") {
             return Ok(());
         }
+        let event_type = format!("secret.{action}");
         crate::audit::write(
             conn,
-            shared::audit::AuditCategory::Secrets,
-            &format!("secret.{action}"),
-            Some(actor),
-            "secret",
-            target,
-            outcome,
-            context,
+            crate::audit::AuditEntry {
+                category: shared::audit::AuditCategory::Secrets,
+                event_type: &event_type,
+                actor: Some(actor),
+                target_kind: "secret",
+                target,
+                outcome,
+                context,
+            },
         )
     })
 }

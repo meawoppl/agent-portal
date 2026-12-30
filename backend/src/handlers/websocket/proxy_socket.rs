@@ -3,7 +3,9 @@ use super::message_handlers::{
     handle_agent_output, replay_forward_opens_from_db, replay_pending_inputs_from_db,
     AgentOutputContext, AgentOutputFrame,
 };
-use super::permissions::{handle_permission_cancelled, handle_permission_request};
+use super::permissions::{
+    handle_permission_cancelled, handle_permission_request, PermissionRequestPayload,
+};
 use super::registration::{
     register_or_update_session, register_or_update_with_conn, RegistrationParams,
     RegistrationResult,
@@ -638,10 +640,12 @@ fn handle_proxy_message(
                     socket,
                     db_pool,
                     &app_state.notifications,
-                    request_id,
-                    tool_name,
-                    input,
-                    permission_suggestions,
+                    PermissionRequestPayload {
+                        request_id,
+                        tool_name,
+                        input,
+                        permission_suggestions,
+                    },
                 );
             }
         }

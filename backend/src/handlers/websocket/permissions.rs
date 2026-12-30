@@ -5,8 +5,15 @@ use shared::{ServerToClient, ServerToProxy};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+/// Permission request fields forwarded from a proxy.
+pub struct PermissionRequestPayload {
+    pub request_id: String,
+    pub tool_name: String,
+    pub input: serde_json::Value,
+    pub permission_suggestions: Vec<shared::PermissionSuggestion>,
+}
+
 /// Store a permission request in the database and forward it to web clients.
-#[allow(clippy::too_many_arguments)]
 pub fn handle_permission_request(
     session_manager: &SessionManager,
     key: &SessionId,
@@ -14,11 +21,14 @@ pub fn handle_permission_request(
     socket: u64,
     db_pool: &DbPool,
     notifications: &crate::push::NotificationSender,
-    request_id: String,
-    tool_name: String,
-    input: serde_json::Value,
-    permission_suggestions: Vec<shared::PermissionSuggestion>,
+    request: PermissionRequestPayload,
 ) {
+    let PermissionRequestPayload {
+        request_id,
+        tool_name,
+        input,
+        permission_suggestions,
+    } = request;
     use crate::schema::pending_permission_requests as pending;
     let Ok(mut conn) = db_pool.get() else {
         error!(
@@ -506,10 +516,12 @@ mod db_tests {
                 socket,
                 &pool,
                 &notifications,
-                "same-native-id".into(),
-                "Bash".into(),
-                serde_json::json!({"kind":"humanCommand"}),
-                vec![],
+                PermissionRequestPayload {
+                    request_id: "same-native-id".into(),
+                    tool_name: "Bash".into(),
+                    input: serde_json::json!({"kind":"humanCommand"}),
+                    permission_suggestions: vec![],
+                },
             );
             pending::table
                 .filter(pending::session_id.eq(session.id))
