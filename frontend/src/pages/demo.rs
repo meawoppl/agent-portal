@@ -225,7 +225,7 @@ pub fn demo_page() -> Html {
                 .iter()
                 .take(shown)
                 .map(|message| {
-                    crate::components::message_renderer::RenderedMessage::new(
+                    crate::components::renderers::message::RenderedMessage::new(
                         message.content.clone(),
                         Some(message.meta.clone()),
                     )
@@ -352,7 +352,7 @@ fn current_user_uuid() -> Uuid {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::codex_renderer::CodexEvent;
+    use crate::components::renderers::codex::CodexEvent;
     use shared::{AgentType, MessageSource};
 
     fn demo_scenarios() -> Vec<DemoScenario> {
@@ -387,7 +387,7 @@ mod tests {
                 .messages
                 .iter()
                 .map(|message| {
-                    crate::components::message_renderer::RenderedMessage::new(
+                    crate::components::renderers::message::RenderedMessage::new(
                         message.content.clone(),
                         Some(message.meta.clone()),
                     )

@@ -24,8 +24,8 @@ use edit_stack::edit_stack_fetch;
 use view::GroupingCache;
 
 use super::item_previews::ItemPreviews;
-use crate::components::message_renderer::CredentialPromptHost;
-use crate::components::message_renderer::{
+use crate::components::renderers::message::CredentialPromptHost;
+use crate::components::renderers::message::{
     reuse_unchanged_groups, MessageGroup, MessageRenderer, RenderedMessage,
 };
 use crate::components::{

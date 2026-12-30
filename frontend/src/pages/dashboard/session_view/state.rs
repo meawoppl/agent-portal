@@ -4,7 +4,7 @@
 //! component event loop. They mutate only the buffer passed to them, which
 //! makes the invariants easy to unit-test without mounting Yew.
 
-use crate::components::message_renderer::RenderedMessage;
+use crate::components::renderers::message::RenderedMessage;
 use shared::TurnMetrics;
 
 use super::types::{MAX_MESSAGES_PER_SESSION, MAX_MESSAGES_WHILE_SCROLLED_BACK};
@@ -63,7 +63,7 @@ pub(super) fn live_render_budget(tailing: bool) -> usize {
 /// Re-delivery is a status notification, not a second transcript event. Keep
 /// the first position, including when history overlaps live delivery.
 pub(super) fn deduplicate_secret_notices(
-    messages: &mut Vec<crate::components::message_renderer::RenderedMessage>,
+    messages: &mut Vec<crate::components::renderers::message::RenderedMessage>,
 ) {
     let mut seen = std::collections::HashSet::new();
     messages.retain(|message| message.secret_request_id().is_none_or(|id| seen.insert(id)));
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn notice_identity_is_typed_and_accepts_json_escaped_tags() {
-        use crate::components::message_renderer::RenderedMessage;
+        use crate::components::renderers::message::RenderedMessage;
         let id = uuid::Uuid::new_v4();
         let canonical =
             shared::PortalMessage::with_content(vec![shared::PortalContent::SecretAccessRequest {
@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn secret_notice_replay_keeps_one_original_position_and_distinct_requests() {
-        use crate::components::message_renderer::RenderedMessage;
+        use crate::components::renderers::message::RenderedMessage;
         fn marker(id: uuid::Uuid) -> RenderedMessage {
             RenderedMessage::new(
                 shared::PortalMessage::with_content(vec![
