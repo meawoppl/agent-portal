@@ -137,10 +137,19 @@ impl SessionView {
                     // uniformly. `last_model` comes from turn metrics (all
                     // three agents emit them) with the live-turn overlay from
                     // the page, so it tracks mid-session model switches.
-                    if let Some(model) = ctx.props().session.last_model.as_deref() {
-                        <span class="session-model" title="Model this session last reported">
-                            { model }
-                        </span>
+                    if ctx.props().portal.is_linked() {
+                        if let Some(model) = ctx.props().session.last_model.as_deref() {
+                            <span class="session-model" title="Model this session last reported">
+                                { model }
+                            </span>
+                        }
+                    } else {
+                        <crate::components::SessionModelPicker
+                            key={ctx.props().session.id.to_string()}
+                            session_id={ctx.props().session.id}
+                            agent_type={ctx.props().session.agent_type}
+                            current={ctx.props().session.last_model.clone()}
+                        />
                     }
                     <span class="session-hostname">{ &ctx.props().session.hostname }</span>
                     <span class="session-path">{ &ctx.props().session.working_directory }</span>

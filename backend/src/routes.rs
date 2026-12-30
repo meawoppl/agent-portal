@@ -290,6 +290,10 @@ fn session_routes() -> Router<Arc<AppState>> {
             patch(handlers::sessions::rename_session),
         )
         .route(
+            "/api/sessions/{id}/model",
+            patch(handlers::sessions::set_session_model),
+        )
+        .route(
             "/api/sessions/{id}/stop",
             post(handlers::sessions::stop_session),
         )
