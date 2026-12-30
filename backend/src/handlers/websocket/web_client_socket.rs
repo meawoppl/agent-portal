@@ -673,21 +673,13 @@ fn handle_web_client_message(
             );
             false
         }
-        ClientToServer::FileUploadStart(shared::FileUploadStartFields {
-            sha256: _,
-            upload_id,
-            filename,
-            content_type,
-            total_chunks,
-            total_size,
-            disposition,
-        }) => {
+        ClientToServer::FileUploadStart(fields) => {
             // File uploads end up as `ClaudeInput` on the proxy side — they're
             // mutations too, gate them on editor/owner role.
             if let Some(session_id) = *verified_session_id {
                 if !is_session_mutator(app_state, session_id, user_id) {
                     warn!("Viewer-role user {user_id} attempted FileUploadStart on session {session_id}");
-                    super::uploads::send_upload_failure(tx, upload_id, "permission denied");
+                    super::uploads::send_upload_failure(tx, fields.upload_id, "permission denied");
                     return false;
                 }
             }
@@ -696,13 +688,8 @@ fn handle_web_client_message(
                 session_key,
                 tx,
                 pending_uploads,
-                upload_id,
-                filename,
-                content_type,
-                total_chunks,
-                total_size,
+                fields,
                 app_state.max_image_mb,
-                disposition,
             );
             false
         }

@@ -96,6 +96,15 @@ enum EditStackView {
     Past,
 }
 
+/// `(session, branch, pr_url, repo_url, pr_refs)` emitted when a session's git metadata changes.
+pub type BranchChangeEvent = (
+    SessionKey,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Vec<shared::PrRef>,
+);
+
 /// Props for the SessionView component
 #[derive(Properties, PartialEq)]
 pub struct SessionViewProps {
@@ -111,14 +120,7 @@ pub struct SessionViewProps {
     pub attention: Option<shared::api::SessionAttention>,
     pub on_connected_change: Callback<(SessionKey, bool)>,
     pub on_renamed: Callback<()>,
-    #[allow(clippy::type_complexity)]
-    pub on_branch_change: Callback<(
-        SessionKey,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Vec<shared::PrRef>,
-    )>,
+    pub on_branch_change: Callback<BranchChangeEvent>,
     #[prop_or_default]
     pub on_activity: Callback<(SessionKey, ActivityTag, f64)>,
     /// `(sender, receiver, timestamp)`; an agent message never crosses

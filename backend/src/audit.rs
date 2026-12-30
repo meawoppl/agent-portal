@@ -99,16 +99,18 @@ pub fn record(
     let (category, event_type, target_kind) = action.identity();
     write(
         conn,
-        category,
-        event_type,
-        actor,
-        target_kind,
-        target,
-        outcome,
-        Context {
-            operation,
-            launcher: (target_kind == "computer").then_some(target).flatten(),
-            ..Default::default()
+        AuditEntry {
+            category,
+            event_type,
+            actor,
+            target_kind,
+            target,
+            outcome,
+            context: Context {
+                operation,
+                launcher: (target_kind == "computer").then_some(target).flatten(),
+                ..Default::default()
+            },
         },
     )
 }
@@ -183,15 +185,17 @@ pub(crate) fn session_access(
     };
     write(
         conn,
-        category,
-        event,
-        Some(actor),
-        target_kind,
-        Some(target),
-        "success",
-        Context {
-            session: Some(session),
-            ..Default::default()
+        AuditEntry {
+            category,
+            event_type: event,
+            actor: Some(actor),
+            target_kind,
+            target: Some(target),
+            outcome: "success",
+            context: Context {
+                session: Some(session),
+                ..Default::default()
+            },
         },
     )
 }
@@ -209,17 +213,27 @@ pub(crate) enum SessionAccess {
     ForwardMadePrivate,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn write(
-    conn: &mut PgConnection,
-    category: AuditCategory,
-    event_type: &str,
-    actor: Option<Uuid>,
-    target_kind: &str,
-    target: Option<Uuid>,
-    outcome: &str,
-    context: Context,
-) -> Result<(), AppError> {
+/// Structured fields for a single [`write`] call.
+pub struct AuditEntry<'a> {
+    pub category: AuditCategory,
+    pub event_type: &'a str,
+    pub actor: Option<Uuid>,
+    pub target_kind: &'a str,
+    pub target: Option<Uuid>,
+    pub outcome: &'a str,
+    pub context: Context,
+}
+
+pub fn write(conn: &mut PgConnection, entry: AuditEntry<'_>) -> Result<(), AppError> {
+    let AuditEntry {
+        category,
+        event_type,
+        actor,
+        target_kind,
+        target,
+        outcome,
+        context,
+    } = entry;
     let event_id = Uuid::new_v4();
     let ip = crate::log_context::peer_ip();
     let mut details = serde_json::Map::new();
