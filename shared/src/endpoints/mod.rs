@@ -180,13 +180,14 @@ mod tests {
     }
 
     #[test]
-    fn agent_output_meta_is_back_compatible() {
+    fn agent_output_meta_is_optional() {
         use crate::endpoints::client::ServerToClient;
 
-        // An old-backend frame without `meta`/`message_meta` still parses.
+        // A frame without `meta` still parses (e.g. no-DB broadcast paths).
         // (The variant serializes with the legacy `ClaudeOutput` tag.)
-        let legacy = r#"{"type":"ClaudeOutput","content":{"type":"portal"}}"#;
-        let parsed: ServerToClient = serde_json::from_str(legacy).unwrap();
+        let without_meta =
+            r#"{"type":"ClaudeOutput","content":{"type":"portal"},"agent_type":"claude"}"#;
+        let parsed: ServerToClient = serde_json::from_str(without_meta).unwrap();
         match parsed {
             ServerToClient::AgentOutput { meta, .. } => assert!(meta.is_none()),
             _ => panic!("Wrong variant"),
@@ -204,33 +205,13 @@ mod tests {
     }
 
     #[test]
-    fn wire_compat_pre_2_5_42_omits_agent_type() {
-        let json = r#"{"type":"SequencedOutput","seq":3,"content":{"hello":"world"}}"#;
-        let parsed: ProxyToServer = serde_json::from_str(json).unwrap();
-        match parsed {
-            ProxyToServer::SequencedOutput { agent_type, .. } => {
-                assert_eq!(agent_type, AgentType::Claude);
-            }
-            _ => panic!("Wrong variant"),
-        }
+    fn output_frames_require_agent_type() {
+        let sequenced = r#"{"type":"SequencedOutput","seq":3,"content":{"hello":"world"}}"#;
+        assert!(serde_json::from_str::<ProxyToServer>(sequenced).is_err());
 
-        let json = r#"{"type":"ClaudeOutput","content":{"hello":"world"}}"#;
-        let parsed: ProxyToServer = serde_json::from_str(json).unwrap();
-        match parsed {
-            ProxyToServer::AgentOutput { agent_type, .. } => {
-                assert_eq!(agent_type, AgentType::Claude);
-            }
-            _ => panic!("Wrong variant"),
-        }
-
-        let json = r#"{"type":"ClaudeOutput","content":{"hello":"world"}}"#;
-        let parsed: ServerToClient = serde_json::from_str(json).unwrap();
-        match parsed {
-            ServerToClient::AgentOutput { agent_type, .. } => {
-                assert_eq!(agent_type, AgentType::Claude);
-            }
-            _ => panic!("Wrong variant"),
-        }
+        let unsequenced = r#"{"type":"ClaudeOutput","content":{"hello":"world"}}"#;
+        assert!(serde_json::from_str::<ProxyToServer>(unsequenced).is_err());
+        assert!(serde_json::from_str::<ServerToClient>(unsequenced).is_err());
     }
 
     #[test]

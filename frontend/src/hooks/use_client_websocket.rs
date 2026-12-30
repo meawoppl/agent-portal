@@ -1,5 +1,7 @@
 //! Hook for managing the client WebSocket connection.
 
+#[path = "browser_wake.rs"]
+mod browser_wake;
 #[path = "client_websocket_events.rs"]
 mod client_websocket_events;
 pub use client_websocket_events::SessionFailure;
@@ -17,6 +19,8 @@ use yew::prelude::*;
 /// Return value from the use_client_websocket hook.
 #[derive(Clone, Default, PartialEq)]
 pub struct UseClientWebSocket {
+    pub wake_revision: u32,
+    pub history_revision: u32,
     /// Server shutdown reason (if server is shutting down).
     /// Cleared automatically on the next successful (re)connect.
     pub shutdown_reason: Option<String>,
@@ -159,6 +163,31 @@ fn use_live_client_websocket() -> UseClientWebSocket {
             ),
         >::new,
     );
+    let home_version = use_mut_ref(|| None::<String>);
+    let wake = use_state(|| (0u32, 0u32));
+    {
+        let wake = wake.clone();
+        let tasks = tasks.clone();
+        let live = live.clone();
+        use_effect_with((), move |_| {
+            let mut revision = (0u32, 0u32);
+            let listeners = browser_wake::listen(move |fresh_history| {
+                for (conn, (_, abort)) in tasks.borrow_mut().drain() {
+                    live.dispatch(
+                        client_websocket_events::ClientWsAction::SessionListDisconnected(conn),
+                    );
+                    crate::session_mux::connecting(conn);
+                    abort.abort();
+                }
+                revision.0 = revision.0.wrapping_add(1);
+                if fresh_history {
+                    revision.1 = revision.1.wrapping_add(1);
+                }
+                wake.set(revision);
+            });
+            move || drop(listeners)
+        });
+    }
     {
         let tasks = tasks.clone();
         use_effect_with((), move |_| {
@@ -175,7 +204,7 @@ fn use_live_client_websocket() -> UseClientWebSocket {
         let shutdown_reason = shutdown_reason.clone();
         let update_available = update_available.clone();
         let live = live.clone();
-        use_effect_with(portals.clone(), move |portals| {
+        use_effect_with((portals.clone(), wake.0), move |(portals, _)| {
             // A new linked account must not restart unrelated sockets or
             // reset home server-version tracking.
             tasks.borrow_mut().retain(|conn, (client, abort)| {
@@ -195,6 +224,7 @@ fn use_live_client_websocket() -> UseClientWebSocket {
                     continue;
                 }
                 let registry = registry.clone();
+                let home_version = home_version.clone();
                 let (shutdown_reason, update_available, live) = (
                     shutdown_reason.clone(),
                     update_available.clone(),
@@ -227,7 +257,6 @@ fn use_live_client_websocket() -> UseClientWebSocket {
                                 });
                             }
                             let mut attempt = 0;
-                            let mut known_version: Option<String> = None;
                             loop {
                                 if portal.is_linked() {
                                     live.dispatch(client_websocket_events::ClientWsAction::SessionProgressReset(portal.conn()));
@@ -243,10 +272,10 @@ fn use_live_client_websocket() -> UseClientWebSocket {
                                         Ok((conn, config, acknowledged)) => {
                                             if portal.conn() == ConnId::HOME {
                                                 shutdown_reason.set(None);
-                                                if known_version.as_ref().is_some_and(|old| is_newer_version(old, &config.server_version)) {
+                                                if home_version.borrow().as_ref().is_some_and(|old| is_newer_version(old, &config.server_version)) {
                                                     update_available.set(Some(config.server_version.clone()));
                                                 }
-                                                known_version = Some(config.server_version);
+                                                *home_version.borrow_mut() = Some(config.server_version);
                                             }
                                             let (mut sender, mut receiver) = conn.split();
                                             let (requests, mut requests_rx) = futures_channel::mpsc::unbounded();
@@ -355,6 +384,8 @@ fn use_live_client_websocket() -> UseClientWebSocket {
     };
 
     UseClientWebSocket {
+        wake_revision: wake.0,
+        history_revision: wake.1,
         shutdown_reason: (*shutdown_reason).clone(),
         update_available: (*update_available).clone(),
         recent_turn_metrics: live.recent_turn_metrics.clone(),

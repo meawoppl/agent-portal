@@ -5,33 +5,17 @@ Build frontend with trunk, install Python Playwright + Chromium, then run from
 this checkout. No agent or real conversation is used.
 """
 import asyncio
-import functools
-import http.server
 import json
-from pathlib import Path
-import threading
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+from ui_harness import serve_dist
+
 USER = "00000000-0000-4000-8000-000000000001"
 SESSION = "00000000-0000-4000-8000-000000000002"
 
 
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path == "/dashboard":
-            self.path = "/index.html"
-        super().do_GET()
-
-    def log_message(self, *_args):
-        pass
-
-
 async def main():
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(ROOT)))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{server.server_port}"
     session = dict(id=SESSION, user_id=USER, session_key=SESSION, session_name="Original session",
                    working_directory="/home/test/project", status="disconnected", paused=True,
                    hostname="test-host", agent_type="codex", my_role="owner",
@@ -66,7 +50,7 @@ async def main():
             data = {}
         await route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
 
-    try:
+    with serve_dist(spa_paths=("/dashboard",)) as base:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
             page = await browser.new_page(viewport=dict(width=1280, height=900))
@@ -132,8 +116,6 @@ async def main():
             assert not errors, errors
             await browser.close()
             print("Rename UI passed: menu/title, focus during polling, Escape, validation, failure/retry, Enter, persisted display, mobile, owner/editor/viewer")
-    finally:
-        server.shutdown()
 
 
 if __name__ == "__main__":

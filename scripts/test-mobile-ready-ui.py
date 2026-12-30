@@ -5,15 +5,12 @@ Run after `trunk build` with Playwright installed. No real sessions are mutated.
 """
 import argparse
 import asyncio
-import functools
-import http.server
 import json
-import threading
-from pathlib import Path
 from urllib.parse import urlparse
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import serve_dist
+
 USER = '00000000-0000-4000-8000-000000000001'
 A = '00000000-0000-4000-8000-000000000002'
 B = '00000000-0000-4000-8000-000000000003'
@@ -22,14 +19,6 @@ REPLY = '00000000-0000-4000-8000-000000000005'
 RETAINED_REPLY = '00000000-0000-4000-8000-000000000006'
 NEWER_REPLY = '00000000-0000-4000-8000-000000000007'
 AT = '2026-10-31T19:00:00.000001'
-
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path in ('/dashboard', '/settings'):
-            self.path = '/index.html'
-        super().do_GET()
-    def log_message(self, *_):
-        pass
 
 async def exercise(browser, base, device, name, groups_only):
     context = await browser.new_context(**device, service_workers='block')
@@ -392,18 +381,14 @@ async def exercise(browser, base, device, name, groups_only):
     print(f'PASS {name}: notification routing without reload, overflow-safe mobile layout, breakpoint changes, background completion, queue, approval, mute, precise receipt, draft, reload, narrow viewport, settings releases presence, setup guidance, settings draft, round-robin Next, retained reply acknowledgment, stale acknowledgment, retry, session menu')
 
 async def main(selected, groups_only):
-    server = http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(ROOT/'frontend/dist')))
-    threading.Thread(target=server.serve_forever,daemon=True).start()
-    try:
+    with serve_dist(spa_paths=('/dashboard', '/settings')) as base:
         async with async_playwright() as p:
             for name, engine, device in [('android', p.chromium, 'Pixel 7'), ('iphone', p.webkit, 'iPhone 13')]:
                 if selected not in ('all', name):
                     continue
                 browser = await engine.launch()
-                await exercise(browser, f'http://127.0.0.1:{server.server_port}', p.devices[device], name, groups_only)
+                await exercise(browser, base, p.devices[device], name, groups_only)
                 await browser.close()
-    finally:
-        server.shutdown()
 
 if __name__=='__main__':
     parser = argparse.ArgumentParser(description=__doc__)

@@ -181,7 +181,7 @@ enum Command {
         #[command(subcommand)]
         action: scheduled_report::ScheduleCommand,
     },
-    /// Work with the working group this session's lane belongs to.
+    /// Browse working groups or update the calling session's lane.
     Group {
         #[command(subcommand)]
         action: group::GroupCommand,

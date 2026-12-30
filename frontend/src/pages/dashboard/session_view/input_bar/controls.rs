@@ -209,7 +209,7 @@ impl InputBar {
                 input.click();
             }
         });
-        let on_file_change = link.callback(|e: Event| {
+        let on_file_change = link.batch_callback(|e: Event| {
             let input: web_sys::HtmlInputElement = e.target_unchecked_into();
             if let Some(files) = input.files() {
                 if files.length() > 0 {
@@ -221,11 +221,11 @@ impl InputBar {
                     }
                     input.set_value("");
                     if !file_list.is_empty() {
-                        return InputBarMsg::FilesSelected(file_list);
+                        return Some(InputBarMsg::FilesSelected(file_list));
                     }
                 }
             }
-            InputBarMsg::FileUploadError("No files selected".into())
+            None
         });
 
         let dropdown_class = if self.send_mode_dropdown_open {

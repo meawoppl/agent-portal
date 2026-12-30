@@ -2,26 +2,9 @@
 """Check the standalone exhibit at a project-site prefix, locally or deployed."""
 import argparse
 import asyncio
-import functools
-import http.server
-import threading
-from pathlib import Path
-from urllib.parse import urlparse
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if not self.path.startswith("/agent-portal/"):
-            self.send_error(404)
-            return
-        self.path = self.path[len("/agent-portal") :]
-        super().do_GET()
-
-    def log_message(self, *_):
-        pass
+from ui_harness import REPO_ROOT as ROOT, serve_dist
 
 
 async def exercise(base):
@@ -96,14 +79,7 @@ if __name__ == "__main__":
     if options.base:
         asyncio.run(exercise(options.base.rstrip("/") + "/"))
     else:
-        server = http.server.ThreadingHTTPServer(
-            ("127.0.0.1", 0),
-            functools.partial(Handler, directory=str(ROOT / "aperture-frontend/dist")),
-        )
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            asyncio.run(
-                exercise(f"http://127.0.0.1:{server.server_port}/agent-portal/")
-            )
-        finally:
-            server.shutdown()
+        with serve_dist(
+            ROOT / "aperture-frontend/dist", strip_prefix="/agent-portal"
+        ) as base:
+            asyncio.run(exercise(f"{base}/agent-portal/"))

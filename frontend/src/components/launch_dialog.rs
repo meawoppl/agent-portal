@@ -1,4 +1,3 @@
-use crate::components::model_select::model_cli_args;
 use crate::components::plugin_discovery::{
     fetch_launcher_plugins, plugin_overrides, PluginSuggestionStrip,
 };
@@ -7,93 +6,23 @@ use crate::components::skip_permissions::{
 };
 use crate::components::{DismissibleBackdrop, ModelSelect, ProxyTokenSetup};
 use crate::hooks::{use_escape_capture, use_focus_trap};
-use crate::utils::{self, FetchError};
-use gloo::timers::callback::Timeout;
-use shared::api::{DashboardRequest, DashboardResponse, DirectoryListingResponse, LaunchRequest};
-use shared::{AgentInstall, DirectoryEntry, LauncherInfo};
-use std::collections::{BTreeMap, HashMap};
+use crate::utils;
+use shared::api::{DashboardRequest, DashboardResponse, LaunchRequest};
+use shared::{AgentInstall, LauncherInfo};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlInputElement;
 use yew::prelude::*;
 
 use super::launch_target_picker::{
-    first_launchable, selected_shared, unavailable_reason, AgentTargetSelect,
+    build_breadcrumbs, build_launch_cli_args, first_launchable, is_path_home_scoped,
+    load_last_launch_dir_for, load_last_launcher, probe_agents_for, render_dir_listing,
+    save_last_launch_dir_for, save_last_launcher, selected_shared, unavailable_reason,
+    use_dir_browser, use_dir_browser_controls, AgentTargetSelect, DirBrowserCallbacks,
     DirectoryTargetSelect, LauncherTargetSelect, CONNECT_NEW, SHARED_AGENTS, SHARED_WORKSPACE,
 };
 use shared::api::shared_hosts::SharedHostInfo;
-
-/// Storage key for the last-used launcher (machine) in localStorage (#1326).
-const LAST_LAUNCHER_STORAGE_KEY: &str = "claude-portal-last-launcher";
-
-/// Storage key for the per-launcher last-used launch directories (#1326): a
-/// JSON object mapping launcher id -> directory. A remembered directory is a
-/// path on a *specific* machine, so it must only ever be applied back to that
-/// machine — keying by launcher id prevents restoring a path onto the wrong
-/// host (or silently falling back to home) on multi-launcher setups.
-const LAST_LAUNCH_DIRS_STORAGE_KEY: &str = "claude-portal-last-launch-dirs";
-
-/// Load the last-used launcher (machine) id. Returns `None` when nothing is
-/// remembered so callers can fall back to the first connected launcher.
-pub(super) fn load_last_launcher() -> Option<Uuid> {
-    crate::utils::storage_get(LAST_LAUNCHER_STORAGE_KEY).and_then(|v| Uuid::parse_str(&v).ok())
-}
-
-/// Persist the last-used launcher (machine) id.
-fn save_last_launcher(launcher_id: Uuid) {
-    crate::utils::storage_set(LAST_LAUNCHER_STORAGE_KEY, &launcher_id.to_string());
-}
-
-/// Load the whole launcher-id -> directory map (defaults to empty).
-fn load_last_launch_dirs() -> HashMap<String, String> {
-    crate::utils::storage_get(LAST_LAUNCH_DIRS_STORAGE_KEY)
-        .and_then(|v| serde_json::from_str(&v).ok())
-        .unwrap_or_default()
-}
-
-/// Load the last-used launch directory for a specific launcher (machine).
-/// Returns `None` when nothing is remembered for that machine so callers can
-/// fall back to the launcher's home (`~`).
-pub(super) fn load_last_launch_dir_for(launcher_id: Uuid) -> Option<String> {
-    load_last_launch_dirs()
-        .remove(&launcher_id.to_string())
-        .filter(|v| shared::strings::is_non_empty(v))
-}
-
-/// Persist the last-used launch directory for a specific launcher (machine),
-/// so reopening the dialog on that machine defaults to where the user last
-/// launched from *there* (#1326).
-fn save_last_launch_dir_for(launcher_id: Uuid, dir: &str) {
-    let mut dirs = load_last_launch_dirs();
-    dirs.insert(launcher_id.to_string(), dir.to_string());
-    if let Ok(json) = serde_json::to_string(&dirs) {
-        crate::utils::storage_set(LAST_LAUNCH_DIRS_STORAGE_KEY, &json);
-    }
-}
-
-/// Fetch the current install state for both agent CLIs from the given launcher.
-/// Stores the result in `agents` and clears `probing` when done.
-pub(super) fn probe_agents_for(
-    launcher_id: Uuid,
-    agents: UseStateHandle<Vec<AgentInstall>>,
-    probing: UseStateHandle<bool>,
-) {
-    probing.set(true);
-    spawn_local(async move {
-        match crate::dashboard_rpc::probe(launcher_id).await {
-            Ok(body) => {
-                agents.set(body.agents);
-            }
-            Err(_) => {
-                // Probe failures: leave the install list empty. The UI will
-                // treat unknown as "not blocking" — better to let the user
-                // try and see the spawn-time error than to over-block.
-                agents.set(Vec::new());
-            }
-        }
-        probing.set(false);
-    });
-}
 
 fn args_placeholder(agent_type: shared::AgentType) -> &'static str {
     match agent_type {
@@ -102,187 +31,6 @@ fn args_placeholder(agent_type: shared::AgentType) -> &'static str {
         shared::AgentType::Muse => "ex: --reasoning-effort high --preset native-basic",
         shared::AgentType::Antigravity => "ex: --model gemini-3.8-flash",
     }
-}
-
-/// One row in the directory browser: folder/file icon plus name, with an
-/// optional click handler (folders navigate; files are inert).
-pub(super) fn dir_entry(is_dir: bool, name: &str, onclick: Option<Callback<MouseEvent>>) -> Html {
-    let (class, icon) = if is_dir {
-        ("dir-entry dir-entry-folder", "\u{1F4C1}")
-    } else {
-        ("dir-entry dir-entry-file", "\u{1F4C4}")
-    };
-    html! {
-        <div {class} {onclick}>
-            <span class="dir-entry-icon">{ icon }</span>
-            <span class="dir-entry-name" title={name.to_string()}>{ name }</span>
-        </div>
-    }
-}
-
-/// Bundles the four directory-browser state handles so they travel together.
-#[derive(Clone)]
-pub(super) struct DirBrowser {
-    pub(super) path: UseStateHandle<String>,
-    pub(super) home_root: UseStateHandle<Option<String>>,
-    pub(super) entries: UseStateHandle<Vec<DirectoryEntry>>,
-    pub(super) loading: UseStateHandle<bool>,
-    pub(super) error: UseStateHandle<Option<String>>,
-}
-
-impl DirBrowser {
-    /// Navigate to `path`: update the path bar and fetch the listing.
-    /// Use this for breadcrumb clicks, directory clicks, and launcher changes.
-    pub(super) fn navigate(&self, launcher_id: Option<Uuid>, path: String) {
-        self.path.set(path.clone());
-        if let Some(lid) = launcher_id {
-            self.fetch(lid, path, true);
-        }
-    }
-
-    /// Fetch a directory listing for `path` from `launcher_id`.
-    /// Pass `update_path = true` when navigating so the path bar is updated to
-    /// the server-resolved path (e.g. `~` → `/home/user/`).
-    /// Pass `false` when the user is mid-typing so their input isn't overwritten.
-    pub(super) fn fetch(&self, launcher_id: Uuid, path: String, update_path: bool) {
-        let browser = self.clone();
-        browser.loading.set(true);
-        browser.error.set(None);
-        spawn_local(async move {
-            match fetch_listing(launcher_id, &path).await {
-                Ok(listing) => {
-                    if update_path && (path == "~" || path == "~/") {
-                        browser.home_root.set(listing.resolved_path.clone());
-                    }
-                    browser.entries.set(listing.entries);
-                    if update_path {
-                        if let Some(resolved) = listing.resolved_path {
-                            browser.path.set(resolved);
-                        } else {
-                            browser.path.set(path);
-                        }
-                    }
-                }
-                Err(e) => browser.error.set(Some(listing_error_message(&e))),
-            }
-            browser.loading.set(false);
-        });
-    }
-
-    /// Initial load when the dialog opens (or a launcher is auto-selected):
-    /// resolve `~` first so `home_root` is established (the launch home-scope
-    /// check needs it), then, if a directory was remembered from a previous
-    /// launch (#1326) and it still exists under home, navigate into it.
-    /// Falls back to home when nothing is remembered or the remembered
-    /// directory is gone / unreadable / outside home.
-    pub(super) fn fetch_initial(&self, launcher_id: Uuid, remembered: Option<String>) {
-        let browser = self.clone();
-        browser.loading.set(true);
-        browser.error.set(None);
-        spawn_local(async move {
-            // Step 1: resolve home to establish `home_root`.
-            let home = match fetch_listing(launcher_id, "~").await {
-                Ok(listing) => listing,
-                Err(e) => {
-                    browser.error.set(Some(listing_error_message(&e)));
-                    browser.loading.set(false);
-                    return;
-                }
-            };
-            browser.home_root.set(home.resolved_path.clone());
-            let home_path = home
-                .resolved_path
-                .clone()
-                .unwrap_or_else(|| "~".to_string());
-
-            // Step 2: if a distinct directory is remembered, try to load it.
-            let target = remembered.filter(|d| {
-                !d.is_empty()
-                    && d != "~"
-                    && d != "~/"
-                    && Some(d.as_str()) != home.resolved_path.as_deref()
-            });
-            if let Some(dir) = target {
-                if let Ok(listing) = fetch_listing(launcher_id, &dir).await {
-                    browser.entries.set(listing.entries);
-                    browser.path.set(listing.resolved_path.unwrap_or(dir));
-                    browser.loading.set(false);
-                    return;
-                }
-                // Remembered directory unavailable — fall through to home.
-            }
-            browser.entries.set(home.entries);
-            browser.path.set(home_path);
-            browser.loading.set(false);
-        });
-    }
-}
-
-/// Request a directory listing for `path` from `launcher_id`.
-async fn fetch_listing(
-    launcher_id: Uuid,
-    path: &str,
-) -> Result<DirectoryListingResponse, FetchError> {
-    match crate::dashboard_rpc::request(DashboardRequest::ListDirectories {
-        launcher_id,
-        path: path.into(),
-    })
-    .await
-    .map_err(|e| FetchError::Status(e.status))?
-    {
-        DashboardResponse::Directories(listing) => Ok(listing),
-        _ => Err(FetchError::Decode("Unexpected directory reply".into())),
-    }
-}
-
-/// Map a directory-listing fetch error to a user-facing message.
-fn listing_error_message(err: &FetchError) -> String {
-    match err {
-        FetchError::Decode(_) => "Failed to parse response".to_string(),
-        FetchError::Status(400) => "Path not found, not readable, or outside home".to_string(),
-        FetchError::Status(504) => "Launcher not responding".to_string(),
-        FetchError::Status(status) => format!("Error {}", status),
-        FetchError::Network(e) => format!("Request failed: {}", e),
-    }
-}
-
-pub(super) fn parent_path(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
-    match trimmed.rfind('/') {
-        Some(0) | None => "/".to_string(),
-        Some(idx) => format!("{}/", &trimmed[..idx]),
-    }
-}
-
-pub(super) fn clamp_to_home(path: String, home_root: Option<&str>) -> String {
-    let Some(home_root) = home_root else {
-        return path;
-    };
-    let root = ensure_trailing_slash(home_root);
-    if path == "/" || !path.starts_with(&root) {
-        root
-    } else {
-        path
-    }
-}
-
-pub(super) fn ensure_trailing_slash(path: &str) -> String {
-    if path.ends_with('/') {
-        path.to_string()
-    } else {
-        format!("{}/", path)
-    }
-}
-
-pub(super) fn is_path_home_scoped(path: &str, home_root: Option<&str>) -> bool {
-    if path == "~" || path.starts_with("~/") {
-        return true;
-    }
-
-    let Some(home_root) = home_root else {
-        return !path.starts_with('/');
-    };
-    path.starts_with(&ensure_trailing_slash(home_root)) || path == home_root.trim_end_matches('/')
 }
 
 #[derive(Properties, PartialEq)]
@@ -308,16 +56,10 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
     // Auto-set to true when no launchers are connected; set by the dropdown sentinel.
     let show_install = use_state(|| false);
     let importing = use_state(|| false);
-    let dir = DirBrowser {
-        // Default to `~`; the remembered directory is per-launcher (#1326) and
-        // can only be resolved once a launcher is chosen, so the mount effect
-        // seeds the real path via `fetch_initial` after selecting the machine.
-        path: use_state(|| "~".to_string()),
-        home_root: use_state(|| None::<String>),
-        entries: use_state(Vec::<DirectoryEntry>::new),
-        loading: use_state(|| false),
-        error: use_state(|| None::<String>),
-    };
+    // Default to `~`; the remembered directory is per-launcher (#1326) and
+    // can only be resolved once a launcher is chosen, so the mount effect
+    // seeds the real path via `fetch_initial` after selecting the machine.
+    let dir = use_dir_browser();
     let extra_args = use_state(String::new);
     // Optional human-chosen session name. Drives the dashboard/nav label and,
     // when a worktree is created, the worktree branch name.
@@ -341,7 +83,6 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
     let create_worktree = use_state(|| false);
     let launching = use_state(|| false);
     let error_msg = use_state(|| None::<String>);
-    let debounce_handle = use_mut_ref(|| None::<Timeout>);
     let agent_installs = use_state(Vec::<AgentInstall>::new);
     let probing_agents = use_state(|| false);
     let plugin_suggestions = use_state(Vec::<shared::api::PortalPluginInfo>::new);
@@ -467,26 +208,11 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
         });
     }
 
-    let on_path_input = {
-        let selected_launcher = selected_launcher.clone();
-        let dir = dir.clone();
-        let debounce_handle = debounce_handle.clone();
-        Callback::from(move |e: InputEvent| {
-            if let Some(input) = e.target_dyn_into::<HtmlInputElement>() {
-                let path = input.value();
-                dir.path.set(path.clone());
-
-                // Debounce: cancel previous timer, start new one
-                if let Some(lid) = *selected_launcher {
-                    let dir = dir.clone();
-                    let handle = Timeout::new(300, move || {
-                        dir.fetch(lid, path, false); // user is typing — don't overwrite the input
-                    });
-                    *debounce_handle.borrow_mut() = Some(handle);
-                }
-            }
-        })
-    };
+    let DirBrowserCallbacks {
+        on_path_input,
+        on_path_keydown,
+        on_navigate: navigate_to,
+    } = use_dir_browser_controls(&dir, selected_launcher.clone());
 
     let on_args_input = {
         let extra_args = extra_args.clone();
@@ -588,38 +314,6 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
         }
     });
 
-    // navigate_to: Yew's Callback<String> is Rc-backed and cheap to clone,
-    // replacing the previous Rc<dyn Fn(String)>. Call sites use .emit(path).
-    let navigate_to: Callback<String> = {
-        let selected_launcher = selected_launcher.clone();
-        let dir = dir.clone();
-        Callback::from(move |path: String| {
-            let path = clamp_to_home(path, (*dir.home_root).as_deref());
-            dir.navigate(*selected_launcher, path);
-        })
-    };
-
-    let on_path_keydown = {
-        let dir = dir.clone();
-        let navigate_to = navigate_to.clone();
-        Callback::from(move |e: KeyboardEvent| {
-            if e.key() == "Tab" {
-                let dirs: Vec<&DirectoryEntry> =
-                    dir.entries.iter().filter(|ent| ent.is_dir).collect();
-                if dirs.len() == 1 {
-                    e.prevent_default();
-                    let base = if (*dir.path).ends_with('/') {
-                        (*dir.path).clone()
-                    } else {
-                        parent_path(&dir.path)
-                    };
-                    let child = format!("{}{}/", base, dirs[0].name);
-                    navigate_to.emit(child);
-                }
-            }
-        })
-    };
-
     let on_launcher_change = {
         let selected_launcher = selected_launcher.clone();
         let show_install = show_install.clone();
@@ -704,19 +398,13 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
                     ));
                     return;
                 }
-                // Picker args go first so an explicit --model / -c model=… in the
-                // extra-args field still wins (both CLIs take the last occurrence).
-                let mut claude_args: Vec<String> = model_cli_args(*agent_type, &model_arg);
-                claude_args.extend((*extra_args).split_whitespace().map(|s| s.to_string()));
-                if *skip_permissions {
-                    claude_args.extend(
-                        skip_permissions_args(*agent_type)
-                            .iter()
-                            .map(|arg| arg.to_string()),
-                    );
-                } else if let Some(args) = auto_mode_args(*agent_type).filter(|_| *auto_mode) {
-                    claude_args.extend(args.iter().map(|arg| arg.to_string()));
-                }
+                let claude_args = build_launch_cli_args(
+                    *agent_type,
+                    &model_arg,
+                    &extra_args,
+                    *skip_permissions,
+                    *auto_mode,
+                );
                 (working_dir, claude_args, *agent_type, *create_worktree)
             };
 
@@ -784,68 +472,8 @@ pub fn launch_dialog(props: &LaunchDialogProps) -> Html {
     use_focus_trap(dialog_ref.clone());
     use_escape_capture(true, props.on_close.clone());
 
-    // Build breadcrumb segments from current path
-    let path_str = (*dir.path).clone();
-    let breadcrumbs: Vec<(String, String)> = if let Some(home_root) = (*dir.home_root).as_deref() {
-        let root = ensure_trailing_slash(home_root);
-        let mut segs = vec![(root.clone(), "~".to_string())];
-        let trimmed = path_str
-            .strip_prefix(&root)
-            .unwrap_or("")
-            .trim_start_matches('/');
-        if !trimmed.is_empty() {
-            let mut built = root;
-            for part in trimmed.split('/') {
-                if part.is_empty() {
-                    continue;
-                }
-                built.push_str(part);
-                built.push('/');
-                segs.push((built.clone(), part.to_string()));
-            }
-        }
-        segs
-    } else {
-        vec![("~".to_string(), "~".to_string())]
-    };
-
-    // Pre-compute directory listing HTML
-    let dir_listing_html = if *dir.loading {
-        html! { <div class="dir-loading">{ "Loading..." }</div> }
-    } else if dir.error.is_some() {
-        Html::default()
-    } else if dir.entries.is_empty() {
-        html! { <div class="dir-empty">{ "Empty directory" }</div> }
-    } else {
-        let parent = clamp_to_home(parent_path(&dir.path), (*dir.home_root).as_deref());
-        let on_up = {
-            let navigate_to = navigate_to.clone();
-            Callback::from(move |_: MouseEvent| navigate_to.emit(parent.clone()))
-        };
-        let entries_html = dir
-            .entries
-            .iter()
-            .map(|entry| {
-                let onclick = entry.is_dir.then(|| {
-                    let base = if (*dir.path).ends_with('/') {
-                        (*dir.path).clone()
-                    } else {
-                        parent_path(&dir.path)
-                    };
-                    let child = format!("{}{}/", base, entry.name);
-                    let navigate_to = navigate_to.clone();
-                    Callback::from(move |_: MouseEvent| navigate_to.emit(child.clone()))
-                });
-                dir_entry(entry.is_dir, &entry.name, onclick)
-            })
-            .collect::<Html>();
-        html! {
-            <>
-                { dir_entry(true, "..", Some(on_up)) }
-                { entries_html }
-            </>
-        }
-    };
+    let breadcrumbs = build_breadcrumbs(&dir.path, (*dir.home_root).as_deref());
+    let dir_listing_html = render_dir_listing(&dir, &navigate_to, "Empty directory", false);
 
     let launcher_select_html = html! {
         <LauncherTargetSelect

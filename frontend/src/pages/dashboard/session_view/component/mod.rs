@@ -24,8 +24,8 @@ use edit_stack::edit_stack_fetch;
 use view::GroupingCache;
 
 use super::item_previews::ItemPreviews;
-use crate::components::message_renderer::CredentialPromptHost;
-use crate::components::message_renderer::{
+use crate::components::renderers::message::CredentialPromptHost;
+use crate::components::renderers::message::{
     reuse_unchanged_groups, MessageGroup, MessageRenderer, RenderedMessage,
 };
 use crate::components::{
@@ -76,8 +76,8 @@ use super::session_surface::{
 };
 use super::state::{
     advance_replay_watermark, counts_toward_render_limit, deduplicate_secret_notices,
-    insert_turn_metrics_sorted, live_render_budget, retain_newest_items_by_cost,
-    sort_turn_metrics_by_start, Transcript,
+    insert_turn_metrics_sorted, live_render_budget, merge_replay_by_time,
+    retain_newest_items_by_cost, sort_turn_metrics_by_start, Transcript,
 };
 use super::tasks_panel::{derive_task_events, TasksInbound, TasksPanel};
 use super::types::{PendingPermission, WsSender, MAX_MESSAGES_PER_SESSION};
@@ -96,6 +96,15 @@ enum EditStackView {
     Past,
 }
 
+/// `(session, branch, pr_url, repo_url, pr_refs)` emitted when a session's git metadata changes.
+pub type BranchChangeEvent = (
+    SessionKey,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Vec<shared::PrRef>,
+);
+
 /// Props for the SessionView component
 #[derive(Properties, PartialEq)]
 pub struct SessionViewProps {
@@ -105,18 +114,13 @@ pub struct SessionViewProps {
     /// `PortalClient` context.
     pub portal: PortalClient,
     pub focused: bool,
+    pub wake_revision: u32,
+    pub history_revision: u32,
     #[prop_or_default]
     pub attention: Option<shared::api::SessionAttention>,
     pub on_connected_change: Callback<(SessionKey, bool)>,
     pub on_renamed: Callback<()>,
-    #[allow(clippy::type_complexity)]
-    pub on_branch_change: Callback<(
-        SessionKey,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Vec<shared::PrRef>,
-    )>,
+    pub on_branch_change: Callback<BranchChangeEvent>,
     #[prop_or_default]
     pub on_activity: Callback<(SessionKey, ActivityTag, f64)>,
     /// `(sender, receiver, timestamp)`; an agent message never crosses
@@ -283,6 +287,11 @@ pub enum SessionViewMsg {
     /// changes, so the closure can dispatch on every scroll event without
     /// per-event re-renders.
     AutoscrollChanged(bool),
+    /// The transcript box or its newest messages changed size without the
+    /// user scrolling: the phone keyboard opened or closed, a hidden view
+    /// was shown again, or a reply finished laying out after it rendered.
+    /// Re-pin to the bottom if tailing; never stop tailing for it.
+    TranscriptResized,
     /// User clicked the "Jump to live" pill: resume tailing and scroll to bottom.
     JumpToLive,
     /// REST hydration of historical per-turn metrics finished (PR 2 of N).
@@ -326,6 +335,7 @@ struct PendingSecretDrop {
 
 pub struct SessionView {
     socket_lifetime: SocketLifetime,
+    history_pending: bool,
     messages: Transcript,
     /// Persisted rows already delivered, so a replay/live overlap renders once.
     persisted_rows: super::helpers::PersistedRows,
@@ -349,6 +359,11 @@ pub struct SessionView {
     should_autoscroll: bool,
     #[allow(dead_code)]
     scroll_listener: Option<Closure<dyn Fn()>>,
+    /// Watches the transcript box and its newest messages for size changes
+    /// that no Yew render of this component follows (see `TranscriptResized`).
+    resize_observer: Option<web_sys::ResizeObserver>,
+    #[allow(dead_code)]
+    resize_callback: Option<Closure<dyn FnMut(js_sys::Array)>>,
     /// Dispatcher into the mounted `PermissionHandler`. Stored once at child
     /// `create` time via `PermissionDispatcherRegistered`; live permission
     /// frames off the wire are forwarded through it so this component holds
@@ -443,7 +458,7 @@ pub struct SessionView {
     /// After a sign-in to Claude from this view: the launch count then, kept
     /// until a later successful launch (or a dismissal), since the running
     /// agent may still hold the credentials it started with.
-    claude_signin_notice: Option<u32>,
+    claude_signin_notice: Option<(u32, Timeout)>,
 }
 
 impl Component for SessionView {
@@ -491,53 +506,11 @@ impl Component for SessionView {
             });
         }
 
-        // Fetch existing messages via REST, then connect WebSocket. History
-        // must precede the socket: its newest timestamp becomes the
-        // `replay_after` watermark that keeps the server replay to a delta.
-        let portal = ctx.props().portal.clone();
-        let lifetime = socket_lifetime.clone();
-        socket_lifetime.spawn(async move {
-            let mut last_message_time: Option<String> = None;
-
-            // `render_limit` sizes the page server-side to exactly what the
-            // local trim keeps (`shared::render_budget`, #1915) — no rows
-            // fetched just to be discarded, no underfilled buffer when a turn
-            // was dense with free-riding thinking-token markers.
-            if let Ok(data) = portal
-                .fetch_json::<MessagesResponse>(
-                    &format!(
-                        "/api/sessions/{}/messages?render_limit={}",
-                        session_id, MAX_MESSAGES_PER_SESSION
-                    ),
-                    On401::Ignore,
-                )
-                .await
-            {
-                last_message_time = data.messages.last().map(|m| m.created_at.clone());
-
-                link.send_message(SessionViewMsg::LoadHistory(
-                    data.messages,
-                    last_message_time.clone(),
-                ));
-            }
-
-            // Connect WebSocket with event callback
-            let ws_link = link.clone();
-            let on_event = Callback::from(move |event: WsEvent| {
-                ws_link.send_message(SessionViewMsg::WsEvent(event));
-            });
-            connect_websocket(
-                &lifetime,
-                &portal,
-                session_id,
-                last_message_time,
-                false,
-                on_event,
-            );
-        });
+        Self::hydrate_and_connect(ctx, &socket_lifetime, None);
 
         Self {
             socket_lifetime,
+            history_pending: false,
             messages: Transcript::default(),
             persisted_rows: Default::default(),
             grouped: RefCell::default(),
@@ -551,6 +524,8 @@ impl Component for SessionView {
             credential_prompt_host: NodeRef::default(),
             should_autoscroll: true,
             scroll_listener: None,
+            resize_observer: None,
+            resize_callback: None,
             permission_dispatcher: None,
             has_pending_permission: false,
             last_permission_request: None,
@@ -600,6 +575,30 @@ impl Component for SessionView {
     }
 
     fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
+        let woke = ctx.props().wake_revision != old_props.wake_revision;
+        if woke {
+            self.socket_lifetime.close();
+            self.socket_lifetime = SocketLifetime::default();
+            self.reconnect_timer = None;
+            self.reconnect_attempt = 0;
+            self.ws_connected = false;
+            self.ws_sender = None;
+            ctx.props()
+                .on_connected_change
+                .emit((Self::session_key(ctx), false));
+            self.history_pending |= ctx.props().history_revision != old_props.history_revision;
+            if !self.history_pending {
+                self.attempt_reconnect(ctx);
+            }
+        }
+        if self.history_pending && ctx.props().focused {
+            self.history_pending = false;
+            Self::hydrate_and_connect(
+                ctx,
+                &self.socket_lifetime,
+                self.last_message_timestamp.clone(),
+            );
+        }
         if ctx.props().session.id != old_props.session.id {
             self.active_surface = None;
             self.plugins.clear();
@@ -621,7 +620,8 @@ impl Component for SessionView {
             edit_stack_fetch(ctx);
         } else if self
             .claude_signin_notice
-            .is_some_and(|at| relaunched_since(at, ctx.props().launch_count))
+            .as_ref()
+            .is_some_and(|(at, _)| relaunched_since(*at, ctx.props().launch_count))
         {
             self.claude_signin_notice = None;
         }
@@ -675,11 +675,19 @@ impl Component for SessionView {
             if first_render {
                 let element_clone = element.clone();
                 let link = ctx.link().clone();
-
+                // A scroll event also fires when the box itself changes height
+                // (the phone keyboard opening shrinks it), which leaves the
+                // view short of the bottom. That is not the user scrolling
+                // back, so it must re-pin rather than stop tailing.
+                let last_height = Rc::new(std::cell::Cell::new(element.client_height()));
                 let closure = Closure::new(move || {
                     let scroll_top = element_clone.scroll_top();
                     let scroll_height = element_clone.scroll_height();
                     let client_height = element_clone.client_height();
+                    if client_height != last_height.replace(client_height) {
+                        link.send_message(SessionViewMsg::TranscriptResized);
+                        return;
+                    }
                     let at_bottom = scroll_height - scroll_top - client_height < 50;
                     link.send_message(SessionViewMsg::AutoscrollChanged(at_bottom));
                 });
@@ -688,7 +696,20 @@ impl Component for SessionView {
                     .add_event_listener_with_callback("scroll", closure.as_ref().unchecked_ref());
 
                 self.scroll_listener = Some(closure);
+
+                let link = ctx.link().clone();
+                let callback = Closure::<dyn FnMut(js_sys::Array)>::new(move |_entries| {
+                    link.send_message(SessionViewMsg::TranscriptResized);
+                });
+                if let Ok(observer) =
+                    web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref())
+                {
+                    observer.observe(&element);
+                    self.resize_observer = Some(observer);
+                    self.resize_callback = Some(callback);
+                }
             }
+            self.observe_newest_messages(&element);
 
             self.follow_transcript_tail(&element);
         }
@@ -700,6 +721,9 @@ impl Component for SessionView {
 
     fn destroy(&mut self, _ctx: &Context<Self>) {
         self.socket_lifetime.close();
+        if let Some(observer) = self.resize_observer.take() {
+            observer.disconnect();
+        }
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
@@ -709,6 +733,23 @@ impl Component for SessionView {
 
 // Helper methods extracted from the main impl
 impl SessionView {
+    /// Watch the newest few messages, where a reply that is still laying out
+    /// lives. `observe` is idempotent, so re-observing on each render is cheap;
+    /// older messages have settled and are left alone.
+    fn observe_newest_messages(&self, element: &Element) {
+        const NEWEST: u32 = 3;
+        let Some(observer) = &self.resize_observer else {
+            return;
+        };
+        let children = element.children();
+        let count = children.length();
+        for index in count.saturating_sub(NEWEST)..count {
+            if let Some(child) = children.item(index) {
+                observer.observe(&child);
+            }
+        }
+    }
+
     fn follow_transcript_tail(&self, element: &Element) {
         if !self.should_autoscroll {
             return;

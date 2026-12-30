@@ -2,15 +2,13 @@
 """Real-WASM inline verification tests; all HTTP responses are local fixtures."""
 import argparse
 import asyncio
-import functools
-import http.server
 import json
 import runpy
-import threading
 from pathlib import Path
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import REPO_ROOT as ROOT, serve_dist
+
 fixture = runpy.run_path(str(ROOT / 'scripts/test-secret-controls.py'))
 
 async def exercise(browser, base, output, width):
@@ -69,15 +67,12 @@ async def exercise(browser, base, output, width):
 
 async def main(args):
     args.output.mkdir(parents=True, exist_ok=True)
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(fixture['Handler'], directory=str(args.dist)))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
+    with serve_dist(args.dist, spa_paths=fixture['SPA_PATHS']) as base:
         async with async_playwright() as p:
             browser = await p.chromium.launch()
             for width in [1100, 390]:
-                await exercise(browser, f'http://127.0.0.1:{server.server_port}', args.output, width)
+                await exercise(browser, base, args.output, width)
             await browser.close()
-    finally: server.shutdown()
     print('PASS: inline spinner, failure/retry, stable success, no navigation/popup/automatic approval, preserved draft')
 
 if __name__ == '__main__':
