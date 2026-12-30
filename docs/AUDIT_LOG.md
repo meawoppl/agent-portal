@@ -10,13 +10,14 @@ it grants no access to credential values. Ordinary users cannot query it.
 
 `audit_events` is append-only through the application API. IDs have no resource
 foreign keys: deleting an account or secret does not erase its evidence. Existing
-`secret_audit_events` are copied during migration; new secrets events continue to
-write both trails atomically for compatibility. Both have the same retention.
+`secret_audit_events` rows were copied into `audit_events` during migration; new
+secrets events write only to `audit_events`, and retention continues draining any
+pre-existing rows in `secret_audit_events`.
 
 `PORTAL_AUDIT_RETENTION_DAYS` defaults to **365**. A positive integer (1–36500)
 sets the time window; the literal **unlimited** disables automatic pruning.
-Zero and invalid values fail startup. The worker removes at most 1,000 rows from
-each trail per minute; expired history can remain visible while a backlog drains.
+Zero and invalid values fail startup. The worker removes at most 1,000 rows per
+table per minute; expired history can remain visible while a backlog drains.
 Unlimited retention requires ordinary database storage monitoring. There are no
 whole-history rebuilds or unbounded API reads. Pages contain at most 100 events,
 ordered by timestamp plus ID, with keyset cursors rather than offsets.
