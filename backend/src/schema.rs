@@ -174,6 +174,31 @@ diesel::table! {
 }
 
 diesel::table! {
+    pebble_deliveries (webhook_id, delivery_id) {
+        webhook_id -> Uuid,
+        delivery_id -> Text,
+        target_session_id -> Nullable<Uuid>,
+        recorded_at -> Int8,
+        attempt -> Nullable<Uuid>,
+        claimed_at -> Timestamptz,
+        finished_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
+    pebble_webhooks (id) {
+        id -> Uuid,
+        user_id -> Uuid,
+        enabled -> Bool,
+        target_session_id -> Nullable<Uuid>,
+        signing_nonce -> Nullable<Uuid>,
+        last_test_at -> Nullable<Timestamptz>,
+        last_delivery_at -> Nullable<Timestamptz>,
+        last_error -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
     pending_inputs (id) {
         id -> Uuid,
         session_id -> Uuid,
@@ -992,6 +1017,9 @@ diesel::joinable!(managed_permission_decisions -> sessions (session_id));
 diesel::joinable!(managed_permission_decisions -> users (actor_id));
 diesel::joinable!(messages -> sessions (session_id));
 diesel::joinable!(messages -> users (user_id));
+diesel::joinable!(pebble_deliveries -> pebble_webhooks (webhook_id));
+diesel::joinable!(pebble_webhooks -> sessions (target_session_id));
+diesel::joinable!(pebble_webhooks -> users (user_id));
 diesel::joinable!(pending_inputs -> sessions (session_id));
 diesel::joinable!(pending_permission_requests -> sessions (session_id));
 diesel::joinable!(portal_connections -> users (user_id));
@@ -1086,6 +1114,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     linked_ws_tickets,
     managed_permission_decisions,
     messages,
+    pebble_deliveries,
+    pebble_webhooks,
     pending_inputs,
     pending_permission_requests,
     portal_connections,

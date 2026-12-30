@@ -2,23 +2,15 @@
 """Exercise the real WASM inventory against synthetic API fixtures."""
 import argparse
 import asyncio
-import functools
-import http.server
 import json
-import threading
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import REPO_ROOT as ROOT, serve_dist
+
 USER = '11111111-1111-4111-8111-111111111111'
 ALPHA_DESCRIPTION = 'Deployment credential for the synthetic staging database. Used by scheduled integration checks and test deployments; this deliberately long description should use the full inventory width rather than wrapping inside the Name column.'
-
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path == '/settings': self.path = '/index.html'
-        super().do_GET()
-    def log_message(self, *_): pass
 
 def secret(i, name, namespace='personal', deleted=False):
     return dict(id=f'00000000-0000-4000-8000-{i:012d}', owner_user_id=USER, namespace=namespace, name=name, description=ALPHA_DESCRIPTION if name == 'Alpha' else (f'Synthetic credential for {name}' if name != 'Zulu' else ''), tags=['deleted'] if deleted else [], current_version=1, generation=1, created_at='2026-11-12T00:00:00Z', updated_at='2026-11-12T00:00:00Z', deleted_at='2026-11-12T00:00:00Z' if deleted else None, deleted_by=USER if deleted else None, can_read=True, can_use=True, can_write=True, can_manage=True, grants=[])
@@ -190,14 +182,11 @@ async def exercise(browser, base, output, width):
 
 async def main(args):
     args.output.mkdir(parents=True,exist_ok=True)
-    server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(args.dist)))
-    threading.Thread(target=server.serve_forever,daemon=True).start()
-    try:
+    with serve_dist(args.dist, spa_paths=('/settings',)) as base:
         async with async_playwright() as p:
             browser=await p.chromium.launch()
-            for width in [1100,390]: await exercise(browser,f'http://127.0.0.1:{server.server_port}',args.output,width)
+            for width in [1100,390]: await exercise(browser,base,args.output,width)
             await browser.close()
-    finally: server.shutdown()
     print('PASS: inventory, mobile fit, two-click delete, no first-click request, reset on close/switch/failure, keyboard confirmation, pending guard')
 
 if __name__ == '__main__':

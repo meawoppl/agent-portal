@@ -574,15 +574,17 @@ async fn run_message_loop<A: Agent>(
     // Spawn output forwarder task with buffer
     let output_task = spawn_output_forwarder(
         output_rx,
-        ws_write.clone(),
-        session_id,
-        config.working_directory.clone(),
-        git_metadata.clone(),
-        session.output_buffer.clone(),
-        config.agent_type,
-        config.claude_conversation_id_sink.clone(),
-        config.resume_expectation.clone(),
-        config.media_display_sink.clone(),
+        output_forwarder::OutputForwarderConfig {
+            ws_write: ws_write.clone(),
+            session_id,
+            working_directory: config.working_directory.clone(),
+            git_metadata: git_metadata.clone(),
+            output_buffer: session.output_buffer.clone(),
+            agent_type: config.agent_type,
+            claude_conversation_id_sink: config.claude_conversation_id_sink.clone(),
+            resume_expectation: config.resume_expectation.clone(),
+            media_display_sink: config.media_display_sink.clone(),
+        },
     );
 
     // Spawn WebSocket reader task
@@ -741,14 +743,7 @@ async fn run_main_loop<A: Agent>(
             // Wiggum mode activation — set state and send prompt atomically
             Some(wiggum_input) = state.wiggum_rx.recv() => {
                 if let Some(result) = wiggum::handle_wiggum_activation(
-                    &state.ws_write,
-                    state.session_id,
-                    &state.working_directory,
-                    &state.git_metadata,
-                    &mut state.wiggum_state,
-                    &state.reminder_pending,
-                    &state.output_buffer,
-                    state.agent_type,
+                    state,
                     claude_session,
                     wiggum_input,
                 )
@@ -830,6 +825,11 @@ pub(crate) use shared::fmt::{format_duration, truncate_str as truncate};
 mod tests {
     #[test]
     fn portal_reminder_primes_fresh_contexts_only() {
+        assert!(should_prime_portal_reminder_on_first_input(
+            shared::AgentType::Antigravity,
+            false,
+            None,
+        ));
         assert!(should_prime_portal_reminder_on_first_input(
             shared::AgentType::Claude,
             false,

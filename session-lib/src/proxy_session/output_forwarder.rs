@@ -26,25 +26,37 @@ use super::git_metadata::{
 use super::media_display::{claude_output_image_read, MediaDisplaySink};
 use super::{format_duration, truncate, SharedWsWrite};
 
+/// Configuration and shared handles for [`spawn_output_forwarder`].
+pub struct OutputForwarderConfig {
+    pub ws_write: SharedWsWrite,
+    pub session_id: Uuid,
+    pub working_directory: String,
+    pub git_metadata: GitMetadataState,
+    pub output_buffer: std::sync::Arc<tokio::sync::Mutex<PendingOutputBuffer>>,
+    pub agent_type: AgentType,
+    pub claude_conversation_id_sink: Option<super::ClaudeConversationIdSink>,
+    pub resume_expectation: super::ResumeExpectation,
+    pub media_display_sink: Option<MediaDisplaySink>,
+}
+
 /// Spawn the output forwarder task
 ///
 /// Forwards Claude outputs to WebSocket with sequence numbers for reliable delivery.
-// One `tokio::spawn` fed by the connection loop's own locals; bundling them into
-// a struct would exist only to satisfy the lint, since there is no second caller
-// to share it with.
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_output_forwarder(
     mut output_rx: mpsc::UnboundedReceiver<serde_json::Value>,
-    ws_write: SharedWsWrite,
-    session_id: Uuid,
-    working_directory: String,
-    git_metadata: GitMetadataState,
-    output_buffer: std::sync::Arc<tokio::sync::Mutex<PendingOutputBuffer>>,
-    agent_type: AgentType,
-    claude_conversation_id_sink: Option<super::ClaudeConversationIdSink>,
-    resume_expectation: super::ResumeExpectation,
-    media_display_sink: Option<MediaDisplaySink>,
+    config: OutputForwarderConfig,
 ) -> tokio::task::JoinHandle<()> {
+    let OutputForwarderConfig {
+        ws_write,
+        session_id,
+        working_directory,
+        git_metadata,
+        output_buffer,
+        agent_type,
+        claude_conversation_id_sink,
+        resume_expectation,
+        media_display_sink,
+    } = config;
     tokio::spawn(async move {
         let mut git_refresh = GitRefreshTrigger::default();
         // Last conversation id we reported, so a steady stream of frames

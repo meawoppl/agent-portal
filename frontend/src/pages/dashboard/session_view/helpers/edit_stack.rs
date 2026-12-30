@@ -103,7 +103,7 @@ mod tests {
 mod edit_stack_dispatch_tests {
     use super::super::{classify_output_msg_type, reconcile_pending_sends};
     use super::*;
-    use crate::components::message_renderer::RenderedMessage;
+    use crate::components::renderers::message::RenderedMessage;
 
     fn item() -> shared::api::EditStackItem {
         shared::api::EditStackItem {

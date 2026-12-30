@@ -147,6 +147,26 @@ pub(crate) fn lock_checkpoint_mutator(
     session: Uuid,
     actor: Uuid,
 ) -> QueryResult<bool> {
+    lock_mutator(conn, session, actor, false)
+}
+
+/// An input producer also updates sessions.input_seq in the same transaction.
+/// Acquire the writer lock directly so concurrent inputs cannot deadlock when
+/// upgrading two shared locks.
+pub(crate) fn lock_input_mutator(
+    conn: &mut diesel::PgConnection,
+    session: Uuid,
+    actor: Uuid,
+) -> QueryResult<bool> {
+    lock_mutator(conn, session, actor, true)
+}
+
+fn lock_mutator(
+    conn: &mut diesel::PgConnection,
+    session: Uuid,
+    actor: Uuid,
+    writing_input: bool,
+) -> QueryResult<bool> {
     use crate::schema::{session_members, sessions, users};
     let active = users::table
         .find(actor)
@@ -158,12 +178,13 @@ pub(crate) fn lock_checkpoint_mutator(
     if active.is_none() {
         return Ok(false);
     }
-    let owner = sessions::table
-        .find(session)
-        .select(sessions::user_id)
-        .for_share()
-        .first::<Uuid>(conn)
-        .optional()?;
+    let query = sessions::table.find(session).select(sessions::user_id);
+    let owner = if writing_input {
+        query.for_no_key_update().first::<Uuid>(conn)
+    } else {
+        query.for_share().first::<Uuid>(conn)
+    }
+    .optional()?;
     match owner {
         None => Ok(false),
         Some(id) if id == actor => Ok(true),

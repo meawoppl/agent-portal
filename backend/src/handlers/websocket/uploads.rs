@@ -44,20 +44,23 @@ pub(super) fn send_upload_failure(tx: &super::WebClientSender, upload_id: String
     ));
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_file_upload_start(
     session_manager: &SessionManager,
     session_key: &Option<SessionId>,
     tx: &super::WebClientSender,
     pending_uploads: &mut HashMap<String, PendingUpload>,
-    upload_id: String,
-    filename: String,
-    content_type: String,
-    total_chunks: u32,
-    total_size: u64,
+    fields: shared::FileUploadStartFields,
     max_image_mb: u32,
-    disposition: shared::FileUploadDisposition,
 ) {
+    let shared::FileUploadStartFields {
+        sha256: _,
+        upload_id,
+        filename,
+        content_type,
+        total_chunks,
+        total_size,
+        disposition,
+    } = fields;
     // Server-side hard cap on total decoded bytes, derived from
     // `PORTAL_MAX_IMAGE_MB`. Saturating to avoid overflow on absurd configs.
     let effective_max_total_bytes = match disposition {

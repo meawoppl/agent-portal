@@ -72,7 +72,6 @@ portal-update = { path = "../portal-update" }
 session-lib = { path = "../session-lib" }
 claude-session-lib = { path = "../claude-session-lib" }
 portal-auth = { path = "../portal-auth" }
-base64 = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tracing-journald = "0.3"

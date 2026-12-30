@@ -15,29 +15,17 @@ Screenshots go to --screenshots (default: builds/antigravity-transcript).
 import argparse
 import asyncio
 import copy
-import functools
-import http.server
 import json
-import threading
 from pathlib import Path
 from urllib.parse import urlparse
 
 from playwright.async_api import async_playwright, expect
 
-ROOT = Path(__file__).resolve().parents[1]
+from ui_harness import REPO_ROOT as ROOT, serve_dist
+
 FIXTURES = ROOT/'shared/tests/fixtures/provider_frames/antigravity'
 USER, SESSION = [f'00000000-0000-4000-8000-{i:012d}' for i in range(1, 3)]
 AT = '2026-12-19T12:00:00'
-
-
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def do_GET(self):
-        if urlparse(self.path).path == '/dashboard':
-            self.path = '/index.html'
-        super().do_GET()
-
-    def log_message(self, *_):
-        pass
 
 
 def fixture(name):
@@ -54,7 +42,9 @@ def with_count(frames, tokens):
 def archive_turns():
     """Thinking → reply, the tool turn, then a provider error and a failed command."""
     errors = fixture('errors')
-    return (with_count(fixture('thinking_and_reply'), 1439)
+    reply = with_count(fixture('thinking_and_reply'), 1439)
+    reply[-2]['text'] += '\n\n[Download report](portal://file/reports/final.pdf)'
+    return (reply
             + with_count(fixture('tool_calls_and_results'), 302)
             + errors[:4] + errors[4:])
 
@@ -125,6 +115,10 @@ async def exercise(browser, base, device, name, shots):
     thinking = page.locator('.thinking-run, .thinking-pulse-group')
     # Archive: two turns' thinking rows each carry their reported count once.
     await expect(cards).to_have_count(5, timeout=60000)
+    download = page.locator('.antigravity-text a.portal-file-link', has_text='Download report')
+    await expect(download).to_be_visible()
+    href = await download.get_attribute('href')
+    assert SESSION in href and 'final.pdf' in href, href
     await expect(page.locator('[title="~1439 thinking tokens"]')).to_have_count(1)
     await expect(page.locator('[title="~302 thinking tokens"]')).to_have_count(1)
     await expect(page.locator('.thinking-run').first).to_contain_text('thinking completed')
@@ -202,9 +196,7 @@ async def exercise(browser, base, device, name, shots):
 
 async def main(selected, shots):
     shots.mkdir(parents=True, exist_ok=True)
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Handler, directory=str(ROOT/'frontend/dist')))
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
+    with serve_dist(spa_paths=('/dashboard',)) as base:
         async with async_playwright() as p:
             matrix = [
                 ('chromium-desktop', p.chromium, dict(viewport=dict(width=1440, height=900))),
@@ -216,10 +208,8 @@ async def main(selected, shots):
                 if selected != 'all' and not name.startswith(selected):
                     continue
                 browser = await engine.launch()
-                await exercise(browser, f'http://127.0.0.1:{server.server_port}', device, name, shots)
+                await exercise(browser, base, device, name, shots)
                 await browser.close()
-    finally:
-        server.shutdown()
 
 
 if __name__ == '__main__':

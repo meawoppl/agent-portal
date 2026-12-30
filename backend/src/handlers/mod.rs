@@ -27,6 +27,7 @@ pub mod media_store;
 pub mod messages;
 pub mod mobile_links;
 pub use crate::provider::peek_summary;
+pub mod pebble;
 pub mod plugins;
 pub mod portal_connections;
 pub mod privacy;
