@@ -417,7 +417,7 @@ impl FrameFacts {
                         CodexEvent::ItemStarted { item }
                         | CodexEvent::ItemUpdated { item }
                         | CodexEvent::ItemCompleted { item } => {
-                            matches!(item, Some(CodexItem::AppServer(it)) if matches!(it.payload, codex_codes::protocol::ThreadItemPayload::ContextCompaction { .. }))
+                            matches!(item, Some(CodexItem::AppServer(it)) if matches!(it.payload, crate::components::renderers::codex::app_view::ThreadItemPayload::ContextCompaction { .. }))
                         }
                         _ => false,
                     };
