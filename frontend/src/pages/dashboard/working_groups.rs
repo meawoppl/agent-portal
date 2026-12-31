@@ -143,20 +143,23 @@ pub(super) struct WorkerCardsProps {
     pub on_open: Callback<crate::portal_client::SessionKey>,
 }
 
-/// Show workers needing a human decision first, preserving lane order within each set.
+/// Keep worker cards in session display order as their activity changes.
 #[function_component(WorkerCards)]
 pub(super) fn worker_cards(props: &WorkerCardsProps) -> Html {
-    let mut workers: Vec<&GroupLane> = props
+    let mut workers: Vec<_> = props
         .group
         .lanes
         .iter()
         .filter(|lane| lane.role == LaneRole::Worker)
+        .map(|lane| {
+            let key = crate::portal_client::SessionKey::home(lane.session_id);
+            (lane, props.sessions.iter().find(|s| s.key == key))
+        })
         .collect();
-    workers.sort_by_key(|lane| {
-        !props
-            .attention
-            .get(&crate::portal_client::SessionKey::home(lane.session_id))
-            .is_some_and(|row| row.needs_approval)
+    workers.sort_by(|(a, left), (b, right)| match (left, right) {
+        (Some(left), Some(right)) => session_display_cmp(left, right),
+        (None, None) => a.session_id.cmp(&b.session_id),
+        _ => left.is_none().cmp(&right.is_none()),
     });
     html! {
         <aside class={classes!("group-cards", props.group.lead().is_none().then_some("leadless"))} aria-label="Workers">
@@ -170,9 +173,8 @@ pub(super) fn worker_cards(props: &WorkerCardsProps) -> Html {
             if workers.is_empty() {
                 <p class="group-cards-empty">{ "No workers yet. Add sessions from Edit groups." }</p>
             }
-            { for workers.into_iter().map(|lane| {
+            { for workers.into_iter().map(|(lane, session)| {
                 let key = crate::portal_client::SessionKey::home(lane.session_id);
-                let session = props.sessions.iter().find(|s| s.key == key);
                 html! {
                     <WorkerCard
                         key={lane.session_id.to_string()}
