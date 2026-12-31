@@ -675,6 +675,26 @@ impl Component for SessionView {
             } else {
                 let _ = element.remove_attribute("data-rendered-reply");
             }
+            // Diagnostics for the read receipt, read from the browser console:
+            // the reply time this view was given, the newest server time it
+            // holds, and how many of its rows carry a server time.
+            let reply_at = ctx
+                .props()
+                .attention
+                .as_ref()
+                .map_or("no attention row", |reply| {
+                    reply.reply_at.as_deref().unwrap_or("no reply")
+                });
+            let timed: Vec<&str> = self.messages.iter().filter_map(|m| m.raw_iso()).collect();
+            let _ = element.set_attribute("data-receipt-reply-at", reply_at);
+            let _ = element.set_attribute(
+                "data-receipt-newest-row",
+                timed.last().copied().unwrap_or("none"),
+            );
+            let _ = element.set_attribute(
+                "data-receipt-rows",
+                &format!("{} of {}", timed.len(), self.messages.iter().count()),
+            );
 
             if first_render {
                 let element_clone = element.clone();
