@@ -185,3 +185,18 @@ fn timestamps_and_uuids_are_masked_only_when_the_whole_value_is_a_secret() {
     short.redact_json(&mut agent);
     assert_ne!(agent["request_id"], "0a37551f-1111-4222-8333-444455556666");
 }
+#[test]
+fn numbers_are_masked_when_they_are_a_secret_not_when_they_contain_one() {
+    let rules = rules(&["37551"]);
+    let mut frame = serde_json::json!({
+        "usage": {"output_tokens": 1375512, "duration_ms": 37551},
+        "text": "pin 37551",
+    });
+    rules.redact_json(&mut frame);
+    // A larger number that merely contains the digits stays a number.
+    assert_eq!(frame["usage"]["output_tokens"], 1375512);
+    // A number equal to the secret is masked.
+    assert_eq!(frame["usage"]["duration_ms"], MASK);
+    // Text is still masked wherever the digits occur.
+    assert_eq!(frame["text"], format!("pin {MASK}"));
+}

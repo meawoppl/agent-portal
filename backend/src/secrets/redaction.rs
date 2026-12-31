@@ -569,7 +569,17 @@ impl Redactor {
                     values.insert(self.redact_str(&key), value);
                 }
             }
-            serde_json::Value::Number(_) | serde_json::Value::Bool(_) | serde_json::Value::Null => {
+            serde_json::Value::Number(number) => {
+                // A number is masked when it is a secret, not when its digits
+                // merely contain one: a short numeric secret otherwise turned
+                // counts, durations and epoch times into a string, and typed
+                // consumers then rejected the whole frame. Numeric secrets in
+                // text are still masked wherever they occur.
+                if self.redact_str(&number.to_string()) == MASK {
+                    *value = serde_json::Value::String(MASK.into());
+                }
+            }
+            serde_json::Value::Bool(_) | serde_json::Value::Null => {
                 if self.contains_bytes(value.to_string().as_bytes()) {
                     *value = serde_json::Value::String(MASK.into());
                 }
