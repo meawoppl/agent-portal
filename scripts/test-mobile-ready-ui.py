@@ -36,6 +36,10 @@ async def exercise(browser, base, device, name, groups_only):
     rows = {id: dict(session_id=id, reply_id=None, reply_at=None, preview='', unread=False,
                     needs_approval=False, working=False, connected=True, muted=False)
             for id in (A, B, C)}
+    alpha_worker = '00000000-0000-4000-8000-000000000010'
+    if groups_only:
+        sessions.append(dict(sessions[1], id=alpha_worker, session_key=alpha_worker, session_name='alpha worker'))
+        rows[alpha_worker] = dict(rows[B], session_id=alpha_worker)
     rows[A]['working'] = groups_only
     rows[B].update(working=not groups_only, needs_approval=groups_only)
     rows[C].update(needs_approval=True)
@@ -69,6 +73,7 @@ async def exercise(browser, base, device, name, groups_only):
                 dict(id='00000000-0000-4000-8000-000000000008', name='alpha team', lanes=[
                     dict(session_id=A, role='lead'),
                     dict(session_id=B, role='worker'),
+                    dict(session_id=alpha_worker, role='worker'),
                 ]),
             ] if groups_only else [])
         elif path == '/api/config':
@@ -140,7 +145,8 @@ async def exercise(browser, base, device, name, groups_only):
         await expect(current).to_contain_text('alpha team')
         await expect(current).to_be_focused()
         await expect(page.locator('.session-view-wrapper.group-lead')).to_be_visible()
-        await expect(page.locator('.worker-card')).to_contain_text('AstroPIC')
+        await expect(page.locator('.worker-card-name')).to_have_text(['alpha worker', 'AstroPIC'])
+        await expect(page.locator('.worker-card').filter(has_text='AstroPIC')).to_contain_text('Needs approval')
         assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         await page.get_by_role('button', name='Close group').tap()
         await expect(current).to_contain_text('Portal dev')
@@ -153,7 +159,7 @@ async def exercise(browser, base, device, name, groups_only):
         await expect(current).to_contain_text('Portal dev')
         await current.tap()
         await pills.first.tap()
-        await page.locator('.worker-card').tap()
+        await page.locator('.worker-card').filter(has_text='AstroPIC').tap()
         await expect(current).to_contain_text('AstroPIC')
         await expect(page.locator('.group-cards')).to_have_count(0)
         assert not errors, errors
