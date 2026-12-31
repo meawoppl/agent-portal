@@ -37,7 +37,10 @@ enum CodexApprovalResponseKind {
     ApplyPatchApprovedDenied,
 }
 
-fn codex_fork_params(config: &SessionConfig) -> Option<ThreadForkParams> {
+/// `model` is the session's explicitly configured model (`-c model=…` or
+/// `--model`), passed so a model chosen for the fork applies to it rather
+/// than the source thread's stored model. `None` keeps the stored model.
+fn codex_fork_params(config: &SessionConfig, model: Option<String>) -> Option<ThreadForkParams> {
     if config.resume {
         return None;
     }
@@ -53,8 +56,32 @@ fn codex_fork_params(config: &SessionConfig) -> Option<ThreadForkParams> {
         // full-history hydration for paginated threads. The fork still
         // carries its history server-side; this only trims the response.
         exclude_turns: Some(true),
+        model,
         ..ThreadForkParams::default()
     })
+}
+
+/// Resume a prior thread. A thread keeps the model it was started with, and
+/// launch-time `-c model=…` only applies to new threads, so an explicitly
+/// configured model is passed here: that is how changing a session's model
+/// takes effect on a resumed conversation. `None` keeps the stored model.
+fn codex_resume_params(thread_id: String, model: Option<String>) -> ThreadResumeParams {
+    ThreadResumeParams {
+        thread_id,
+        // Leave cwd as None on resume — the app-server stored the thread's
+        // working directory at first launch and we don't want to override it
+        // from the launcher's POV.
+        //
+        // Skip full-history hydration: codex 0.153.x deprecates it for
+        // paginated threads (upstream plans to remove the legacy path), and we
+        // never read `thread.turns` — only `thread.id` and `model`. The portal
+        // transcript rehydrates from the backend's message-replay path
+        // independently. Should turn paging ever be needed, the response
+        // carries `turns_backwards_cursor` for `thread/turns/list`.
+        exclude_turns: Some(true),
+        model,
+        ..ThreadResumeParams::default()
+    }
 }
 
 /// The rejection message Codex 0.143.5+ requires on a `denied` approval
@@ -453,7 +480,7 @@ async fn resolve_codex_thread(
         return None;
     }
 
-    if let Some(fork_params) = codex_fork_params(config) {
+    if let Some(fork_params) = codex_fork_params(config, configured_model_fallback.clone()) {
         let source = fork_params.thread_id.clone();
         match client.thread_fork(&fork_params).await {
             Ok(resp) => {
@@ -470,22 +497,8 @@ async fn resolve_codex_thread(
         }
     } else if config.resume {
         if let Some(prior) = config.codex_thread_id.as_ref() {
-            let resume_params = ThreadResumeParams {
-                thread_id: prior.clone(),
-                // Leave cwd as None on resume — the app-server stored the
-                // thread's working directory at first launch and we don't
-                // want to override it from the launcher's POV.
-                //
-                // Skip full-history hydration: codex 0.153.x deprecates it
-                // for paginated threads (upstream plans to remove the legacy
-                // path), and we never read `thread.turns` — only `thread.id`
-                // and `model`. The portal transcript rehydrates from the
-                // backend's message-replay path independently. Should turn
-                // paging ever be needed, the response carries
-                // `turns_backwards_cursor` for `thread/turns/list`.
-                exclude_turns: Some(true),
-                ..ThreadResumeParams::default()
-            };
+            let resume_params =
+                codex_resume_params(prior.clone(), configured_model_fallback.clone());
             match client.thread_resume(&resume_params).await {
                 Ok(resp) => {
                     tracing::info!("Codex thread resumed: {}", prior);

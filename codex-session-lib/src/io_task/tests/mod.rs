@@ -41,17 +41,17 @@ fn fork_params_keep_parent_thread_and_optional_turn_cut() {
         working_directory: "/tmp/fork-worktree".into(),
         ..Default::default()
     };
-    let params = codex_fork_params(&config).expect("fork params");
+    let params = codex_fork_params(&config, None).expect("fork params");
     assert_eq!(params.thread_id, "parent-thread");
     assert_eq!(params.last_turn_id.as_deref(), Some("turn-7"));
     assert_eq!(params.cwd.as_deref(), Some("/tmp/fork-worktree"));
-    assert!(codex_fork_params(&SessionConfig::default()).is_none());
+    assert!(codex_fork_params(&SessionConfig::default(), None).is_none());
 
     let resumed = SessionConfig {
         resume: true,
         ..config
     };
-    assert!(codex_fork_params(&resumed).is_none());
+    assert!(codex_fork_params(&resumed, None).is_none());
 }
 
 /// Neutral `PermissionDecision` → Codex approval response. Ported from the
@@ -455,4 +455,21 @@ fn steer_params_sets_expected_turn_id_and_text() {
         UserInput::Text { text, .. } => assert_eq!(text, "hello mid-turn"),
         other => panic!("expected text input, got {other:?}"),
     }
+}
+
+#[test]
+fn a_configured_model_overrides_the_stored_thread_model_on_resume_and_fork() {
+    let resume = codex_resume_params("thread-1".into(), Some("gpt-6.3-astra".into()));
+    assert_eq!(resume.thread_id, "thread-1");
+    assert_eq!(resume.model.as_deref(), Some("gpt-6.3-astra"));
+    assert_eq!(resume.exclude_turns, Some(true));
+    // No explicit model keeps whatever the thread was started with.
+    assert_eq!(codex_resume_params("thread-1".into(), None).model, None);
+
+    let config = SessionConfig {
+        codex_fork_from_thread_id: Some("source".into()),
+        ..SessionConfig::default()
+    };
+    let fork = codex_fork_params(&config, Some("gpt-6.3-astra".into())).expect("fork params");
+    assert_eq!(fork.model.as_deref(), Some("gpt-6.3-astra"));
 }
