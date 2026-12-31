@@ -652,8 +652,12 @@ impl Component for SessionView {
         // Textarea focus + content restoration are owned by `InputBar`.
 
         if let Some(element) = self.messages_ref.cast::<Element>() {
-            // A receipt is valid only after this exact completed response has
-            // arrived in the transcript. Selecting a loading/hidden view is not reading it.
+            // A receipt is valid once the transcript has caught up to the
+            // completed response: it holds a durable row at or after the
+            // reply's time, so a reader at the bottom has passed the reply.
+            // Requiring that exact row made a long-open view that lost or
+            // merged it never mark the reply read, so its pill stayed red.
+            // Selecting a loading/hidden view is not reading it.
             let rendered = ctx
                 .props()
                 .attention
@@ -662,7 +666,7 @@ impl Component for SessionView {
                     reply.reply_at.as_deref().is_some_and(|at| {
                         self.messages
                             .iter()
-                            .any(|m| m.raw_iso().is_some_and(|raw| same_reply_time(raw, at)))
+                            .any(|m| m.raw_iso().is_some_and(|raw| reaches_reply(raw, at)))
                     })
                 })
                 .and_then(|reply| reply.reply_id);
@@ -838,14 +842,29 @@ impl ChildCallbacks {
     }
 }
 
-fn same_reply_time(raw: &str, expected: &str) -> bool {
+/// Whether a transcript row at `raw` is at or after the reply at `expected`.
+fn reaches_reply(raw: &str, expected: &str) -> bool {
     let parse = |s: &str| {
         chrono::DateTime::parse_from_rfc3339(s)
             .map(|t| t.naive_utc())
             .ok()
             .or_else(|| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f").ok())
     };
-    parse(raw).zip(parse(expected)).is_some_and(|(a, b)| a == b)
+    parse(raw).zip(parse(expected)).is_some_and(|(a, b)| a >= b)
+}
+
+#[cfg(test)]
+mod reply_receipt_tests {
+    use super::reaches_reply;
+
+    #[test]
+    fn the_reply_row_itself_or_any_later_row_reaches_the_reply() {
+        let reply = "2026-12-31T20:04:58.526296+00:00";
+        assert!(reaches_reply("2026-12-31T20:04:58.526296", reply));
+        assert!(reaches_reply("2026-12-31T20:12:30.907082", reply));
+        assert!(!reaches_reply("2026-12-31T20:04:58.526295", reply));
+        assert!(!reaches_reply("not a time", reply));
+    }
 }
 
 #[cfg(test)]
