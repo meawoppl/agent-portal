@@ -569,6 +569,16 @@ fn handle_proxy_message(
                 if let Some(session_id) = *db_session_id {
                     replay_pending_inputs_from_db(db_pool, session_manager, session_id, tx);
                     replay_forward_opens_from_db(db_pool, session_id, tx);
+                    // An idle session can reconnect without producing another turn-end event.
+                    if let Err(err) =
+                        crate::handlers::edit_stack::try_send_next_pending_edit_stack_item(
+                            db_pool,
+                            session_manager,
+                            session_id,
+                        )
+                    {
+                        warn!("Could not dispatch queued work on registration for {session_id}: {err:?}");
+                    }
                 }
             } else {
                 // Auth bypass / wrong token / no token → tell the caller
