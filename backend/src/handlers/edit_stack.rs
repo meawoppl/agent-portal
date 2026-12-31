@@ -237,10 +237,6 @@ pub(crate) fn try_send_next_pending_edit_stack_item(
     session_id: Uuid,
 ) -> Result<bool, AppError> {
     let mut conn = db_pool.get()?;
-    if !session_ready_for_edit_stack_send(&mut conn, session_manager, session_id)? {
-        return Ok(false);
-    }
-
     let Some(row) = session_edit_stack_items::table
         .filter(session_edit_stack_items::session_id.eq(session_id))
         .filter(session_edit_stack_items::status.eq("pending"))
@@ -251,6 +247,10 @@ pub(crate) fn try_send_next_pending_edit_stack_item(
     else {
         return Ok(false);
     };
+
+    if !session_ready_for_edit_stack_send(&mut conn, session_manager, session_id)? {
+        return Ok(false);
+    }
 
     use crate::handlers::websocket::CompactionGate;
     match session_manager.edit_stack_compaction_gate(session_id) {
