@@ -28,12 +28,19 @@ struct AttentionState {
     unavailable: HashSet<ConnId>,
     toast: Option<SessionKey>,
     mutation_failed: bool,
+    /// The reply each session was last confirmed read at. A snapshot taken
+    /// before the receipt still says unread, and a pushed snapshot is
+    /// re-applied on every tick until the next push, so without this a missed
+    /// push turned the session red again as soon as the user left it.
+    seen: HashMap<SessionKey, uuid::Uuid>,
 }
 enum Action {
     Received(ConnId, Vec<SessionAttention>),
     Failed(ConnId),
     Dismiss,
     Updated(bool),
+    /// The server accepted a read receipt for this reply.
+    Seen(SessionKey, uuid::Uuid),
 }
 impl Reducible for AttentionState {
     type Action = Action;
@@ -42,6 +49,10 @@ impl Reducible for AttentionState {
         match action {
             Action::Dismiss => next.toast = None,
             Action::Updated(success) => next.mutation_failed = !success,
+            Action::Seen(key, reply_id) => {
+                next.seen.insert(key, reply_id);
+                apply_seen(&mut next);
+            }
             Action::Failed(conn) => {
                 next.unavailable.insert(conn);
             }
@@ -72,6 +83,7 @@ impl Reducible for AttentionState {
                         row,
                     )
                 }));
+                apply_seen(&mut next);
                 next.loaded.insert(conn);
                 next.unavailable.remove(&conn);
                 if next
@@ -85,6 +97,22 @@ impl Reducible for AttentionState {
         next.into()
     }
 }
+/// Mark rows read when their current reply was confirmed read. A newer reply
+/// has a different id and stays unread.
+fn apply_seen(state: &mut AttentionState) {
+    for (key, row) in state.rows.iter_mut() {
+        if row.unread && row.reply_id.is_some() && row.reply_id == state.seen.get(key).copied() {
+            row.unread = false;
+        }
+    }
+    if state
+        .toast
+        .is_some_and(|key| !state.rows.get(&key).is_some_and(SessionAttention::ready))
+    {
+        state.toast = None;
+    }
+}
+
 pub(super) struct Attention {
     pub rows: HashMap<SessionKey, SessionAttention>,
     pub unavailable: bool,
@@ -243,11 +271,12 @@ pub(super) fn use_attention(
                             .and_then(|e| e.get_attribute("data-rendered-reply"))
                             .and_then(|id| id.parse().ok());
                         let cancelled = cancelled.clone();
+                        let state = state.clone();
                         spawn_local(async move {
                             if cancelled.get() {
                                 return;
                             }
-                            update(
+                            let accepted = update(
                                 &session.portal,
                                 session.key,
                                 &UpdateSessionAttention {
@@ -258,6 +287,9 @@ pub(super) fn use_attention(
                                 },
                             )
                             .await;
+                            if let Some(reply_id) = seen_reply_id.filter(|_| accepted) {
+                                state.dispatch(Action::Seen(session.key, reply_id));
+                            }
                         });
                     }
                     if !visible() {
@@ -380,6 +412,9 @@ pub(super) fn use_attention(
                     spawn_local(async move {
                         let success = update(&s.portal, key, &request).await;
                         state.dispatch(Action::Updated(success));
+                        if let Some(reply_id) = request.seen_reply_id.filter(|_| success) {
+                            state.dispatch(Action::Seen(key, reply_id));
+                        }
                     });
                 }
             },
@@ -471,5 +506,45 @@ mod tick_tests {
             })
         );
         assert_eq!(tick_report(false, false), None);
+    }
+}
+
+#[cfg(test)]
+mod seen_tests {
+    use super::{apply_seen, AttentionState};
+    use crate::portal_client::{ConnId, SessionKey};
+    use shared::api::SessionAttention;
+
+    fn row(session_id: uuid::Uuid, reply: u128) -> SessionAttention {
+        SessionAttention {
+            session_id,
+            reply_id: Some(uuid::Uuid::from_u128(reply)),
+            reply_at: None,
+            preview: String::new(),
+            unread: true,
+            needs_approval: false,
+            working: false,
+            connected: true,
+            muted: false,
+        }
+    }
+
+    #[test]
+    fn a_confirmed_reply_stays_read_but_a_newer_one_does_not() {
+        let id = uuid::Uuid::from_u128(7);
+        let key = SessionKey {
+            conn: ConnId::HOME,
+            id,
+        };
+        let mut state = AttentionState::default();
+        state.seen.insert(key, uuid::Uuid::from_u128(1));
+        // A stale snapshot taken before the receipt still says unread.
+        state.rows.insert(key, row(id, 1));
+        apply_seen(&mut state);
+        assert!(!state.rows[&key].unread);
+        // A newer reply has a different id and stays unread.
+        state.rows.insert(key, row(id, 2));
+        apply_seen(&mut state);
+        assert!(state.rows[&key].unread);
     }
 }
