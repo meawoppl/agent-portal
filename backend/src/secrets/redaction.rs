@@ -549,7 +549,23 @@ impl Redactor {
             serde_json::Value::Object(values) => {
                 let prior = std::mem::take(values);
                 for (key, mut value) in prior {
-                    self.redact_json_inner(&mut value);
+                    if SERVER_TOKEN_KEYS.contains(&key.as_str())
+                        && value.as_str().is_some_and(is_structured_token)
+                    {
+                        // Server-generated timestamps and row ids: a secret can
+                        // only be in one by being the whole value. Masking a
+                        // substring (a short secret matching some digits) leaves
+                        // an unparseable field that breaks replay watermarks,
+                        // read receipts and row identity.
+                        if value
+                            .as_str()
+                            .is_some_and(|text| self.redact_str(text) == MASK)
+                        {
+                            value = serde_json::Value::String(MASK.into());
+                        }
+                    } else {
+                        self.redact_json_inner(&mut value);
+                    }
                     values.insert(self.redact_str(&key), value);
                 }
             }
@@ -579,6 +595,35 @@ impl Redactor {
         }
     }
 }
+/// Keys of server-generated metadata (the `PortalMeta` sidecar, history
+/// watermarks, attention rows and session rows). Their timestamp or UUID
+/// values are masked only when the entire value is a secret.
+const SERVER_TOKEN_KEYS: &[&str] = &[
+    "created_at",
+    "source_created_at",
+    "last_created_at",
+    "updated_at",
+    "last_activity",
+    "reply_at",
+    "message_id",
+    "reply_id",
+    "session_id",
+];
+
+/// Whether a JSON string is a whole timestamp or UUID.
+fn is_structured_token(text: &str) -> bool {
+    if text.len() == 36 && Uuid::parse_str(text).is_ok() {
+        return true;
+    }
+    if text.len() < 10 || text.len() > 40 {
+        return false;
+    }
+    chrono::DateTime::parse_from_rfc3339(&shared::time::normalize_iso_utc(text)).is_ok()
+        || chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").is_ok()
+        || chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f").is_ok()
+        || chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
+}
+
 /// Streaming text/tool-argument fragments cannot be matched independently.
 /// Suppress their payloads while rules apply; completed snapshots are redacted
 /// normally. Protocol tags, stream IDs and lifecycle markers remain intact.

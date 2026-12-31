@@ -150,3 +150,38 @@ fn explicit_reader_catalog_retains_scope_without_cross_user_rule_leakage() {
         BTreeSet::from([version])
     );
 }
+#[test]
+fn timestamps_and_uuids_are_masked_only_when_the_whole_value_is_a_secret() {
+    // A short secret that matches part of a timestamp or id must not break it.
+    let short = rules(&["37551"]);
+    let mut frame = serde_json::json!({
+        "type": "ClaudeOutput",
+        "meta": {
+            "message_id": "0a37551f-1111-4222-8333-444455556666",
+            "created_at": "2026-12-31T21:25:15.837551",
+        },
+        "reply_at": "2026-12-31T21:25:15.837551+00:00",
+        "text": "code 37551 here",
+    });
+    short.redact_json(&mut frame);
+    assert_eq!(frame["meta"]["created_at"], "2026-12-31T21:25:15.837551");
+    assert_eq!(
+        frame["meta"]["message_id"],
+        "0a37551f-1111-4222-8333-444455556666"
+    );
+    assert_eq!(frame["reply_at"], "2026-12-31T21:25:15.837551+00:00");
+    // Ordinary text is still redacted.
+    assert_eq!(frame["text"], format!("code {MASK} here"));
+
+    // A secret that is itself a whole UUID or timestamp stays hidden.
+    let key = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+    let whole = rules(&[key, "2026-01-02T03:04:05"]);
+    let mut frame = serde_json::json!({"message_id": key, "created_at": "2026-01-02T03:04:05"});
+    whole.redact_json(&mut frame);
+    assert_eq!(frame["message_id"], MASK);
+    assert_eq!(frame["created_at"], MASK);
+    // Outside server metadata, substrings are still masked.
+    let mut agent = serde_json::json!({"request_id": "0a37551f-1111-4222-8333-444455556666"});
+    short.redact_json(&mut agent);
+    assert_ne!(agent["request_id"], "0a37551f-1111-4222-8333-444455556666");
+}
