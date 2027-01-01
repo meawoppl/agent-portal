@@ -178,13 +178,17 @@ pub(super) fn reset_time(epoch: u64) -> Option<String> {
 
 fn render_scope(label: &str, usage: &crate::claude_adapter::UsageScopeUsage) -> Html {
     // A model can be at its limit even when the overall status is allowed.
-    let status = if usage.at_limit { " (at limit)" } else { "" };
-    let reset = reset_time(usage.resets_at)
+    render_usage_summary(label, usage.utilization, usage.resets_at, usage.at_limit)
+}
+
+fn render_usage_summary(label: &str, utilization: f64, resets_at: u64, at_limit: bool) -> Html {
+    let status = if at_limit { " (at limit)" } else { "" };
+    let reset = reset_time(resets_at)
         .map(|time| format!(", resets at {time}"))
         .unwrap_or_default();
     html! {
         <span class="rate-limit-window">
-            { format!("{label}: {:.0}%{status}{reset}", usage.utilization * 100.0) }
+            { format!("{label}: {:.0}%{status}{reset}", utilization * 100.0) }
         </span>
     }
 }
@@ -242,6 +246,12 @@ pub fn render_rate_limit_event(
                     }
                 </span>
             </div>
+            if let Some(pace) = &info.fast_weekly_pace {
+                <div class="rate-limit-windows">
+                    // Pace is informational. Only usage scopes supply an explicit at-limit flag.
+                    { render_usage_summary("Fast weekly pace", pace.utilization, pace.resets_at, false) }
+                </div>
+            }
             if let Some(scopes) = &info.usage_scopes {
                 <div class="rate-limit-windows">
                     if let Some(claimed) = &scopes.claimed {
@@ -484,6 +494,20 @@ pub fn render_local_error(msg: &shared::ErrorMessage, timestamp: Option<&str>) -
 #[cfg(test)]
 mod typed_api_error_tests {
     use super::*;
+
+    #[test]
+    fn weekly_pace_displays_without_scopes_or_windows() {
+        let mut event: crate::claude_adapter::RateLimitEvent =
+            serde_json::from_value(serde_json::json!({
+                "session_id": "s", "rate_limit_info": {"status": "allowed",
+                    "fastWeeklyPace": {"utilization": 0.42, "resetsAt": 1893456000}
+                }
+            }))
+            .unwrap();
+        let with_pace = render_rate_limit_event(&event, None);
+        event.rate_limit_info.fast_weekly_pace = None;
+        assert_ne!(with_pace, render_rate_limit_event(&event, None));
+    }
 
     #[test]
     fn allowed_event_still_shows_model_limits() {
